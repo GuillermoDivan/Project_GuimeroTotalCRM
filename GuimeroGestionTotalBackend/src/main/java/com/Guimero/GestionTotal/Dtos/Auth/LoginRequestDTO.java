@@ -3,7 +3,7 @@ package com.Guimero.GestionTotal.Dtos.Auth;
 import jakarta.validation.constraints.NotBlank;
 
 public record LoginRequestDTO(
-        @NotBlank String username,
+        @NotBlank String email,
         @NotBlank String password
 ) {
 }
