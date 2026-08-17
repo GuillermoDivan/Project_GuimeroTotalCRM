@@ -4,10 +4,12 @@ import com.Guimero.GestionTotal.Dtos.Client.ClientResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Client.CreateClientDTO;
 import com.Guimero.GestionTotal.Dtos.Client.UpdateClientDTO;
 import com.Guimero.GestionTotal.Entities.Client;
+import com.Guimero.GestionTotal.Entities.Company;
 import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
 import com.Guimero.GestionTotal.Mappers.ClientMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
+import com.Guimero.GestionTotal.Repositories.CompanyRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Services.Interfaces.IClientService;
 import jakarta.persistence.EntityNotFoundException;
@@ -21,6 +23,7 @@ import java.util.UUID;
 @RequiredArgsConstructor
 public class ClientService implements IClientService {
     private final ClientRepository clientRepository;
+    private final CompanyRepository companyRepository;
     private final UserRepository userRepository;
     private final ClientMapper clientMapper;
 
@@ -28,6 +31,7 @@ public class ClientService implements IClientService {
     public ClientResponseDTO create(CreateClientDTO dto) {
         validateUniqueFields(dto.email(), dto.dni(), null);
         Client client = clientMapper.toEntity(dto);
+        client.setCompany(getCompany(dto.companyId()));
         client.setResponsibleUser(getResponsibleUser(dto.responsibleUserId()));
         return clientMapper.toResponseDTO(clientRepository.save(client));
     }
@@ -36,7 +40,8 @@ public class ClientService implements IClientService {
     public ClientResponseDTO update(UUID id, UpdateClientDTO dto) {
         Client client = getClient(id);
         validateUniqueFields(dto.email(), dto.dni(), id);
-        clientMapper.updateEntity(dto, client);
+        client = clientMapper.updateEntity(dto, client);
+        client.setCompany(getCompany(dto.companyId()));
         client.setResponsibleUser(getResponsibleUser(dto.responsibleUserId()));
         return clientMapper.toResponseDTO(clientRepository.save(client));
     }
@@ -86,6 +91,15 @@ public class ClientService implements IClientService {
     private User getResponsibleUser(UUID id) {
         return userRepository.findById(id).orElseThrow(() ->
                 new EntityNotFoundException("Usuario responsable no encontrado con id: " + id));
+    }
+
+    private Company getCompany(UUID id) {
+        if (id == null) {
+            return null;
+        }
+
+        return companyRepository.findById(id).orElseThrow(() ->
+                new EntityNotFoundException("Empresa no encontrada con id: " + id));
     }
 
     private void validateUniqueFields(

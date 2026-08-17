@@ -38,17 +38,10 @@ public class UserService implements IUserService {
         User user = getUser(id);
         validateUniqueFields(dto.username(), dto.email(), id);
 
-        user.setName(dto.name());
-        user.setLastname(dto.lastname());
-        user.setUsername(dto.username());
-        user.setEmail(dto.email());
+        user = userMapper.updateEntity(dto, user);
         if (dto.password() != null && !dto.password().isBlank()) {
             user.setPassword(passwordEncoder.encode(dto.password()));
         }
-        if (dto.role() != null) {
-            user.setRole(dto.role());
-        }
-        user.setEnabled(dto.enabled());
         User updatedUser = userRepository.save(user);
         return userMapper.toResponseDTO(updatedUser);
     }

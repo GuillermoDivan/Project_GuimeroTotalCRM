@@ -20,6 +20,7 @@ public interface ClientMapper {
     @Mapping(target = "enabled", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "updatedAt", ignore = true)
+    @Mapping(target = "company", ignore = true)
     @Mapping(target = "responsibleUser", ignore = true)
     Client toEntity(CreateClientDTO dto);
 
@@ -27,9 +28,11 @@ public interface ClientMapper {
     @Mapping(target = "id", ignore = true)
     @Mapping(target = "createdAt", ignore = true)
     @Mapping(target = "updatedAt", ignore = true)
+    @Mapping(target = "company", ignore = true)
     @Mapping(target = "responsibleUser", ignore = true)
-    void updateEntity(UpdateClientDTO dto, @MappingTarget Client client);
+    Client updateEntity(UpdateClientDTO dto, @MappingTarget Client client);
 
+    @Mapping(target = "companyId", source = "company.id")
     @Mapping(target = "responsibleUserId", source = "responsibleUser.id")
     @Mapping(target = "responsibleUsername", source = "responsibleUser.username")
     @Mapping(target = "responsibleName", source = "responsibleUser.name")

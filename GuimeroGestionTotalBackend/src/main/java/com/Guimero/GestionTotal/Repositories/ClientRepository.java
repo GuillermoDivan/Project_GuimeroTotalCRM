@@ -26,6 +26,10 @@ public interface ClientRepository extends JpaRepository<Client, UUID> {
 
     boolean existsByResponsibleUserId(UUID responsibleUserId);
 
+    boolean existsByCompany_Id(UUID companyId);
+
+    boolean existsByCompany_IdAndEnabledTrue(UUID companyId);
+
     List<Client> findByEnabledTrue();
 
     List<Client> findByEnabledFalse();
