@@ -1,0 +1,117 @@
+package com.Guimero.GestionTotal.Services;
+
+import com.Guimero.GestionTotal.Dtos.Task.CreateTaskDTO;
+import com.Guimero.GestionTotal.Dtos.Task.TaskResponseDTO;
+import com.Guimero.GestionTotal.Dtos.Task.UpdateTaskDTO;
+import com.Guimero.GestionTotal.Entities.Client;
+import com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum;
+import com.Guimero.GestionTotal.Entities.Task;
+import com.Guimero.GestionTotal.Entities.User;
+import com.Guimero.GestionTotal.Exceptions.TaskValidationException;
+import com.Guimero.GestionTotal.Mappers.TaskMapper;
+import com.Guimero.GestionTotal.Repositories.ClientRepository;
+import com.Guimero.GestionTotal.Repositories.TaskRepository;
+import com.Guimero.GestionTotal.Repositories.UserRepository;
+import com.Guimero.GestionTotal.Services.Interfaces.ITaskService;
+import jakarta.persistence.EntityNotFoundException;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDate;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+@RequiredArgsConstructor
+public class TaskService implements ITaskService {
+
+    private final TaskRepository taskRepository;
+    private final ClientRepository clientRepository;
+    private final UserRepository userRepository;
+    private final TaskMapper taskMapper;
+
+    @Override
+    @Transactional
+    public TaskResponseDTO create(CreateTaskDTO dto) {
+        Task task = taskMapper.toEntity(dto);
+        task.setStatus(TaskStatusEnum.PENDING);
+        task.setClient(getClient(dto.clientId()));
+        task.setAssignedUser(getUser(dto.assignedUserId()));
+        validateDueDate(task.getDueDate(), task.getStatus());
+
+        return taskMapper.toResponseDTO(taskRepository.save(task));
+    }
+
+    @Override
+    @Transactional
+    public TaskResponseDTO update(UUID id, UpdateTaskDTO dto) {
+        Task task = getTask(id);
+        task = taskMapper.updateEntity(dto, task);
+        task.setClient(getClient(dto.clientId()));
+        task.setAssignedUser(getUser(dto.assignedUserId()));
+        validateDueDate(task.getDueDate(), task.getStatus());
+
+        return taskMapper.toResponseDTO(taskRepository.save(task));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TaskResponseDTO getById(UUID id) {
+        return taskMapper.toResponseDTO(getTask(id));
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<TaskResponseDTO> getAll() {
+        return taskMapper.toResponseDTOList(taskRepository.findByEnabledTrue());
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<TaskResponseDTO> search(String query) {
+        if (query == null || query.isBlank()) {
+            return List.of();
+        }
+
+        return taskMapper.toResponseDTOList(taskRepository.searchEnabled(query.trim()));
+    }
+
+    @Override
+    @Transactional
+    @PreAuthorize("!#hardDelete or hasRole('ADMIN')")
+    public void delete(UUID id, boolean hardDelete) {
+        Task task = getTask(id);
+        if (hardDelete) {
+            taskRepository.delete(task);
+            return;
+        }
+
+        task.setEnabled(false);
+        taskRepository.save(task);
+    }
+
+    private Task getTask(UUID id) {
+        return taskRepository.findById(id).orElseThrow(() ->
+                new EntityNotFoundException("Tarea no encontrada con id: " + id));
+    }
+
+    private Client getClient(UUID id) {
+        return clientRepository.findById(id).orElseThrow(() ->
+                new EntityNotFoundException("Cliente no encontrado con id: " + id));
+    }
+
+    private User getUser(UUID id) {
+        return userRepository.findById(id).orElseThrow(() ->
+                new EntityNotFoundException("Usuario no encontrado con id: " + id));
+    }
+
+    private void validateDueDate(LocalDate dueDate, TaskStatusEnum status) {
+        if ((status == TaskStatusEnum.PENDING || status == TaskStatusEnum.IN_PROGRESS)
+                && dueDate.isBefore(LocalDate.now())) {
+            throw new TaskValidationException(
+                    "La fecha límite no puede ser anterior a hoy para tareas pendientes o en progreso");
+        }
+    }
+}
