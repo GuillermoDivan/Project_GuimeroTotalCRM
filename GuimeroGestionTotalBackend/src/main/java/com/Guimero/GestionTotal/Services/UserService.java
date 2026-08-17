@@ -10,6 +10,7 @@ import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import java.util.List;
 import java.util.UUID;
@@ -21,11 +22,13 @@ public class UserService implements IUserService {
     private final UserRepository userRepository;
     private final ClientRepository clientRepository;
     private final UserMapper userMapper;
+    private final PasswordEncoder passwordEncoder;
 
     @Override
     public UserResponseDTO create(CreateUserDTO dto) {
         validateUniqueFields(dto.username(), dto.email(), null);
         User user = userMapper.toEntity(dto);
+        user.setPassword(passwordEncoder.encode(dto.password()));
         User savedUser = userRepository.save(user);
         return userMapper.toResponseDTO(savedUser);
     }
@@ -40,7 +43,7 @@ public class UserService implements IUserService {
         user.setUsername(dto.username());
         user.setEmail(dto.email());
         if (dto.password() != null && !dto.password().isBlank()) {
-            user.setPassword(dto.password());
+            user.setPassword(passwordEncoder.encode(dto.password()));
         }
         if (dto.role() != null) {
             user.setRole(dto.role());
