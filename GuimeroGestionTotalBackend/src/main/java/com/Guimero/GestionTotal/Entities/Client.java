@@ -19,7 +19,7 @@ import java.util.UUID;
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
-@ToString(exclude = "responsibleUser")
+@ToString(exclude = {"company", "responsibleUser"})
 @EqualsAndHashCode(of = "id")
 public class Client {
 
@@ -58,13 +58,15 @@ public class Client {
     @Builder.Default
     private ClientStatusEnum status = ClientStatusEnum.LEAD;
 
-    @Builder.Default
-    private LocalDateTime createdAt = LocalDateTime.now();
+    @Column(nullable = false, updatable = false)
+    private LocalDateTime createdAt;
 
-    @Builder.Default
-    private LocalDateTime updatedAt = LocalDateTime.now();
+    @Column(nullable = false)
+    private LocalDateTime updatedAt;
 
-    private UUID companyId;
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "company_id")
+    private Company company;
 
     @Builder.Default
     private Boolean enabled = true;
