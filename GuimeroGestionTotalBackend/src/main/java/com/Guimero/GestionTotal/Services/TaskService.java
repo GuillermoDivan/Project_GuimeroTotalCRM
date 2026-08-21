@@ -12,6 +12,7 @@ import com.Guimero.GestionTotal.Mappers.TaskMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
 import com.Guimero.GestionTotal.Repositories.TaskRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
+import com.Guimero.GestionTotal.Services.AuthService;
 import com.Guimero.GestionTotal.Services.Interfaces.ITaskService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
@@ -31,6 +32,7 @@ public class TaskService implements ITaskService {
     private final ClientRepository clientRepository;
     private final UserRepository userRepository;
     private final TaskMapper taskMapper;
+    private final AuthService authService;
 
     @Override
     @Transactional
@@ -65,7 +67,9 @@ public class TaskService implements ITaskService {
     @Override
     @Transactional(readOnly = true)
     public List<TaskResponseDTO> getAll() {
-        return taskMapper.toResponseDTOList(taskRepository.findByEnabledTrue());
+        return taskMapper.toResponseDTOList(authService.isCurrentUserAdmin()
+                ? taskRepository.findAll()
+                : taskRepository.findByEnabledTrue());
     }
 
     @Override
@@ -75,7 +79,9 @@ public class TaskService implements ITaskService {
             return List.of();
         }
 
-        return taskMapper.toResponseDTOList(taskRepository.searchEnabled(query.trim()));
+        return taskMapper.toResponseDTOList(authService.isCurrentUserAdmin()
+                ? taskRepository.searchAll(query.trim())
+                : taskRepository.searchEnabled(query.trim()));
     }
 
     @Override
@@ -93,17 +99,23 @@ public class TaskService implements ITaskService {
     }
 
     private Task getTask(UUID id) {
-        return taskRepository.findById(id).orElseThrow(() ->
+        return taskRepository.findById(id)
+                .filter(task -> authService.isCurrentUserAdmin() || Boolean.TRUE.equals(task.getEnabled()))
+                .orElseThrow(() ->
                 new EntityNotFoundException("Tarea no encontrada con id: " + id));
     }
 
     private Client getClient(UUID id) {
-        return clientRepository.findById(id).orElseThrow(() ->
+        return clientRepository.findById(id)
+                .filter(client -> Boolean.TRUE.equals(client.getEnabled()))
+                .orElseThrow(() ->
                 new EntityNotFoundException("Cliente no encontrado con id: " + id));
     }
 
     private User getUser(UUID id) {
-        return userRepository.findById(id).orElseThrow(() ->
+        return userRepository.findById(id)
+                .filter(user -> Boolean.TRUE.equals(user.getEnabled()))
+                .orElseThrow(() ->
                 new EntityNotFoundException("Usuario no encontrado con id: " + id));
     }
 

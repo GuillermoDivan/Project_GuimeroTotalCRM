@@ -6,6 +6,7 @@ import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import java.util.List;
@@ -20,8 +21,9 @@ public class UserController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('ADMIN')")
     public UserResponseDTO create(@Valid @RequestBody CreateUserDTO dto) {
-        return userService.create(dto);
+        return userService.createAsAdmin(dto);
     }
 
     @GetMapping("/{id}")
@@ -30,11 +32,13 @@ public class UserController {
     }
 
     @GetMapping("/search")
+    @PreAuthorize("hasRole('ADMIN')")
     public List<UserResponseDTO> search(@RequestParam String query) {
         return userService.search(query);
     }
 
     @GetMapping
+    @PreAuthorize("hasRole('ADMIN')")
     public List<UserResponseDTO> getAll() {
         return userService.getAll();
     }
@@ -46,6 +50,7 @@ public class UserController {
 
     @DeleteMapping("/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
+    @PreAuthorize("hasRole('ADMIN')")
     public void delete(
             @PathVariable UUID id,
             @RequestParam(defaultValue = "false") boolean hardDelete

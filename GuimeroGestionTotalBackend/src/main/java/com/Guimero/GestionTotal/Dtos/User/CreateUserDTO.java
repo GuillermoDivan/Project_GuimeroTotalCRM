@@ -1,4 +1,5 @@
 package com.Guimero.GestionTotal.Dtos.User;
+import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
@@ -24,6 +25,8 @@ public record CreateUserDTO(
 
         @NotBlank
         @Size(min = 6, max = 255)
-        String password
+        String password,
+
+        RoleEnum role
 ) {
 }

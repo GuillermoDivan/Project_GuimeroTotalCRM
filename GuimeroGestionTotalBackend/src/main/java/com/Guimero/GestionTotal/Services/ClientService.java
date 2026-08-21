@@ -11,9 +11,12 @@ import com.Guimero.GestionTotal.Mappers.ClientMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
 import com.Guimero.GestionTotal.Repositories.CompanyRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
+import com.Guimero.GestionTotal.Repositories.TaskRepository;
+import com.Guimero.GestionTotal.Services.AuthService;
 import com.Guimero.GestionTotal.Services.Interfaces.IClientService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -25,7 +28,9 @@ public class ClientService implements IClientService {
     private final ClientRepository clientRepository;
     private final CompanyRepository companyRepository;
     private final UserRepository userRepository;
+    private final TaskRepository taskRepository;
     private final ClientMapper clientMapper;
+    private final AuthService authService;
 
     @Override
     public ClientResponseDTO create(CreateClientDTO dto) {
@@ -53,14 +58,16 @@ public class ClientService implements IClientService {
 
     @Override
     public List<ClientResponseDTO> getAll() {
-        return clientMapper.toResponseDTOList(clientRepository.findByEnabledTrue());
+        return clientMapper.toResponseDTOList(authService.isCurrentUserAdmin()
+                ? clientRepository.findAll()
+                : clientRepository.findByEnabledTrue());
     }
 
     @Override
     public List<ClientResponseDTO> getByResponsibleUser(UUID responsibleUserId) {
-        return clientMapper.toResponseDTOList(
-                clientRepository.findByResponsibleUserIdAndEnabledTrue(responsibleUserId)
-        );
+        return clientMapper.toResponseDTOList(authService.isCurrentUserAdmin()
+                ? clientRepository.findByResponsibleUserId(responsibleUserId)
+                : clientRepository.findByResponsibleUserIdAndEnabledTrue(responsibleUserId));
     }
 
     @Override
@@ -68,13 +75,19 @@ public class ClientService implements IClientService {
         if (query == null || query.isBlank()) {
             return List.of();
         }
-        return clientMapper.toResponseDTOList(clientRepository.searchEnabled(query.trim()));
+        return clientMapper.toResponseDTOList(authService.isCurrentUserAdmin()
+                ? clientRepository.searchAll(query.trim())
+                : clientRepository.searchEnabled(query.trim()));
     }
 
     @Override
     public void delete(UUID id, boolean hardDelete) {
         Client client = getClient(id);
         if (hardDelete) {
+            if (taskRepository.existsByClient_Id(id)) {
+                throw new BusinessConflictException(
+                        "No se puede eliminar físicamente el cliente porque conserva tareas asociadas, incluso ocultas");
+            }
             clientRepository.delete(client);
             return;
         }
@@ -84,12 +97,16 @@ public class ClientService implements IClientService {
     }
 
     private Client getClient(UUID id) {
-        return clientRepository.findById(id).orElseThrow(() ->
+        return clientRepository.findById(id)
+                .filter(client -> authService.isCurrentUserAdmin() || Boolean.TRUE.equals(client.getEnabled()))
+                .orElseThrow(() ->
                 new EntityNotFoundException("Cliente no encontrado con id: " + id));
     }
 
     private User getResponsibleUser(UUID id) {
-        return userRepository.findById(id).orElseThrow(() ->
+        return userRepository.findById(id)
+                .filter(user -> Boolean.TRUE.equals(user.getEnabled()))
+                .orElseThrow(() ->
                 new EntityNotFoundException("Usuario responsable no encontrado con id: " + id));
     }
 
@@ -98,7 +115,9 @@ public class ClientService implements IClientService {
             return null;
         }
 
-        return companyRepository.findById(id).orElseThrow(() ->
+        return companyRepository.findById(id)
+                .filter(company -> Boolean.TRUE.equals(company.getEnabled()))
+                .orElseThrow(() ->
                 new EntityNotFoundException("Empresa no encontrada con id: " + id));
     }
 
