@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal.Repositories;
 import com.Guimero.GestionTotal.Entities.Company;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -8,7 +10,7 @@ import java.util.UUID;
 
 public interface CompanyRepository extends JpaRepository<Company, UUID> {
 
-    List<Company> findByEnabledTrue();
+    Page<Company> findByEnabledTrue(Pageable pageable);
 
     boolean existsByEmailIgnoreCase(String email);
 
@@ -28,7 +30,7 @@ public interface CompanyRepository extends JpaRepository<Company, UUID> {
                     or lower(c.phone) like lower(concat('%', :query, '%'))
               )
             """)
-    List<Company> searchEnabled(@Param("query") String query);
+    Page<Company> searchEnabled(@Param("query") String query, Pageable pageable);
 
     @Query("""
             select c from Company c
@@ -37,6 +39,6 @@ public interface CompanyRepository extends JpaRepository<Company, UUID> {
                or lower(c.email) like lower(concat('%', :query, '%'))
                or lower(c.phone) like lower(concat('%', :query, '%'))
             """)
-    List<Company> searchAll(@Param("query") String query);
+    Page<Company> searchAll(@Param("query") String query, Pageable pageable);
 
 }

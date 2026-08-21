@@ -7,23 +7,23 @@ import jakarta.validation.constraints.Size;
 public record UpdateUserDTO(
 
         @NotBlank
-        @Size(max = 150)
+        @Size(min = 3, max = 20)
         String name,
 
         @NotBlank
-        @Size(max = 150)
+        @Size(min = 3, max = 20)
         String lastname,
 
         @NotBlank
-        @Size(max = 150)
+        @Size(min = 3, max = 20)
         String username,
 
         @NotBlank
         @Email
-        @Size(max = 150)
+        @Size(max = 25)
         String email,
 
-        @Size(min = 6, max = 255)
+        @Size(min = 6, max = 50)
         String password,
 
         RoleEnum role,

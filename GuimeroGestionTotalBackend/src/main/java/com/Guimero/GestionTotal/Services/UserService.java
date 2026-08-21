@@ -2,6 +2,7 @@ package com.Guimero.GestionTotal.Services;
 import com.Guimero.GestionTotal.Dtos.User.CreateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UserResponseDTO;
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
@@ -15,9 +16,10 @@ import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -99,20 +101,22 @@ public class UserService implements IUserService {
     }
 
     @Override
-    public List<UserResponseDTO> getAll() {
-        return userMapper.toResponseDTOList(authService.isCurrentUserAdmin()
-                ? userRepository.findAll()
-                : userRepository.findByEnabledTrue());
+    public PageResponseDTO<UserResponseDTO> getAll(Pageable pageable) {
+        Page<User> users = authService.isCurrentUserAdmin()
+                ? userRepository.findAll(pageable)
+                : userRepository.findByEnabledTrue(pageable);
+        return PageResponseDTO.from(users.map(userMapper::toResponseDTO));
     }
 
     @Override
-    public List<UserResponseDTO> search(String query) {
+    public PageResponseDTO<UserResponseDTO> search(String query, Pageable pageable) {
         if (query == null || query.isBlank()) {
-            return List.of();
+            return PageResponseDTO.from(Page.empty(pageable));
         }
-        return userMapper.toResponseDTOList(authService.isCurrentUserAdmin()
-                ? userRepository.searchAll(query.trim())
-                : userRepository.searchEnabled(query.trim()));
+        Page<User> users = authService.isCurrentUserAdmin()
+                ? userRepository.searchAll(query.trim(), pageable)
+                : userRepository.searchEnabled(query.trim(), pageable);
+        return PageResponseDTO.from(users.map(userMapper::toResponseDTO));
     }
 
     @Override

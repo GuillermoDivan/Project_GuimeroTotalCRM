@@ -1,6 +1,8 @@
 package com.Guimero.GestionTotal.Repositories;
 
 import com.Guimero.GestionTotal.Entities.Client;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -10,9 +12,9 @@ import java.util.UUID;
 
 public interface ClientRepository extends JpaRepository<Client, UUID> {
 
-    List<Client> findByResponsibleUserId(UUID responsibleUserId);
+    Page<Client> findByResponsibleUserId(UUID responsibleUserId, Pageable pageable);
 
-    List<Client> findByResponsibleUserIdAndEnabledTrue(UUID responsibleUserId);
+    Page<Client> findByResponsibleUserIdAndEnabledTrue(UUID responsibleUserId, Pageable pageable);
 
     boolean existsByEmailIgnoreCase(String email);
 
@@ -30,7 +32,7 @@ public interface ClientRepository extends JpaRepository<Client, UUID> {
 
     boolean existsByCompany_IdAndEnabledTrue(UUID companyId);
 
-    List<Client> findByEnabledTrue();
+    Page<Client> findByEnabledTrue(Pageable pageable);
 
     List<Client> findByEnabledFalse();
 
@@ -47,7 +49,7 @@ public interface ClientRepository extends JpaRepository<Client, UUID> {
                     or lower(c.responsibleUser.lastname) like lower(concat('%', :query, '%'))
               )
             """)
-    List<Client> searchEnabled(@Param("query") String query);
+    Page<Client> searchEnabled(@Param("query") String query, Pageable pageable);
 
     @Query("""
             select c from Client c
@@ -59,5 +61,5 @@ public interface ClientRepository extends JpaRepository<Client, UUID> {
                or lower(c.responsibleUser.name) like lower(concat('%', :query, '%'))
                or lower(c.responsibleUser.lastname) like lower(concat('%', :query, '%'))
             """)
-    List<Client> searchAll(@Param("query") String query);
+    Page<Client> searchAll(@Param("query") String query, Pageable pageable);
 }

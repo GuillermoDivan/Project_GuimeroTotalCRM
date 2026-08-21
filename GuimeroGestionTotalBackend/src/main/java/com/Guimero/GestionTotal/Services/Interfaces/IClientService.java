@@ -3,8 +3,9 @@ package com.Guimero.GestionTotal.Services.Interfaces;
 import com.Guimero.GestionTotal.Dtos.Client.ClientResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Client.CreateClientDTO;
 import com.Guimero.GestionTotal.Dtos.Client.UpdateClientDTO;
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
+import org.springframework.data.domain.Pageable;
 
-import java.util.List;
 import java.util.UUID;
 
 public interface IClientService {
@@ -15,11 +16,11 @@ public interface IClientService {
 
     ClientResponseDTO getById(UUID id);
 
-    List<ClientResponseDTO> getAll();
+    PageResponseDTO<ClientResponseDTO> getAll(Pageable pageable);
 
-    List<ClientResponseDTO> getByResponsibleUser(UUID responsibleUserId);
+    PageResponseDTO<ClientResponseDTO> getByResponsibleUser(UUID responsibleUserId, Pageable pageable);
 
-    List<ClientResponseDTO> search(String query);
+    PageResponseDTO<ClientResponseDTO> search(String query, Pageable pageable);
 
     void delete(UUID id, boolean hardDelete);
 }

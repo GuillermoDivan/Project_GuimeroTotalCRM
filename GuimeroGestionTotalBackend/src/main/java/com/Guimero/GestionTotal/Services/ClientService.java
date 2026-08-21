@@ -3,6 +3,7 @@ package com.Guimero.GestionTotal.Services;
 import com.Guimero.GestionTotal.Dtos.Client.ClientResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Client.CreateClientDTO;
 import com.Guimero.GestionTotal.Dtos.Client.UpdateClientDTO;
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Entities.Client;
 import com.Guimero.GestionTotal.Entities.Company;
 import com.Guimero.GestionTotal.Entities.User;
@@ -17,9 +18,10 @@ import com.Guimero.GestionTotal.Services.Interfaces.IClientService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 
-import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -57,27 +59,33 @@ public class ClientService implements IClientService {
     }
 
     @Override
-    public List<ClientResponseDTO> getAll() {
-        return clientMapper.toResponseDTOList(authService.isCurrentUserAdmin()
-                ? clientRepository.findAll()
-                : clientRepository.findByEnabledTrue());
+    public PageResponseDTO<ClientResponseDTO> getAll(Pageable pageable) {
+        Page<Client> clients = authService.isCurrentUserAdmin()
+                ? clientRepository.findAll(pageable)
+                : clientRepository.findByEnabledTrue(pageable);
+        return PageResponseDTO.from(clients.map(clientMapper::toResponseDTO));
     }
 
     @Override
-    public List<ClientResponseDTO> getByResponsibleUser(UUID responsibleUserId) {
-        return clientMapper.toResponseDTOList(authService.isCurrentUserAdmin()
-                ? clientRepository.findByResponsibleUserId(responsibleUserId)
-                : clientRepository.findByResponsibleUserIdAndEnabledTrue(responsibleUserId));
+    public PageResponseDTO<ClientResponseDTO> getByResponsibleUser(
+            UUID responsibleUserId,
+            Pageable pageable
+    ) {
+        Page<Client> clients = authService.isCurrentUserAdmin()
+                ? clientRepository.findByResponsibleUserId(responsibleUserId, pageable)
+                : clientRepository.findByResponsibleUserIdAndEnabledTrue(responsibleUserId, pageable);
+        return PageResponseDTO.from(clients.map(clientMapper::toResponseDTO));
     }
 
     @Override
-    public List<ClientResponseDTO> search(String query) {
+    public PageResponseDTO<ClientResponseDTO> search(String query, Pageable pageable) {
         if (query == null || query.isBlank()) {
-            return List.of();
+            return PageResponseDTO.from(Page.empty(pageable));
         }
-        return clientMapper.toResponseDTOList(authService.isCurrentUserAdmin()
-                ? clientRepository.searchAll(query.trim())
-                : clientRepository.searchEnabled(query.trim()));
+        Page<Client> clients = authService.isCurrentUserAdmin()
+                ? clientRepository.searchAll(query.trim(), pageable)
+                : clientRepository.searchEnabled(query.trim(), pageable);
+        return PageResponseDTO.from(clients.map(clientMapper::toResponseDTO));
     }
 
     @Override

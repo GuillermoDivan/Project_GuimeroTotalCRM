@@ -54,7 +54,6 @@ URLs locales:
 ## Comandos
 
 | Tarea | Frontend | Backend |
-| --- | --- | --- |
 | Build | `npm run build` | `./mvnw package` |
 | Tests | `npm test` | `./mvnw test` |
 | Formato | `npx prettier --write .` | No hay comando configurado |
@@ -92,5 +91,3 @@ Los demás endpoints requieren un Bearer token. Swagger y OpenAPI están disponi
 - Un `USER` puede trabajar con clientes, empresas y tareas, y consultar o modificar únicamente su propia cuenta.
 - Los usuarios normales reciben solo registros habilitados; los administradores pueden ver también registros ocultos y su estado.
 - Los tokens duran dos horas para access y 48 horas para refresh. Modificar un usuario invalida sus tokens anteriores.
-
-Para reglas de trabajo, convenciones, variables de entorno y el inventario completo de endpoints consultar `AGENTS.md`.

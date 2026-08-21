@@ -3,6 +3,7 @@ package com.Guimero.GestionTotal.Services;
 import com.Guimero.GestionTotal.Dtos.Task.CreateTaskDTO;
 import com.Guimero.GestionTotal.Dtos.Task.TaskResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Task.UpdateTaskDTO;
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Entities.Client;
 import com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum;
 import com.Guimero.GestionTotal.Entities.Task;
@@ -17,11 +18,12 @@ import com.Guimero.GestionTotal.Services.Interfaces.ITaskService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
-import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -66,22 +68,24 @@ public class TaskService implements ITaskService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<TaskResponseDTO> getAll() {
-        return taskMapper.toResponseDTOList(authService.isCurrentUserAdmin()
-                ? taskRepository.findAll()
-                : taskRepository.findByEnabledTrue());
+    public PageResponseDTO<TaskResponseDTO> getAll(Pageable pageable) {
+        Page<Task> tasks = authService.isCurrentUserAdmin()
+                ? taskRepository.findAll(pageable)
+                : taskRepository.findByEnabledTrue(pageable);
+        return PageResponseDTO.from(tasks.map(taskMapper::toResponseDTO));
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<TaskResponseDTO> search(String query) {
+    public PageResponseDTO<TaskResponseDTO> search(String query, Pageable pageable) {
         if (query == null || query.isBlank()) {
-            return List.of();
+            return PageResponseDTO.from(Page.empty(pageable));
         }
 
-        return taskMapper.toResponseDTOList(authService.isCurrentUserAdmin()
-                ? taskRepository.searchAll(query.trim())
-                : taskRepository.searchEnabled(query.trim()));
+        Page<Task> tasks = authService.isCurrentUserAdmin()
+                ? taskRepository.searchAll(query.trim(), pageable)
+                : taskRepository.searchEnabled(query.trim(), pageable);
+        return PageResponseDTO.from(tasks.map(taskMapper::toResponseDTO));
     }
 
     @Override

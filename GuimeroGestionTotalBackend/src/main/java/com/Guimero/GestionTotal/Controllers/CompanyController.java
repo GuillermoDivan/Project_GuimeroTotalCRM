@@ -3,6 +3,7 @@ package com.Guimero.GestionTotal.Controllers;
 import com.Guimero.GestionTotal.Dtos.Company.CompanyResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Company.CreateCompanyDTO;
 import com.Guimero.GestionTotal.Dtos.Company.UpdateCompanyDTO;
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Services.Interfaces.ICompanyService;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
@@ -10,8 +11,9 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -33,13 +35,18 @@ public class CompanyController {
     }
 
     @GetMapping("/search")
-    public List<CompanyResponseDTO> search(@RequestParam String query) {
-        return companyService.search(query);
+    public PageResponseDTO<CompanyResponseDTO> search(
+            @RequestParam String query,
+            @PageableDefault(page = 0, size = 10) Pageable pageable
+    ) {
+        return companyService.search(query, pageable);
     }
 
     @GetMapping
-    public List<CompanyResponseDTO> getAll() {
-        return companyService.getAll();
+    public PageResponseDTO<CompanyResponseDTO> getAll(
+            @PageableDefault(page = 0, size = 10) Pageable pageable
+    ) {
+        return companyService.getAll(pageable);
     }
 
     @PutMapping("/{id}")

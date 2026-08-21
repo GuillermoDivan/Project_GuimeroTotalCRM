@@ -3,14 +3,16 @@ package com.Guimero.GestionTotal.Controllers;
 import com.Guimero.GestionTotal.Dtos.Task.CreateTaskDTO;
 import com.Guimero.GestionTotal.Dtos.Task.TaskResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Task.UpdateTaskDTO;
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Services.Interfaces.ITaskService;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -32,13 +34,18 @@ public class TaskController {
     }
 
     @GetMapping("/search")
-    public List<TaskResponseDTO> search(@RequestParam String query) {
-        return taskService.search(query);
+    public PageResponseDTO<TaskResponseDTO> search(
+            @RequestParam String query,
+            @PageableDefault(page = 0, size = 10) Pageable pageable
+    ) {
+        return taskService.search(query, pageable);
     }
 
     @GetMapping
-    public List<TaskResponseDTO> getAll() {
-        return taskService.getAll();
+    public PageResponseDTO<TaskResponseDTO> getAll(
+            @PageableDefault(page = 0, size = 10) Pageable pageable
+    ) {
+        return taskService.getAll(pageable);
     }
 
     @PutMapping("/{id}")

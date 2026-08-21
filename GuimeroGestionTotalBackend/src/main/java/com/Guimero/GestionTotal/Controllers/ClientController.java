@@ -3,6 +3,7 @@ package com.Guimero.GestionTotal.Controllers;
 import com.Guimero.GestionTotal.Dtos.Client.ClientResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Client.CreateClientDTO;
 import com.Guimero.GestionTotal.Dtos.Client.UpdateClientDTO;
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Services.Interfaces.IClientService;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
@@ -20,8 +21,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 
-import java.util.List;
 import java.util.UUID;
 
 @RestController
@@ -43,18 +45,22 @@ public class ClientController {
     }
 
     @GetMapping("/search")
-    public List<ClientResponseDTO> search(@RequestParam String query) {
-        return clientService.search(query);
+    public PageResponseDTO<ClientResponseDTO> search(
+            @RequestParam String query,
+            @PageableDefault(page = 0, size = 10) Pageable pageable
+    ) {
+        return clientService.search(query, pageable);
     }
 
     @GetMapping
-    public List<ClientResponseDTO> getAll(
-            @RequestParam(required = false) UUID responsibleUserId
+    public PageResponseDTO<ClientResponseDTO> getAll(
+            @RequestParam(required = false) UUID responsibleUserId,
+            @PageableDefault(page = 0, size = 10) Pageable pageable
     ) {
         if (responsibleUserId == null) {
-            return clientService.getAll();
+            return clientService.getAll(pageable);
         }
-        return clientService.getByResponsibleUser(responsibleUserId);
+        return clientService.getByResponsibleUser(responsibleUserId, pageable);
     }
 
     @PutMapping("/{id}")
