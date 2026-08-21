@@ -30,4 +30,13 @@ public interface CompanyRepository extends JpaRepository<Company, UUID> {
             """)
     List<Company> searchEnabled(@Param("query") String query);
 
+    @Query("""
+            select c from Company c
+            where lower(c.name) like lower(concat('%', :query, '%'))
+               or lower(c.cuit) like lower(concat('%', :query, '%'))
+               or lower(c.email) like lower(concat('%', :query, '%'))
+               or lower(c.phone) like lower(concat('%', :query, '%'))
+            """)
+    List<Company> searchAll(@Param("query") String query);
+
 }

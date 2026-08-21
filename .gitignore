@@ -163,3 +163,9 @@ $RECYCLE.BIN/
 
 # Generated documentation/help output
 **/HELP.md
+
+# Local agent instructions
+/AGENTS.md
+
+# Local OpenSpec proposals
+/openspec/

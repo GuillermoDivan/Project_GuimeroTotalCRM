@@ -2,12 +2,14 @@ package com.Guimero.GestionTotal;
 
 import com.Guimero.GestionTotal.Security.DatabaseUserDetailsService;
 import com.Guimero.GestionTotal.Security.JwtService;
+import com.Guimero.GestionTotal.Repositories.UserRepository;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.ProviderManager;
+import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
@@ -27,6 +29,8 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
 
 @Configuration
 @EnableMethodSecurity
@@ -73,9 +77,11 @@ public class SecurityConfig {
                                 "/api/auth/register",
                                 "/api/auth/register/**",
                                 "/api/auth/login",
-                                "/api/auth/login/**",
-                                "/api/auth/refresh",
-                                "/api/auth/refresh/**"
+                                 "/api/auth/login/**",
+                                 "/api/auth/refresh",
+                                 "/api/auth/refresh/**",
+                                 "/api/auth/logout",
+                                 "/api/auth/logout/**"
                         ).permitAll()
                         .requestMatchers(
                                 "/swagger-ui/**",
@@ -93,14 +99,35 @@ public class SecurityConfig {
     }
 
     @Bean
-    public JwtAuthenticationConverter jwtAuthenticationConverter() {
+    public JwtAuthenticationConverter jwtAuthenticationConverter(UserRepository userRepository) {
         JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
         converter.setJwtGrantedAuthoritiesConverter(jwt -> {
-            String role = jwt.getClaimAsString("role");
-            if (role == null || role.isBlank()) {
-                return List.of();
+            if (!"access".equals(jwt.getClaimAsString("type"))) {
+                throw new BadCredentialsException("Tipo de token inválido");
             }
-            return List.of(new SimpleGrantedAuthority("ROLE_" + role));
+
+            UUID userId;
+            try {
+                String userIdClaim = jwt.getClaimAsString("userId");
+                if (userIdClaim == null || userIdClaim.isBlank()) {
+                    throw new IllegalArgumentException("Falta userId");
+                }
+                userId = UUID.fromString(userIdClaim);
+            } catch (RuntimeException exception) {
+                throw new BadCredentialsException("Token inválido", exception);
+            }
+
+            var user = userRepository.findById(userId)
+                    .filter(currentUser -> Boolean.TRUE.equals(currentUser.getEnabled()))
+                    .orElseThrow(() -> new BadCredentialsException("Usuario inválido"));
+            if (!Objects.equals(
+                    jwt.getClaimAsString("userUpdatedAt"),
+                    user.getUpdatedAt().toString()
+            )) {
+                throw new BadCredentialsException("Token vencido");
+            }
+
+            return List.of(new SimpleGrantedAuthority("ROLE_" + user.getRole().name()));
         });
         return converter;
     }

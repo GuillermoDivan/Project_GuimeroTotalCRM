@@ -43,6 +43,12 @@ public class AuthController {
         return authService.refresh(dto);
     }
 
+    @PostMapping("/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void logout(@Valid @RequestBody RefreshTokenRequestDTO dto) {
+        authService.logout(dto.refresh());
+    }
+
     @ExceptionHandler(AuthenticationException.class)
     @ResponseStatus(HttpStatus.UNAUTHORIZED)
     public void handleAuthenticationFailure() {

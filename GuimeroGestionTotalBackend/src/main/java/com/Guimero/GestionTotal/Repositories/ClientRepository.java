@@ -48,4 +48,16 @@ public interface ClientRepository extends JpaRepository<Client, UUID> {
               )
             """)
     List<Client> searchEnabled(@Param("query") String query);
+
+    @Query("""
+            select c from Client c
+            where lower(c.name) like lower(concat('%', :query, '%'))
+               or lower(c.lastname) like lower(concat('%', :query, '%'))
+               or lower(c.email) like lower(concat('%', :query, '%'))
+               or lower(c.dni) like lower(concat('%', :query, '%'))
+               or lower(c.phone) like lower(concat('%', :query, '%'))
+               or lower(c.responsibleUser.name) like lower(concat('%', :query, '%'))
+               or lower(c.responsibleUser.lastname) like lower(concat('%', :query, '%'))
+            """)
+    List<Client> searchAll(@Param("query") String query);
 }

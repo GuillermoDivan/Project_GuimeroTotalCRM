@@ -3,15 +3,20 @@ import com.Guimero.GestionTotal.Dtos.User.CreateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UserResponseDTO;
 import com.Guimero.GestionTotal.Entities.User;
+import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
 import com.Guimero.GestionTotal.Mappers.UserMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
+import com.Guimero.GestionTotal.Repositories.TaskRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
+import com.Guimero.GestionTotal.Services.AuthService;
 import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.UUID;
 
@@ -21,39 +26,83 @@ public class UserService implements IUserService {
 
     private final UserRepository userRepository;
     private final ClientRepository clientRepository;
+    private final TaskRepository taskRepository;
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
+    private final AuthService authService;
 
     @Override
+    @Transactional
     public UserResponseDTO create(CreateUserDTO dto) {
+        return create(dto, RoleEnum.USER);
+    }
+
+    @Override
+    @Transactional
+    public UserResponseDTO createAsAdmin(CreateUserDTO dto) {
+        return create(dto, dto.role() == null
+                ? RoleEnum.USER
+                : dto.role());
+    }
+
+    private UserResponseDTO create(
+            CreateUserDTO dto,
+            RoleEnum role
+    ) {
         validateUniqueFields(dto.username(), dto.email(), null);
         User user = userMapper.toEntity(dto);
         user.setPassword(passwordEncoder.encode(dto.password()));
+        user.setRole(role);
+        user.setEnabled(true);
         User savedUser = userRepository.save(user);
         return userMapper.toResponseDTO(savedUser);
     }
 
     @Override
+    @Transactional
     public UserResponseDTO update(UUID id, UpdateUserDTO dto) {
         User user = getUser(id);
+        boolean admin = authService.isCurrentUserAdmin();
+        if (!admin && !user.getEmail().equalsIgnoreCase(authService.currentUserEmail())) {
+            throw new AccessDeniedException("Un usuario no administrador solo puede modificar su propia cuenta");
+        }
+        if (!admin && (dto.role() != null || dto.enabled() != null)) {
+            throw new AccessDeniedException("Solo un administrador puede modificar el rol o el estado del usuario");
+        }
         validateUniqueFields(dto.username(), dto.email(), id);
 
         user = userMapper.updateEntity(dto, user);
         if (dto.password() != null && !dto.password().isBlank()) {
             user.setPassword(passwordEncoder.encode(dto.password()));
         }
+        if (admin) {
+            if (dto.role() != null) {
+                user.setRole(dto.role());
+            }
+            if (dto.enabled() != null) {
+                user.setEnabled(dto.enabled());
+            }
+        }
         User updatedUser = userRepository.save(user);
         return userMapper.toResponseDTO(updatedUser);
     }
 
     @Override
+    @Transactional(readOnly = true)
     public UserResponseDTO getById(UUID id) {
-        return userMapper.toResponseDTO(getUser(id));
+        User user = getUser(id);
+        if (!authService.isCurrentUserAdmin()
+                && !user.getEmail().equalsIgnoreCase(authService.currentUserEmail())) {
+            throw new AccessDeniedException("Un usuario no administrador solo puede consultar su propia cuenta");
+        }
+        return userMapper.toResponseDTO(user);
     }
 
     @Override
     public List<UserResponseDTO> getAll() {
-        return userMapper.toResponseDTOList(userRepository.findByEnabledTrue());
+        return userMapper.toResponseDTOList(authService.isCurrentUserAdmin()
+                ? userRepository.findAll()
+                : userRepository.findByEnabledTrue());
     }
 
     @Override
@@ -61,14 +110,21 @@ public class UserService implements IUserService {
         if (query == null || query.isBlank()) {
             return List.of();
         }
-        return userMapper.toResponseDTOList(userRepository.searchEnabled(query.trim()));
+        return userMapper.toResponseDTOList(authService.isCurrentUserAdmin()
+                ? userRepository.searchAll(query.trim())
+                : userRepository.searchEnabled(query.trim()));
     }
 
     @Override
+    @Transactional
     public void delete(UUID id, boolean hardDelete) {
         User user = getUser(id);
 
         if (hardDelete) {
+            if (taskRepository.existsByAssignedUser_Id(id)) {
+                throw new BusinessConflictException(
+                        "No se puede eliminar físicamente el usuario porque conserva tareas asociadas, incluso ocultas");
+            }
             if (clientRepository.existsByResponsibleUserId(id)) {
                 throw new BusinessConflictException(
                         "No se puede eliminar físicamente el usuario porque conserva clientes asociados");

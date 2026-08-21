@@ -46,4 +46,13 @@ public interface UserRepository extends JpaRepository<User, UUID> {
             """)
     List<User> searchEnabled(@Param("query") String query);
 
+    @Query("""
+            select u from User u
+            where lower(u.name) like lower(concat('%', :query, '%'))
+               or lower(u.lastname) like lower(concat('%', :query, '%'))
+               or lower(u.username) like lower(concat('%', :query, '%'))
+               or lower(u.email) like lower(concat('%', :query, '%'))
+            """)
+    List<User> searchAll(@Param("query") String query);
+
 }

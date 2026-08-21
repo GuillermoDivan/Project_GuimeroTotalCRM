@@ -10,12 +10,15 @@ import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import java.util.UUID;
 
 @Service
 public class JwtService {
 
     private static final String TOKEN_TYPE = "type";
+    private static final String ACCESS_TOKEN = "access";
     private static final String REFRESH_TOKEN = "refresh";
+    private static final String USER_UPDATED_AT = "userUpdatedAt";
     private final SecretKey signingKey;
     private final long accessTokenExpiration;
     private final long refreshTokenExpiration;
@@ -38,16 +41,19 @@ public class JwtService {
         );
     }
 
-    public String extractRefreshEmail(String token) {
+    public Claims extractRefreshClaims(String token) {
         Claims claims = Jwts.parser()
                 .verifyWith(signingKey)
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
-        if (!REFRESH_TOKEN.equals(claims.get(TOKEN_TYPE, String.class))) {
+        if (!REFRESH_TOKEN.equals(claims.get(TOKEN_TYPE, String.class))
+                || claims.getSubject() == null
+                || claims.get(USER_UPDATED_AT, String.class) == null
+                || claims.getId() == null) {
             throw new IllegalArgumentException("Token inválido");
         }
-        return claims.getSubject();
+        return claims;
     }
 
     public SecretKey getSigningKey() {
@@ -57,15 +63,14 @@ public class JwtService {
     private String createToken(User user, long expiration, boolean refresh) {
         Instant now = Instant.now();
         var builder = Jwts.builder()
+                .id(UUID.randomUUID().toString())
                 .subject(user.getEmail())
                 .claim("userId", user.getId().toString())
                 .claim("role", user.getRole().name())
+                .claim(USER_UPDATED_AT, user.getUpdatedAt().toString())
+                .claim(TOKEN_TYPE, refresh ? REFRESH_TOKEN : ACCESS_TOKEN)
                 .issuedAt(Date.from(now))
                 .expiration(Date.from(now.plusMillis(expiration)));
-
-        if (refresh) {
-            builder.claim(TOKEN_TYPE, REFRESH_TOKEN);
-        }
 
         return builder.signWith(signingKey, Jwts.SIG.HS256).compact();
     }

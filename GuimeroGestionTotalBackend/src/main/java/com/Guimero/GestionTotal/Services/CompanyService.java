@@ -9,6 +9,7 @@ import com.Guimero.GestionTotal.Mappers.CompanyMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
 import com.Guimero.GestionTotal.Repositories.CompanyRepository;
 import com.Guimero.GestionTotal.Services.Interfaces.ICompanyService;
+import com.Guimero.GestionTotal.Services.AuthService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -24,6 +25,7 @@ public class CompanyService implements ICompanyService {
     private final CompanyRepository companyRepository;
     private final ClientRepository clientRepository;
     private final CompanyMapper companyMapper;
+    private final AuthService authService;
 
     @Override
     @Transactional
@@ -53,7 +55,9 @@ public class CompanyService implements ICompanyService {
     @Override
     @Transactional(readOnly = true)
     public List<CompanyResponseDTO> getAll() {
-        return companyMapper.toResponseDTOList(companyRepository.findByEnabledTrue());
+        return companyMapper.toResponseDTOList(authService.isCurrentUserAdmin()
+                ? companyRepository.findAll()
+                : companyRepository.findByEnabledTrue());
     }
 
     @Override
@@ -63,7 +67,9 @@ public class CompanyService implements ICompanyService {
             return List.of();
         }
 
-        return companyMapper.toResponseDTOList(companyRepository.searchEnabled(query.trim()));
+        return companyMapper.toResponseDTOList(authService.isCurrentUserAdmin()
+                ? companyRepository.searchAll(query.trim())
+                : companyRepository.searchEnabled(query.trim()));
     }
 
     @Override
@@ -90,7 +96,9 @@ public class CompanyService implements ICompanyService {
     }
 
     private Company getCompany(UUID id) {
-        return companyRepository.findById(id).orElseThrow(() ->
+        return companyRepository.findById(id)
+                .filter(company -> authService.isCurrentUserAdmin() || Boolean.TRUE.equals(company.getEnabled()))
+                .orElseThrow(() ->
                 new EntityNotFoundException("Empresa no encontrada con id: " + id));
     }
 
