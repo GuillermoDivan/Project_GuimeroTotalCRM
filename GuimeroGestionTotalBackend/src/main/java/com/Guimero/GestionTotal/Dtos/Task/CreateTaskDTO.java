@@ -9,7 +9,7 @@ import java.util.UUID;
 
 public record CreateTaskDTO(
         @NotBlank
-        @Size(max = 150)
+        @Size(max = 100)
         String title,
 
         @NotBlank

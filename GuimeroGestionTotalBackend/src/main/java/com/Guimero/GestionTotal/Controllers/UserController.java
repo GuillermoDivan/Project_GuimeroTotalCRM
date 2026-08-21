@@ -2,6 +2,7 @@ package com.Guimero.GestionTotal.Controllers;
 import com.Guimero.GestionTotal.Dtos.User.CreateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UserResponseDTO;
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
 import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
@@ -9,7 +10,8 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
-import java.util.List;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.web.PageableDefault;
 import java.util.UUID;
 
 @RestController
@@ -33,14 +35,19 @@ public class UserController {
 
     @GetMapping("/search")
     @PreAuthorize("hasRole('ADMIN')")
-    public List<UserResponseDTO> search(@RequestParam String query) {
-        return userService.search(query);
+    public PageResponseDTO<UserResponseDTO> search(
+            @RequestParam String query,
+            @PageableDefault(page = 0, size = 10) Pageable pageable
+    ) {
+        return userService.search(query, pageable);
     }
 
     @GetMapping
     @PreAuthorize("hasRole('ADMIN')")
-    public List<UserResponseDTO> getAll() {
-        return userService.getAll();
+    public PageResponseDTO<UserResponseDTO> getAll(
+            @PageableDefault(page = 0, size = 10) Pageable pageable
+    ) {
+        return userService.getAll(pageable);
     }
 
     @PutMapping("/{id}")

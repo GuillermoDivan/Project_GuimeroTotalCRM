@@ -3,6 +3,7 @@ package com.Guimero.GestionTotal.Services;
 import com.Guimero.GestionTotal.Dtos.Company.CompanyResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Company.CreateCompanyDTO;
 import com.Guimero.GestionTotal.Dtos.Company.UpdateCompanyDTO;
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Entities.Company;
 import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
 import com.Guimero.GestionTotal.Mappers.CompanyMapper;
@@ -13,9 +14,10 @@ import com.Guimero.GestionTotal.Services.AuthService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
 import java.util.UUID;
 
 @Service
@@ -54,22 +56,24 @@ public class CompanyService implements ICompanyService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<CompanyResponseDTO> getAll() {
-        return companyMapper.toResponseDTOList(authService.isCurrentUserAdmin()
-                ? companyRepository.findAll()
-                : companyRepository.findByEnabledTrue());
+    public PageResponseDTO<CompanyResponseDTO> getAll(Pageable pageable) {
+        Page<Company> companies = authService.isCurrentUserAdmin()
+                ? companyRepository.findAll(pageable)
+                : companyRepository.findByEnabledTrue(pageable);
+        return PageResponseDTO.from(companies.map(companyMapper::toResponseDTO));
     }
 
     @Override
     @Transactional(readOnly = true)
-    public List<CompanyResponseDTO> search(String query) {
+    public PageResponseDTO<CompanyResponseDTO> search(String query, Pageable pageable) {
         if (query == null || query.isBlank()) {
-            return List.of();
+            return PageResponseDTO.from(Page.empty(pageable));
         }
 
-        return companyMapper.toResponseDTOList(authService.isCurrentUserAdmin()
-                ? companyRepository.searchAll(query.trim())
-                : companyRepository.searchEnabled(query.trim()));
+        Page<Company> companies = authService.isCurrentUserAdmin()
+                ? companyRepository.searchAll(query.trim(), pageable)
+                : companyRepository.searchEnabled(query.trim(), pageable);
+        return PageResponseDTO.from(companies.map(companyMapper::toResponseDTO));
     }
 
     @Override

@@ -1,6 +1,8 @@
 package com.Guimero.GestionTotal.Repositories;
 import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -28,7 +30,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     boolean existsByUsernameIgnoreCaseAndIdNot(String username, UUID id);
 
-    List<User> findByEnabledTrue();
+    Page<User> findByEnabledTrue(Pageable pageable);
 
     List<User> findByEnabledFalse();
 
@@ -44,7 +46,7 @@ public interface UserRepository extends JpaRepository<User, UUID> {
                     or lower(u.email) like lower(concat('%', :query, '%'))
               )
             """)
-    List<User> searchEnabled(@Param("query") String query);
+    Page<User> searchEnabled(@Param("query") String query, Pageable pageable);
 
     @Query("""
             select u from User u
@@ -53,6 +55,6 @@ public interface UserRepository extends JpaRepository<User, UUID> {
                or lower(u.username) like lower(concat('%', :query, '%'))
                or lower(u.email) like lower(concat('%', :query, '%'))
             """)
-    List<User> searchAll(@Param("query") String query);
+    Page<User> searchAll(@Param("query") String query, Pageable pageable);
 
 }

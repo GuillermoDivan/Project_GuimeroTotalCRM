@@ -3,8 +3,9 @@ package com.Guimero.GestionTotal.Services.Interfaces;
 import com.Guimero.GestionTotal.Dtos.Company.CompanyResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Company.CreateCompanyDTO;
 import com.Guimero.GestionTotal.Dtos.Company.UpdateCompanyDTO;
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
+import org.springframework.data.domain.Pageable;
 
-import java.util.List;
 import java.util.UUID;
 
 public interface ICompanyService {
@@ -15,9 +16,9 @@ public interface ICompanyService {
 
     CompanyResponseDTO getById(UUID id);
 
-    List<CompanyResponseDTO> getAll();
+    PageResponseDTO<CompanyResponseDTO> getAll(Pageable pageable);
 
-    List<CompanyResponseDTO> search(String query);
+    PageResponseDTO<CompanyResponseDTO> search(String query, Pageable pageable);
 
     void delete(UUID id, boolean hardDelete);
 }

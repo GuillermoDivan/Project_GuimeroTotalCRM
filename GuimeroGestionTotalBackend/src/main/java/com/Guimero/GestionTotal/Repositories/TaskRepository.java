@@ -1,6 +1,8 @@
 package com.Guimero.GestionTotal.Repositories;
 
 import com.Guimero.GestionTotal.Entities.Task;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -10,7 +12,7 @@ import java.util.UUID;
 
 public interface TaskRepository extends JpaRepository<Task, UUID> {
 
-    List<Task> findByEnabledTrue();
+    Page<Task> findByEnabledTrue(Pageable pageable);
 
     boolean existsByClient_Id(UUID clientId);
 
@@ -31,7 +33,7 @@ public interface TaskRepository extends JpaRepository<Task, UUID> {
                     or lower(u.username) like lower(concat('%', :query, '%'))
               )
             """)
-    List<Task> searchEnabled(@Param("query") String query);
+    Page<Task> searchEnabled(@Param("query") String query, Pageable pageable);
 
     @Query("""
             select t from Task t
@@ -45,5 +47,5 @@ public interface TaskRepository extends JpaRepository<Task, UUID> {
                or lower(u.lastname) like lower(concat('%', :query, '%'))
                or lower(u.username) like lower(concat('%', :query, '%'))
             """)
-    List<Task> searchAll(@Param("query") String query);
+    Page<Task> searchAll(@Param("query") String query, Pageable pageable);
 }
