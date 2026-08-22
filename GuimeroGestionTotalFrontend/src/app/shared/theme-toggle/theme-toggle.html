@@ -1,0 +1,11 @@
+<button
+  type="button"
+  class="theme-toggle"
+  [attr.aria-label]="theme.isDark() ? 'Activar modo claro' : 'Activar modo oscuro'"
+  [attr.aria-pressed]="theme.isDark()"
+  [title]="theme.isDark() ? 'Modo claro' : 'Modo oscuro'"
+  (click)="theme.toggle()"
+>
+  <i class="bi" [class.bi-sun-fill]="theme.isDark()" [class.bi-moon-stars-fill]="!theme.isDark()"></i>
+  <span>{{ theme.isDark() ? 'Claro' : 'Oscuro' }}</span>
+</button>

@@ -1,0 +1,24 @@
+.service-card {
+  background-color: var(--surface-page);
+  border: 1px solid transparent;
+  transition: transform 180ms ease, border-color 180ms ease, box-shadow 180ms ease, background 180ms ease;
+}
+
+.service-card:hover {
+  background-color: var(--surface-raised);
+  border-color: var(--border-color);
+  box-shadow: var(--shadow-card);
+  transform: translateY(-4px);
+}
+
+.leading-relaxed {
+  line-height: 1.6;
+}
+
+.section-kicker {
+  color: var(--brand-orange);
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}

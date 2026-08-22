@@ -1,0 +1,134 @@
+<section id="contacto" class="py-5 bg-white">
+  <div class="container py-md-5">
+    <div class="text-center mb-5">
+        <span class="section-kicker">Da el siguiente paso</span>
+        <h2 class="display-5 fw-bold text-dark mb-3 mt-2">Hablemos de tu operación</h2>
+      <p class="lead text-secondary mx-auto section-description-sm">
+         Cuéntanos cómo trabaja hoy tu equipo y te mostramos cómo ordenar la operación.
+      </p>
+    </div>
+
+    <div class="row g-5">
+      <div class="col-lg-7">
+        <form (ngSubmit)="handleSubmit(contactForm)" #contactForm="ngForm" class="row g-4">
+          <div class="col-12">
+            <label for="name" class="form-label fw-semibold text-secondary">Nombre completo</label>
+            <input 
+              type="text" 
+              id="name" 
+              name="name" 
+              [(ngModel)]="formData.name" 
+              required 
+              minlength="3"
+              #nameModel="ngModel"
+              class="form-control form-control-lg border-2 shadow-none" 
+              [class.is-invalid]="nameModel.invalid && nameModel.touched"
+              placeholder="Tu nombre">
+          </div>
+
+          <div class="col-md-6">
+            <label for="email" class="form-label fw-semibold text-secondary">Email</label>
+            <input 
+              type="email" 
+              id="email" 
+              name="email" 
+              [(ngModel)]="formData.email" 
+              required 
+              email
+              pattern="[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,4}$"
+              #emailModel="ngModel"
+              class="form-control form-control-lg border-2 shadow-none" 
+              [class.is-invalid]="emailModel.invalid && emailModel.touched"
+              [class.is-valid]="emailModel.valid && emailModel.touched"
+              placeholder="tu@email.com">
+
+              <div class="invalid-feedback" *ngIf="emailModel.errors?.['required']">
+                El correo es obligatorio.
+              </div>
+              <div class="invalid-feedback" *ngIf="emailModel.errors?.['pattern']">
+                Por favor, introduce un formato de email válido.
+              </div>
+          </div>
+
+          <div class="col-md-6">
+            <label for="company" class="form-label fw-semibold text-secondary">Empresa</label>
+            <input 
+              type="text" 
+              id="company" 
+              name="company" 
+              [(ngModel)]="formData.company" 
+              class="form-control form-control-lg border-2 shadow-none" 
+              placeholder="Nombre de tu empresa">
+          </div>
+
+          <div class="col-12">
+            <label for="message" class="form-label fw-semibold text-secondary">Mensaje</label>
+            <textarea 
+              id="message" 
+              name="message" 
+              [(ngModel)]="formData.message" 
+              required 
+              rows="5" 
+              class="form-control form-control-lg border-2 shadow-none no-resize" 
+              placeholder="Cuéntanos sobre tu proyecto..."></textarea>
+          </div>
+
+          <div class="col-12 mt-4">
+            <button 
+              type="submit" 
+              [disabled]="!contactForm.form.valid"
+              class="btn btn-purple btn-lg w-100 py-3 d-flex align-items-center justify-content-center gap-2">
+              Enviar Mensaje
+              <i class="bi bi-send fs-5"></i>
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div class="col-lg-5">
+        <div class="bg-light-custom p-4 p-md-5 rounded-4 h-100">
+          <span class="section-kicker">Contacto</span>
+          <h3 class="h3 fw-bold text-dark mb-4 mt-2">Una conversación, un plan claro.</h3>
+
+          <div class="d-flex flex-column gap-4">
+            <div class="d-flex gap-4">
+              <div class="icon-box-small">
+                <i class="bi bi-envelope text-purple fs-4"></i>
+              </div>
+              <div>
+                <h5 class="fw-bold text-dark mb-1">Canal principal</h5>
+                <p class="text-secondary mb-0">Usa el formulario para contarnos tu necesidad.</p>
+              </div>
+            </div>
+            <div class="d-flex gap-4">
+              <div class="icon-box-small">
+                <i class="bi bi-telephone text-purple fs-4"></i>
+              </div>
+              <div>
+                <h5 class="fw-bold text-dark mb-1">Siguiente paso</h5>
+                <p class="text-secondary mb-0">El endpoint de contacto se conectará próximamente.</p>
+              </div>
+            </div>
+            <div class="d-flex gap-4">
+              <div class="icon-box-small">
+                <i class="bi bi-geo-alt text-purple fs-4"></i>
+              </div>
+              <div>
+                <h5 class="fw-bold text-dark mb-1">Información útil</h5>
+                <p class="text-secondary mb-0">Describe objetivos, equipo y flujo actual.</p>
+                <p class="text-secondary mb-0">Así podremos orientarte mejor.</p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<app-toast
+  [isOpen]="toastOpen()"
+  [message]="toastMessage()"
+  [type]="toastType()"
+  (close)="toastOpen.set(false)">
+</app-toast>
