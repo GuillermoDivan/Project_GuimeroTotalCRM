@@ -1,0 +1,13 @@
+.dashboard-layout {
+  min-height: 100dvh;
+  background: var(--surface-page) !important;
+}
+
+.dashboard-content {
+  min-width: 0;
+  padding-top: 76px;
+}
+
+.workspace-main {
+  background: var(--surface-page);
+}

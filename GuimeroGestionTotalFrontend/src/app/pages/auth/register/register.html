@@ -1,0 +1,114 @@
+<header class="auth-navbar">
+  <a class="auth-brand" routerLink="/" aria-label="Volver al inicio">
+    <span class="brand-mark">CRM</span>
+    <span>Gestión <small>Operativa</small></span>
+  </a>
+  <nav class="auth-navbar-links" aria-label="Navegación de autenticación">
+    <a routerLink="/">Inicio</a>
+    <a routerLink="/iniciar-sesion">Iniciar sesión</a>
+    <app-theme-toggle></app-theme-toggle>
+  </nav>
+</header>
+
+<main class="auth-shell auth-shell-with-navbar">
+  <section class="auth-story d-none d-lg-flex">
+    <a class="auth-brand" routerLink="/" aria-label="Volver al inicio">
+      <span class="brand-mark">CRM</span>
+      <span>Gestión <small>Operativa</small></span>
+    </a>
+    <div class="auth-story-content">
+      <span class="eyebrow auth-eyebrow"><span class="eyebrow-dot"></span> Empieza con contexto</span>
+      <h1>Tu equipo puede avanzar mejor.</h1>
+      <p>Crea tu espacio de trabajo y deja atrás la información fragmentada.</p>
+      <div class="auth-proof"><i class="bi bi-check2-circle"></i><span>Un espacio para clientes, empresas y tareas</span></div>
+      <div class="auth-proof"><i class="bi bi-check2-circle"></i><span>Roles claros para trabajar con confianza</span></div>
+    </div>
+    <span class="auth-story-index">02 / REGISTRO</span>
+  </section>
+
+  <section class="auth-panel">
+    <div class="auth-top-actions">
+      <a routerLink="/iniciar-sesion" class="auth-back"><i class="bi bi-arrow-left"></i> Volver a iniciar sesión</a>
+    </div>
+
+    <div class="card border-0 shadow-sm p-4 p-md-5 auth-card rounded-4">
+    <div class="text-center mb-4">
+      <div class="icon-circle mx-auto mb-3">
+        <i class="bi bi-person-plus text-purple fs-4"></i>
+      </div>
+       <h4 class="fw-bold text-dark mb-2">Crea tu espacio</h4>
+       <p class="text-secondary small">Configura tu acceso al CRM</p>
+    </div>
+
+    <form [formGroup]="registerForm" (ngSubmit)="onSubmit()">
+      <div class="mb-3">
+        <label class="form-label small fw-bold text-muted">Usuario</label>
+        <input type="text" formControlName="username" placeholder="Elige tu usuario"
+          class="form-control" [class.is-invalid]="registerForm.get('username')?.touched && registerForm.get('username')?.invalid">
+         <div class="invalid-feedback">El usuario debe tener al menos 3 caracteres y un máximo de 20.</div>
+      </div>
+
+      <div class="mb-3">
+        <label class="form-label small fw-bold text-muted">Correo electrónico</label>
+        <input type="email" formControlName="email" placeholder="Ingresa tu correo"
+          class="form-control" [class.is-invalid]="registerForm.get('email')?.touched && registerForm.get('email')?.invalid">
+        <div class="invalid-feedback">Ingresa un formato de email válido.</div>
+      </div>
+
+      <div class="mb-3">
+        <label class="form-label small fw-bold text-muted">Nombre</label>
+        <input type="text" formControlName="name" placeholder="Tu nombre"
+          class="form-control" [class.is-invalid]="registerForm.get('name')?.touched && registerForm.get('name')?.invalid">
+        <div class="invalid-feedback">El nombre debe tener al menos 3 caracteres y un máximo de 20.</div>
+      </div>
+
+      <div class="mb-3">
+        <label class="form-label small fw-bold text-muted">Apellido</label>
+        <input type="text" formControlName="lastname" placeholder="Tu apellido"
+          class="form-control" [class.is-invalid]="registerForm.get('lastname')?.touched && registerForm.get('lastname')?.invalid">
+        <div class="invalid-feedback">El apellido debe tener al menos 3 caracteres y un máximo de 20.</div>
+      </div>
+
+      <div class="mb-3">
+        <label class="form-label small fw-bold text-muted">Contraseña</label>
+        <div class="input-group">
+          <input [type]="showPassword() ? 'text' : 'password'" formControlName="password" placeholder="mín. 6 caracteres"
+            class="form-control" [class.is-invalid]="registerForm.get('password')?.touched && registerForm.get('password')?.invalid" />
+          <button class="btn btn-light" type="button" (click)="togglePassword()">
+            <i [class]="showPassword() ? 'bi bi-eye-slash' : 'bi bi-eye'"></i>
+          </button>
+         <div class="invalid-feedback">La contraseña debe tener al menos 6 caracteres y un máximo de 50.</div>
+        </div>
+      </div>
+
+      <div class="mb-4">
+        <label class="form-label small fw-bold text-muted">Confirmar contraseña</label>
+        <div class="input-group">
+          <input [type]="showConfirmPassword() ? 'text' : 'password'" formControlName="confirmPassword" placeholder="Repite tu contraseña"
+            class="form-control" [class.is-invalid]="(registerForm.get('confirmPassword')?.touched && registerForm.get('confirmPassword')?.invalid) || (registerForm.errors?.['mismatch'] && registerForm.get('confirmPassword')?.touched)" />
+          <button class="btn btn-light" type="button" (click)="toggleConfirmPassword()">
+            <i [class]="showConfirmPassword() ? 'bi bi-eye-slash' : 'bi bi-eye'"></i>
+          </button>
+          <div class="invalid-feedback">Las contraseñas deben coincidir.</div>
+        </div>
+      </div>
+
+      <button type="submit" class="btn btn-purple w-100 py-2 d-flex justify-content-center align-items-center gap-2" [disabled]="loading()">
+        @if (loading()) {
+          <span class="spinner-border spinner-border-sm"></span>
+        } @else {
+          <i class="bi bi-person-plus"></i>
+        }
+        Crear Cuenta
+      </button>
+    </form>
+    </div>
+  </section>
+</main>
+
+<app-toast
+  [isOpen]="toastOpen()"
+  [message]="toastMessage()"
+  [type]="toastType()"
+  (close)="toastOpen.set(false)"
+/>
