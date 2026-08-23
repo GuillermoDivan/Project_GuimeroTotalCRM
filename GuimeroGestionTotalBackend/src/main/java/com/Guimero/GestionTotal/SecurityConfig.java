@@ -81,7 +81,8 @@ public class SecurityConfig {
                                  "/api/auth/refresh",
                                  "/api/auth/refresh/**",
                                  "/api/auth/logout",
-                                 "/api/auth/logout/**"
+                                 "/api/auth/logout/**",
+                                "/api/contact-message"
                         ).permitAll()
                         .requestMatchers(
                                 "/swagger-ui/**",

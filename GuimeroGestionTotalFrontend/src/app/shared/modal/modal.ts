@@ -49,7 +49,7 @@ export class Modal {
   }
 
   @HostListener('document:keydown.escape', ['$event'])
-  onEscape(event: KeyboardEvent): void {
+  onEscape(event: Event): void {
     if (!this.isOpen()) {
       return;
     }

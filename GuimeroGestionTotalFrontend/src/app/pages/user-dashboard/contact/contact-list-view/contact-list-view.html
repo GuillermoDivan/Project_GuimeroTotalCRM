@@ -1,0 +1,109 @@
+<div class="d-flex justify-content-between align-items-center mb-3">
+  <div>
+    <span class="section-kicker">Bandeja administrativa</span>
+    <h4 class="mb-0">Mensajes de contacto</h4>
+  </div>
+</div>
+
+<div class="mb-3">
+  <div class="input-group">
+    <span class="input-group-text bg-white border-end-0">
+      <i class="bi bi-search"></i>
+    </span>
+    <input
+      type="search"
+      class="form-control border-start-0"
+      placeholder="Buscar por nombre, email, empresa, asunto o mensaje..."
+      [value]="searchTerm()"
+      (input)="onSearch($event)"
+    />
+  </div>
+</div>
+
+<app-data-table
+  [serverSide]="true"
+  [data]="contacts()"
+  [columns]="contactColumns"
+  [pageSize]="pageSize"
+  [page]="currentPage()"
+  [totalItems]="totalContacts()"
+  (pageChange)="onPageChange($event)"
+  [loading]="loadingContacts()"
+  emptyMessage="No se encontraron mensajes de contacto."
+>
+  <ng-template [appTableTemplate]="'company'" let-contact>
+    {{ contact.company || 'Sin empresa' }}
+  </ng-template>
+
+  <ng-template [appTableTemplate]="'createdAt'" let-contact>
+    {{ contact.createdAt | date: 'dd/MM/yyyy HH:mm' }}
+  </ng-template>
+
+  <ng-template [appTableTemplate]="'actions'" let-contact>
+    <button
+      type="button"
+      class="btn btn-sm btn-outline-purple"
+      title="Leer mensaje"
+      (click)="viewContact(contact)"
+    >
+      <i class="bi bi-eye"></i>
+      <span class="visually-hidden">Leer mensaje</span>
+    </button>
+  </ng-template>
+</app-data-table>
+
+<app-modal
+  title="Detalle del mensaje"
+  [isOpen]="isViewModalOpen()"
+  (close)="closeViewModal()"
+  size="lg"
+>
+  @if (selectedContact(); as contact) {
+    <div class="contact-detail">
+      <div class="d-flex justify-content-between align-items-start gap-3 mb-4">
+        <div>
+          <span class="text-muted small text-uppercase fw-bold">Asunto</span>
+          <h5 class="mb-0 mt-1">{{ contact.subject }}</h5>
+        </div>
+        <span class="text-muted small text-nowrap">
+          {{ contact.createdAt | date: 'dd/MM/yyyy HH:mm' }}
+        </span>
+      </div>
+
+      <div class="row g-3 mb-4">
+        <div class="col-md-6">
+          <span class="text-muted small text-uppercase fw-bold">Consultante</span>
+          <p class="mb-0 mt-1">{{ contact.name }}</p>
+        </div>
+        <div class="col-md-6">
+          <span class="text-muted small text-uppercase fw-bold">Email</span>
+          <p class="mb-0 mt-1 text-break">{{ contact.email }}</p>
+        </div>
+        <div class="col-12">
+          <span class="text-muted small text-uppercase fw-bold">Empresa</span>
+          <p class="mb-0 mt-1">{{ contact.company || 'Sin empresa' }}</p>
+        </div>
+      </div>
+
+      <div class="message-panel">
+        <span class="text-muted small text-uppercase fw-bold">Mensaje</span>
+        <p class="message-content mb-0 mt-2">{{ contact.message }}</p>
+      </div>
+
+      <button
+        type="button"
+        class="btn btn-purple w-100 mt-4"
+        (click)="closeViewModal()"
+      >
+        Cerrar
+      </button>
+    </div>
+  }
+</app-modal>
+
+<app-toast
+  [message]="toastMessage()"
+  [type]="toastType()"
+  [isOpen]="toastOpen()"
+  (close)="toastOpen.set(false)"
+></app-toast>

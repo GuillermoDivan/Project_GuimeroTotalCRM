@@ -21,7 +21,7 @@ export class Login {
   errorMessage = signal<string | null>(null);
 
   loginForm = this.fb.nonNullable.group({
-    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(25)]],
+    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(150)]],
     password: ['', [Validators.required, notBlankValidator, Validators.maxLength(50)]]
   });
 

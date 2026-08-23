@@ -2,6 +2,23 @@
   background-color: var(--footer-bg) !important;
 }
 
+.footer-container {
+  max-width: 1280px;
+}
+
+.footer-layout {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2rem 3rem;
+}
+
+.footer-layout > * {
+  width: auto;
+  max-width: none;
+  padding-right: 0;
+  padding-left: 0;
+}
+
 .footer-link {
   color: #9ca3af;
   text-decoration: none;
@@ -38,4 +55,12 @@
 
 .border-secondary {
   border-color: rgba(255, 255, 255, 0.15) !important;
+}
+
+@media (max-width: 900px) {
+  .footer-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@media (max-width: 575.98px) {
+  .footer-layout { grid-template-columns: 1fr; }
 }

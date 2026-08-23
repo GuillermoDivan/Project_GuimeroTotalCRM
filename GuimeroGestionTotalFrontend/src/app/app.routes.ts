@@ -36,6 +36,12 @@ export const routes: Routes = [
           .then((module) => module.UsersView),
       },
       {
+        path: 'contactos',
+        canActivate: [adminGuard],
+        loadComponent: () => import('./pages/user-dashboard/contact/contact-list-view/contact-list-view')
+          .then((module) => module.ContactListView),
+      },
+      {
         path: 'empresas',
         loadComponent: () => import('./pages/user-dashboard/company/company-list-view/company-list-view')
           .then((module) => module.CompanyListView),
