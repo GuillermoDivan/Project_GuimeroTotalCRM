@@ -5,12 +5,10 @@ import com.Guimero.GestionTotal.Dtos.Client.CreateClientDTO;
 import com.Guimero.GestionTotal.Dtos.Client.UpdateClientDTO;
 import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Services.Interfaces.IClientService;
-import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -81,8 +79,4 @@ public class ClientController {
         clientService.delete(id, hardDelete);
     }
 
-    @ExceptionHandler(EntityNotFoundException.class)
-    @ResponseStatus(HttpStatus.NOT_FOUND)
-    public void handleNotFound() {
-    }
 }

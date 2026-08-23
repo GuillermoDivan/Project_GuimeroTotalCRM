@@ -1,5 +1,4 @@
 package com.Guimero.GestionTotal.Mappers;
-
 import com.Guimero.GestionTotal.Dtos.Client.ClientResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Client.CreateClientDTO;
 import com.Guimero.GestionTotal.Dtos.Client.UpdateClientDTO;
@@ -9,8 +8,6 @@ import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.MappingTarget;
 import org.mapstruct.NullValuePropertyMappingStrategy;
-
-import java.util.List;
 
 @Mapper(componentModel = "spring")
 public interface ClientMapper {
@@ -38,6 +35,4 @@ public interface ClientMapper {
     @Mapping(target = "responsibleName", source = "responsibleUser.name")
     @Mapping(target = "responsibleLastname", source = "responsibleUser.lastname")
     ClientResponseDTO toResponseDTO(Client client);
-
-    List<ClientResponseDTO> toResponseDTOList(List<Client> clients);
 }

@@ -9,6 +9,8 @@ import com.Guimero.GestionTotal.Repositories.ContactRepository;
 import com.Guimero.GestionTotal.Services.Interfaces.IContactService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.mail.MailException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -18,10 +20,12 @@ import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class ContactService implements IContactService {
 
     private final ContactRepository contactRepository;
     private final ContactMapper contactMapper;
+    private final ContactNotificationService contactNotificationService;
 
     @Override
     @Transactional
@@ -32,7 +36,13 @@ public class ContactService implements IContactService {
         contact.setCompany(normalizeOptional(dto.company()));
         contact.setSubject(dto.subject().trim());
         contact.setMessage(dto.message().trim());
-        return contactMapper.toResponseDTO(contactRepository.save(contact));
+        Contact savedContact = contactRepository.saveAndFlush(contact);
+        try {
+            contactNotificationService.sendNewContactNotification(savedContact);
+        } catch (MailException exception) {
+            log.error("No se pudo enviar la notificación del contacto {}", savedContact.getId(), exception);
+        }
+        return contactMapper.toResponseDTO(savedContact);
     }
 
     @Override

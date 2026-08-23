@@ -5,7 +5,6 @@ import com.Guimero.GestionTotal.Dtos.Task.TaskResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Task.UpdateTaskDTO;
 import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Services.Interfaces.ITaskService;
-import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -65,8 +64,4 @@ public class TaskController {
         taskService.delete(id, hardDelete);
     }
 
-    @ExceptionHandler(EntityNotFoundException.class)
-    @ResponseStatus(HttpStatus.NOT_FOUND)
-    public void handleNotFound() {
-    }
 }

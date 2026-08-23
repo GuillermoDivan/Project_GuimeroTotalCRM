@@ -1,13 +1,10 @@
 package com.Guimero.GestionTotal.Repositories;
-
 import com.Guimero.GestionTotal.Entities.Client;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-
-import java.util.List;
 import java.util.UUID;
 
 public interface ClientRepository extends JpaRepository<Client, UUID> {
@@ -33,8 +30,6 @@ public interface ClientRepository extends JpaRepository<Client, UUID> {
     boolean existsByCompany_IdAndEnabledTrue(UUID companyId);
 
     Page<Client> findByEnabledTrue(Pageable pageable);
-
-    List<Client> findByEnabledFalse();
 
     @Query("""
             select c from Client c
