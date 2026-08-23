@@ -8,7 +8,6 @@ import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.MappingTarget;
 import org.mapstruct.NullValuePropertyMappingStrategy;
-import java.util.List;
 
 @Mapper(componentModel = "spring")
 public interface UserMapper {
@@ -32,7 +31,4 @@ public interface UserMapper {
     User updateEntity(UpdateUserDTO dto, @MappingTarget User user);
 
     UserResponseDTO toResponseDTO(User user);
-
-    List<UserResponseDTO> toResponseDTOList(List<User> users);
-
 }

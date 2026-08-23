@@ -4,7 +4,6 @@ import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UserResponseDTO;
 import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
-import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -23,9 +22,8 @@ public class UserController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
-    @PreAuthorize("hasRole('ADMIN')")
     public UserResponseDTO create(@Valid @RequestBody CreateUserDTO dto) {
-        return userService.createAsAdmin(dto);
+        return userService.create(dto);
     }
 
     @GetMapping("/{id}")
@@ -63,11 +61,6 @@ public class UserController {
             @RequestParam(defaultValue = "false") boolean hardDelete
     ) {
         userService.delete(id, hardDelete);
-    }
-
-    @ExceptionHandler(EntityNotFoundException.class)
-    @ResponseStatus(HttpStatus.NOT_FOUND)
-    public void handleNotFound() {
     }
 
 }

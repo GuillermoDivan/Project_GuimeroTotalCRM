@@ -5,7 +5,6 @@ import com.Guimero.GestionTotal.Dtos.Company.CreateCompanyDTO;
 import com.Guimero.GestionTotal.Dtos.Company.UpdateCompanyDTO;
 import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Services.Interfaces.ICompanyService;
-import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
@@ -64,8 +63,4 @@ public class CompanyController {
         companyService.delete(id, hardDelete);
     }
 
-    @ExceptionHandler(EntityNotFoundException.class)
-    @ResponseStatus(HttpStatus.NOT_FOUND)
-    public void handleNotFound() {
-    }
 }

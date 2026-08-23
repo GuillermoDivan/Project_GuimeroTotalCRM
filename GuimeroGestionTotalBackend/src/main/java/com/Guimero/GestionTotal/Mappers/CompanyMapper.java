@@ -8,7 +8,6 @@ import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
 import org.mapstruct.MappingTarget;
 import org.mapstruct.NullValuePropertyMappingStrategy;
-import java.util.List;
 
 @Mapper(componentModel = "spring")
 public interface CompanyMapper {
@@ -27,7 +26,4 @@ public interface CompanyMapper {
     Company updateEntity(UpdateCompanyDTO dto, @MappingTarget Company company);
 
     CompanyResponseDTO toResponseDTO(Company company);
-
-    List<CompanyResponseDTO> toResponseDTOList(List<Company> companies);
-
 }

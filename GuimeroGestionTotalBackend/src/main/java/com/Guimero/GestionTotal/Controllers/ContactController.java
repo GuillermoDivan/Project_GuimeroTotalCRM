@@ -3,7 +3,6 @@ import com.Guimero.GestionTotal.Dtos.Contact.ContactResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Contact.CreateContactDTO;
 import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Services.Interfaces.IContactService;
-import jakarta.persistence.EntityNotFoundException;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
@@ -50,8 +49,4 @@ public class ContactController {
         return contactService.getAll(pageable);
     }
 
-    @ExceptionHandler(EntityNotFoundException.class)
-    @ResponseStatus(HttpStatus.NOT_FOUND)
-    public void handleNotFound() {
-    }
 }

@@ -36,25 +36,10 @@ public class UserService implements IUserService {
     @Override
     @Transactional
     public UserResponseDTO create(CreateUserDTO dto) {
-        return create(dto, RoleEnum.USER);
-    }
-
-    @Override
-    @Transactional
-    public UserResponseDTO createAsAdmin(CreateUserDTO dto) {
-        return create(dto, dto.role() == null
-                ? RoleEnum.USER
-                : dto.role());
-    }
-
-    private UserResponseDTO create(
-            CreateUserDTO dto,
-            RoleEnum role
-    ) {
         validateUniqueFields(dto.username(), dto.email(), null);
         User user = userMapper.toEntity(dto);
         user.setPassword(passwordEncoder.encode(dto.password()));
-        user.setRole(role);
+        user.setRole(RoleEnum.USER);
         user.setEnabled(true);
         User savedUser = userRepository.save(user);
         return userMapper.toResponseDTO(savedUser);
@@ -65,11 +50,10 @@ public class UserService implements IUserService {
     public UserResponseDTO update(UUID id, UpdateUserDTO dto) {
         User user = getUser(id);
         boolean admin = authService.isCurrentUserAdmin();
-        if (!admin && !user.getEmail().equalsIgnoreCase(authService.currentUserEmail())) {
+        String selfEmail = authService.currentUserEmail();
+        User currentUser = userRepository.findByEmail(authService.currentUserEmail()).get();
+        if ((!admin && !user.getEmail().equalsIgnoreCase(selfEmail)) || currentUser.getEnabled()) {
             throw new AccessDeniedException("Un usuario no administrador solo puede modificar su propia cuenta");
-        }
-        if (!admin && (dto.role() != null || dto.enabled() != null)) {
-            throw new AccessDeniedException("Solo un administrador puede modificar el rol o el estado del usuario");
         }
         validateUniqueFields(dto.username(), dto.email(), id);
 
@@ -78,23 +62,19 @@ public class UserService implements IUserService {
             user.setPassword(passwordEncoder.encode(dto.password()));
         }
         if (admin) {
-            if (dto.role() != null) {
-                user.setRole(dto.role());
-            }
-            if (dto.enabled() != null) {
-                user.setEnabled(dto.enabled());
-            }
+            if (dto.role() != null) {user.setRole(dto.role());}
+            if (dto.enabled() != null) {user.setEnabled(dto.enabled());}
         }
         User updatedUser = userRepository.save(user);
         return userMapper.toResponseDTO(updatedUser);
     }
 
     @Override
-    @Transactional(readOnly = true)
     public UserResponseDTO getById(UUID id) {
         User user = getUser(id);
-        if (!authService.isCurrentUserAdmin()
-                && !user.getEmail().equalsIgnoreCase(authService.currentUserEmail())) {
+        String selfEmail = authService.currentUserEmail();
+        User currentUser = userRepository.findByEmail(authService.currentUserEmail()).get();
+        if ((!authService.isCurrentUserAdmin() && !user.getEmail().equalsIgnoreCase(selfEmail)) || currentUser.getEnabled()) {
             throw new AccessDeniedException("Un usuario no administrador solo puede consultar su propia cuenta");
         }
         return userMapper.toResponseDTO(user);
@@ -137,6 +117,10 @@ public class UserService implements IUserService {
             return;
         }
 
+        if (taskRepository.existsByAssignedUser_IdAndEnabledTrue(id)) {
+            throw new BusinessConflictException(
+                    "No se puede dar de baja el usuario porque tiene tareas activas asociadas");
+        }
         if (clientRepository.existsByResponsibleUserIdAndEnabledTrue(id)) {
             throw new BusinessConflictException(
                     "No se puede dar de baja el usuario porque tiene clientes activos asociados");

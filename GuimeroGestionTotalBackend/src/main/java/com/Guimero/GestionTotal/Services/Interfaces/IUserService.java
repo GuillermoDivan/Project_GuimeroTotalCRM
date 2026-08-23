@@ -10,8 +10,6 @@ public interface IUserService {
 
     UserResponseDTO create(CreateUserDTO dto);
 
-    UserResponseDTO createAsAdmin(CreateUserDTO dto);
-
     UserResponseDTO update(UUID id, UpdateUserDTO dto);
 
     UserResponseDTO getById(UUID id);

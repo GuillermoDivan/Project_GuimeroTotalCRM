@@ -1,13 +1,10 @@
 package com.Guimero.GestionTotal.Repositories;
-
 import com.Guimero.GestionTotal.Entities.Task;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
-
-import java.util.List;
 import java.util.UUID;
 
 public interface TaskRepository extends JpaRepository<Task, UUID> {
@@ -17,6 +14,8 @@ public interface TaskRepository extends JpaRepository<Task, UUID> {
     boolean existsByClient_Id(UUID clientId);
 
     boolean existsByAssignedUser_Id(UUID userId);
+
+    boolean existsByAssignedUser_IdAndEnabledTrue(UUID userId);
 
     @Query("""
             select t from Task t
