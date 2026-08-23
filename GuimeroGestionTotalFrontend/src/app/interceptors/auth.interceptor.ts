@@ -6,7 +6,13 @@ import { AuthService } from '../services/auth/auth.service';
 export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const authService = inject(AuthService);
   const token = localStorage.getItem('crm_access_token');
-  const publicPaths = ['/api/auth/login', '/api/auth/register', '/api/auth/refresh', '/api/auth/logout'];
+  const publicPaths = [
+    '/api/auth/login',
+    '/api/auth/register',
+    '/api/auth/refresh',
+    '/api/auth/logout',
+    '/api/contact-message',
+  ];
   const requestPath = new URL(req.url, 'http://localhost').pathname.replace(/\/+$/, '');
   const isPublicUrl = req.method === 'POST' && publicPaths.includes(requestPath);
 

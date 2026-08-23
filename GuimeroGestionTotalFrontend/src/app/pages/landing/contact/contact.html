@@ -1,10 +1,10 @@
-<section id="contacto" class="py-5 bg-white">
+<section id="contacto" class="landing-section bg-white">
   <div class="container py-md-5">
     <div class="text-center mb-5">
-        <span class="section-kicker">Da el siguiente paso</span>
-        <h2 class="display-5 fw-bold text-dark mb-3 mt-2">Hablemos de tu operación</h2>
+        <span class="section-kicker">Siguiente paso operativo</span>
+        <h2 class="display-5 fw-bold text-dark mb-3 mt-2">La operación, en contexto</h2>
       <p class="lead text-secondary mx-auto section-description-sm">
-         Cuéntanos cómo trabaja hoy tu equipo y te mostramos cómo ordenar la operación.
+         El formulario registra cómo trabaja hoy cada equipo para orientar mejor la conversación.
       </p>
     </div>
 
@@ -18,8 +18,9 @@
               id="name" 
               name="name" 
               [(ngModel)]="formData.name" 
-              required 
+              required
               minlength="3"
+              maxlength="50"
               #nameModel="ngModel"
               class="form-control form-control-lg border-2 shadow-none" 
               [class.is-invalid]="nameModel.invalid && nameModel.touched"
@@ -33,14 +34,15 @@
               id="email" 
               name="email" 
               [(ngModel)]="formData.email" 
-              required 
-              email
+               required
+               maxlength="50"
+               email
               pattern="[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,4}$"
               #emailModel="ngModel"
               class="form-control form-control-lg border-2 shadow-none" 
               [class.is-invalid]="emailModel.invalid && emailModel.touched"
               [class.is-valid]="emailModel.valid && emailModel.touched"
-              placeholder="tu@email.com">
+               placeholder="correo@empresa.com">
 
               <div class="invalid-feedback" *ngIf="emailModel.errors?.['required']">
                 El correo es obligatorio.
@@ -57,8 +59,31 @@
               id="company" 
               name="company" 
               [(ngModel)]="formData.company" 
+              maxlength="50"
               class="form-control form-control-lg border-2 shadow-none" 
-              placeholder="Nombre de tu empresa">
+               placeholder="Nombre de la empresa">
+          </div>
+
+          <div class="col-12">
+            <label for="subject" class="form-label fw-semibold text-secondary">Asunto</label>
+            <input
+              type="text"
+              id="subject"
+              name="subject"
+              [(ngModel)]="formData.subject"
+              required
+              minlength="3"
+              maxlength="150"
+              #subjectModel="ngModel"
+              class="form-control form-control-lg border-2 shadow-none"
+              [class.is-invalid]="subjectModel.invalid && subjectModel.touched"
+               placeholder="Tema de la consulta">
+            <div class="invalid-feedback" *ngIf="subjectModel.errors?.['required']">
+              El asunto es obligatorio.
+            </div>
+            <div class="invalid-feedback" *ngIf="subjectModel.errors?.['minlength']">
+              El asunto debe tener al menos 3 caracteres.
+            </div>
           </div>
 
           <div class="col-12">
@@ -67,19 +92,25 @@
               id="message" 
               name="message" 
               [(ngModel)]="formData.message" 
-              required 
+              required
+              maxlength="5000"
               rows="5" 
               class="form-control form-control-lg border-2 shadow-none no-resize" 
-              placeholder="Cuéntanos sobre tu proyecto..."></textarea>
+               placeholder="Descripción del proyecto"></textarea>
           </div>
 
           <div class="col-12 mt-4">
             <button 
               type="submit" 
-              [disabled]="!contactForm.form.valid"
+              [disabled]="!contactForm.form.valid || isSubmitting()"
               class="btn btn-purple btn-lg w-100 py-3 d-flex align-items-center justify-content-center gap-2">
-              Enviar Mensaje
-              <i class="bi bi-send fs-5"></i>
+              @if (isSubmitting()) {
+                <span class="spinner-border spinner-border-sm" role="status" aria-hidden="true"></span>
+                Enviando...
+              } @else {
+                Enviar Mensaje
+                <i class="bi bi-send fs-5"></i>
+              }
             </button>
           </div>
         </form>
@@ -88,7 +119,7 @@
       <div class="col-lg-5">
         <div class="bg-light-custom p-4 p-md-5 rounded-4 h-100">
           <span class="section-kicker">Contacto</span>
-          <h3 class="h3 fw-bold text-dark mb-4 mt-2">Una conversación, un plan claro.</h3>
+           <h3 class="h3 fw-bold text-dark mb-4 mt-2">Un canal para ordenar la operación.</h3>
 
           <div class="d-flex flex-column gap-4">
             <div class="d-flex gap-4">
@@ -97,7 +128,7 @@
               </div>
               <div>
                 <h5 class="fw-bold text-dark mb-1">Canal principal</h5>
-                <p class="text-secondary mb-0">Usa el formulario para contarnos tu necesidad.</p>
+               <p class="text-secondary mb-0">El formulario permite registrar la necesidad del equipo.</p>
               </div>
             </div>
             <div class="d-flex gap-4">
@@ -106,7 +137,7 @@
               </div>
               <div>
                 <h5 class="fw-bold text-dark mb-1">Siguiente paso</h5>
-                <p class="text-secondary mb-0">El endpoint de contacto se conectará próximamente.</p>
+                  <p class="text-secondary mb-0">El mensaje queda registrado para facilitar la respuesta.</p>
               </div>
             </div>
             <div class="d-flex gap-4">
@@ -115,8 +146,7 @@
               </div>
               <div>
                 <h5 class="fw-bold text-dark mb-1">Información útil</h5>
-                <p class="text-secondary mb-0">Describe objetivos, equipo y flujo actual.</p>
-                <p class="text-secondary mb-0">Así podremos orientarte mejor.</p>
+                 <p class="text-secondary mb-0">Los objetivos, el equipo y el flujo actual aportan contexto para una orientación más precisa.</p>
               </div>
             </div>
           </div>

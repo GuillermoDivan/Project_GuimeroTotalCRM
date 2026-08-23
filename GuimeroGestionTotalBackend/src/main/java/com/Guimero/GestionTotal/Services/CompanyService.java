@@ -1,5 +1,4 @@
 package com.Guimero.GestionTotal.Services;
-
 import com.Guimero.GestionTotal.Dtos.Company.CompanyResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Company.CreateCompanyDTO;
 import com.Guimero.GestionTotal.Dtos.Company.UpdateCompanyDTO;
@@ -10,7 +9,6 @@ import com.Guimero.GestionTotal.Mappers.CompanyMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
 import com.Guimero.GestionTotal.Repositories.CompanyRepository;
 import com.Guimero.GestionTotal.Services.Interfaces.ICompanyService;
-import com.Guimero.GestionTotal.Services.AuthService;
 import jakarta.persistence.EntityNotFoundException;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
