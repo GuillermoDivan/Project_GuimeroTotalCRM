@@ -13,6 +13,7 @@ export class ThemeService {
       ? localStorage.getItem(this.storageKey)
       : null;
     const systemPrefersDark = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
       && window.matchMedia('(prefers-color-scheme: dark)').matches;
 
     this.setDark(storedTheme === 'dark' || (!storedTheme && systemPrefersDark), false);
