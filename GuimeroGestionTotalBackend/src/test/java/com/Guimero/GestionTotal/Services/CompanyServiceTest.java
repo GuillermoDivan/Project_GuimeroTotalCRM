@@ -74,6 +74,22 @@ class CompanyServiceTest {
     }
 
     @Test
+    void adminListingsAndBothSearchVisibilityBranchesAreCovered() {
+        PageRequest page = PageRequest.of(0, 10);
+        when(authService.isCurrentUserAdmin()).thenReturn(true);
+        when(companyRepository.findAll(page)).thenReturn(new PageImpl<>(List.of(company), page, 1));
+        when(companyRepository.searchAll("acme", page)).thenReturn(new PageImpl<>(List.of(company), page, 1));
+        when(companyMapper.toResponseDTO(company)).thenReturn(response());
+        assertEquals(1, service.getAll(page).totalElements());
+        assertEquals(1, service.search(" acme ", page).totalElements());
+
+        when(authService.isCurrentUserAdmin()).thenReturn(false);
+        when(companyRepository.searchEnabled("acme", page)).thenReturn(new PageImpl<>(List.of(company), page, 1));
+        assertEquals(1, service.search("acme", page).totalElements());
+        verify(companyRepository).searchEnabled("acme", page);
+    }
+
+    @Test
     void getAndDeleteHandleDisabledAndAssociatedClients() {
         when(companyRepository.findById(company.getId())).thenReturn(Optional.of(TestFixtures.company(false)));
         when(authService.isCurrentUserAdmin()).thenReturn(false);
@@ -91,6 +107,18 @@ class CompanyServiceTest {
         when(clientRepository.existsByCompany_IdAndEnabledTrue(company.getId())).thenReturn(false);
         service.delete(company.getId(), false);
         assertFalse(company.getEnabled());
+    }
+
+    @Test
+    void missingCompanyAndSuccessfulHardDeleteAreHandled() {
+        when(companyRepository.findById(company.getId())).thenReturn(Optional.empty());
+        assertThrows(EntityNotFoundException.class, () -> service.getById(company.getId()));
+
+        when(companyRepository.findById(company.getId())).thenReturn(Optional.of(company));
+        when(authService.isCurrentUserAdmin()).thenReturn(true);
+        when(clientRepository.existsByCompany_Id(company.getId())).thenReturn(false);
+        service.delete(company.getId(), true);
+        verify(companyRepository).delete(company);
     }
 
     private CompanyResponseDTO response() {

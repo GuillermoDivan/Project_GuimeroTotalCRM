@@ -44,7 +44,7 @@ class UserServiceTest {
 
     private final User user = TestFixtures.user(RoleEnum.USER, true);
     private final UUID id = user.getId();
-    private final CreateUserDTO createDto = new CreateUserDTO("Ana", "Gomez", "ana", "ana@example.com", "secret", null);
+    private final CreateUserDTO createDto = new CreateUserDTO("Ana", "Gomez", "ana", "ana@example.com", "secret");
     private final UpdateUserDTO updateDto = new UpdateUserDTO("Ana", "Gomez", "ana2", "ana2@example.com", "newpass", null, null);
 
     @Test
@@ -75,23 +75,11 @@ class UserServiceTest {
     }
 
     @Test
-    void adminCreationHonorsRequestedRole() {
-        CreateUserDTO dto = new CreateUserDTO("Ana", "Gomez", "ana", "ana@example.com", "secret", RoleEnum.ADMIN);
-        when(userMapper.toEntity(dto)).thenReturn(user);
-        when(passwordEncoder.encode(dto.password())).thenReturn("encoded");
-        when(userRepository.save(user)).thenReturn(user);
-        when(userMapper.toResponseDTO(user)).thenReturn(response(user));
-
-        service.createAsAdmin(dto);
-
-        assertEquals(RoleEnum.ADMIN, user.getRole());
-    }
-
-    @Test
     void updateAllowsOwnFieldsAndEncodesNonBlankPassword() {
         when(userRepository.findById(id)).thenReturn(Optional.of(user));
         when(authService.isCurrentUserAdmin()).thenReturn(false);
         when(authService.currentUserEmail()).thenReturn(user.getEmail());
+        when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
         when(userMapper.updateEntity(updateDto, user)).thenReturn(user);
         when(passwordEncoder.encode(updateDto.password())).thenReturn("new-encoded");
         when(userRepository.save(user)).thenReturn(user);
@@ -103,15 +91,49 @@ class UserServiceTest {
     }
 
     @Test
+    void adminCanUpdateRoleAndEnabledFlagWithoutChangingPasswordWhenBlank() {
+        when(userRepository.findById(id)).thenReturn(Optional.of(user));
+        when(authService.isCurrentUserAdmin()).thenReturn(true);
+        when(authService.currentUserEmail()).thenReturn("admin@example.com");
+        when(userRepository.findByEmail("admin@example.com")).thenReturn(Optional.of(TestFixtures.user(RoleEnum.ADMIN, true)));
+        UpdateUserDTO adminUpdate = new UpdateUserDTO("Ana", "Gomez", "ana", user.getEmail(), "", RoleEnum.ADMIN, false);
+        when(userMapper.updateEntity(adminUpdate, user)).thenReturn(user);
+        when(userRepository.save(user)).thenReturn(user);
+        when(userMapper.toResponseDTO(user)).thenReturn(response(user));
+
+        service.update(id, adminUpdate);
+
+        assertEquals(RoleEnum.ADMIN, user.getRole());
+        assertFalse(user.getEnabled());
+        verify(passwordEncoder, never()).encode(anyString());
+    }
+
+    @Test
+    void disabledCurrentUserCannotUpdateOrReadEvenItsOwnRecord() {
+        when(userRepository.findById(id)).thenReturn(Optional.of(user));
+        when(authService.isCurrentUserAdmin()).thenReturn(false);
+        when(authService.currentUserEmail()).thenReturn(user.getEmail());
+        when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.of(TestFixtures.user(RoleEnum.USER, false)));
+        assertThrows(AccessDeniedException.class, () -> service.update(id, updateDto));
+        assertThrows(AccessDeniedException.class, () -> service.getById(id));
+    }
+
+    @Test
     void nonAdminCannotModifyAnotherUserOrRole() {
         when(userRepository.findById(id)).thenReturn(Optional.of(user));
         when(authService.isCurrentUserAdmin()).thenReturn(false);
         when(authService.currentUserEmail()).thenReturn("other@example.com");
+        when(userRepository.findByEmail("other@example.com")).thenReturn(Optional.of(user));
         assertThrows(AccessDeniedException.class, () -> service.update(id, updateDto));
 
         when(authService.currentUserEmail()).thenReturn(user.getEmail());
+        when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
         UpdateUserDTO roleUpdate = new UpdateUserDTO("Ana", "Gomez", "ana", user.getEmail(), null, RoleEnum.ADMIN, null);
-        assertThrows(AccessDeniedException.class, () -> service.update(id, roleUpdate));
+        when(userMapper.updateEntity(roleUpdate, user)).thenReturn(user);
+        when(userRepository.save(user)).thenReturn(user);
+        when(userMapper.toResponseDTO(user)).thenReturn(response(user));
+        service.update(id, roleUpdate);
+        assertEquals(RoleEnum.USER, user.getRole());
     }
 
     @Test
@@ -135,14 +157,32 @@ class UserServiceTest {
         when(userRepository.findById(id)).thenReturn(Optional.of(user));
         when(authService.isCurrentUserAdmin()).thenReturn(false);
         when(authService.currentUserEmail()).thenReturn(user.getEmail());
+        when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
         UserResponseDTO response = response(user);
         when(userMapper.toResponseDTO(user)).thenReturn(response);
         assertSame(response, service.getById(id));
 
         when(authService.currentUserEmail()).thenReturn("other@example.com");
+        when(userRepository.findByEmail("other@example.com")).thenReturn(Optional.of(user));
         assertThrows(AccessDeniedException.class, () -> service.getById(id));
         when(userRepository.findById(id)).thenReturn(Optional.empty());
         assertThrows(EntityNotFoundException.class, () -> service.getById(id));
+    }
+
+    @Test
+    void adminCanReadAndSearchAllUsersAndMissingCurrentUserIsNotAccepted() {
+        var page = PageRequest.of(0, 10);
+        when(authService.isCurrentUserAdmin()).thenReturn(true);
+        when(userRepository.findAll(page)).thenReturn(new PageImpl<>(List.of(user), page, 1));
+        when(userRepository.searchAll("ana", page)).thenReturn(new PageImpl<>(List.of(user), page, 1));
+        when(userMapper.toResponseDTO(user)).thenReturn(response(user));
+        assertEquals(1, service.getAll(page).totalElements());
+        assertEquals(1, service.search(" ana ", page).totalElements());
+
+        when(userRepository.findById(id)).thenReturn(Optional.of(user));
+        when(authService.currentUserEmail()).thenReturn(user.getEmail());
+        when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.empty());
+        assertThrows(java.util.NoSuchElementException.class, () -> service.getById(id));
     }
 
     @Test

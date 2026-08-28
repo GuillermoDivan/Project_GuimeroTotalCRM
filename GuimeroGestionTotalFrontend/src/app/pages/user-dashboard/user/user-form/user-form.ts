@@ -31,7 +31,7 @@ export class UserForm implements OnInit {
     password: ['', [Validators.required, notBlankValidator, Validators.minLength(6), Validators.maxLength(50)]],
     name: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
     lastname: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
-    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(25)]],
+    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(50)]],
     role: ['USER' as UserRole, Validators.required],
   });
 
@@ -92,8 +92,7 @@ export class UserForm implements OnInit {
         username: data.username,
         password: data.password,
         email: data.email,
-        role: data.role as UserRole,
-      }).subscribe({
+       }).subscribe({
         next: () => {
           this.saved.emit();
           this.form.reset({ role: 'USER' });

@@ -71,6 +71,18 @@ class ContactServiceTest {
         assertThrows(EntityNotFoundException.class, () -> service.getById(contact.getId()));
     }
 
+    @Test
+    void getByIdAndGetAllMapPersistedContacts() {
+        PageRequest page = PageRequest.of(0, 10);
+        when(contactRepository.findById(contact.getId())).thenReturn(Optional.of(contact));
+        when(contactRepository.findAll(page)).thenReturn(new PageImpl<>(List.of(contact), page, 1));
+        ContactResponseDTO mapped = response();
+        when(contactMapper.toResponseDTO(contact)).thenReturn(mapped);
+
+        assertSame(mapped, service.getById(contact.getId()));
+        assertEquals(1, service.getAll(page).totalElements());
+    }
+
     private ContactResponseDTO response() {
         return new ContactResponseDTO(contact.getId(), contact.getName(), contact.getEmail(), contact.getCompany(),
                 contact.getSubject(), contact.getMessage(), contact.getCreatedAt());

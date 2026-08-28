@@ -101,26 +101,28 @@
         <div class="invalid-feedback d-block">
           @if (form.controls.email.errors?.['required']) { El email es obligatorio. }
            @if (form.controls.email.errors?.['email']) { Ingresá un email válido (ej: nombre@dominio.com). }
-           @if (form.controls.email.errors?.['maxlength']) { Máximo 25 caracteres. }
+           @if (form.controls.email.errors?.['maxlength']) { Máximo 50 caracteres. }
         </div>
       }
     </div>
 
-    <div class="col-12">
-      <label class="form-label small fw-bold text-muted">Rol</label>
-      <select
-        class="form-select"
-        formControlName="role"
-        [class.is-invalid]="form.controls.role.touched && form.controls.role.invalid"
-        [class.is-valid]="form.controls.role.touched && form.controls.role.valid"
-      >
-         <option value="ADMIN">Administrador</option>
-         <option value="USER">Usuario</option>
-      </select>
-      @if (form.controls.role.touched && form.controls.role.invalid) {
-        <div class="invalid-feedback d-block">Seleccioná un rol para el usuario.</div>
-      }
-    </div>
+    @if (userIdInput()) {
+      <div class="col-12">
+        <label class="form-label small fw-bold text-muted">Rol</label>
+        <select
+          class="form-select"
+          formControlName="role"
+          [class.is-invalid]="form.controls.role.touched && form.controls.role.invalid"
+          [class.is-valid]="form.controls.role.touched && form.controls.role.valid"
+        >
+           <option value="ADMIN">Administrador</option>
+           <option value="USER">Usuario</option>
+        </select>
+        @if (form.controls.role.touched && form.controls.role.invalid) {
+          <div class="invalid-feedback d-block">Seleccioná un rol para el usuario.</div>
+        }
+      </div>
+    }
 
     @if (serverError()) {
       <div class="col-12">

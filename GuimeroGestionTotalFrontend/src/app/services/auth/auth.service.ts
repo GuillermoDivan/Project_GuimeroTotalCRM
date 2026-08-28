@@ -4,6 +4,7 @@ import { Router } from '@angular/router';
 import { Observable, tap } from 'rxjs';
 import { environment } from '../../../environments/environment.development';
 import { CreateUserRequest, User } from '../../model/user.model';
+import { LoginResponse, RefreshResponse } from '../../model/auth-response.model';
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -76,16 +77,4 @@ export class AuthService {
       tap(response => this.setSession(response.access, response.refresh, response.role))
     );
   }
-}
-
-interface LoginResponse {
-  access: string;
-  refresh: string;
-  role: string;
-}
-
-interface RefreshResponse {
-  access: string;
-  refresh: string;
-  role: string;
 }

@@ -22,7 +22,7 @@ public record CreateClientDTO(
 
         @NotBlank
         @Email
-        @Size(max = 25)
+        @Size(max = 50)
         String email,
 
         @NotBlank

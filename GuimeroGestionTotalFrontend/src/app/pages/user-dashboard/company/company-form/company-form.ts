@@ -24,7 +24,7 @@ export class CompanyForm implements OnInit {
   form = this.fb.nonNullable.group({
     name: ['', [Validators.required, notBlankValidator, Validators.maxLength(20)]],
     cuit: ['', [Validators.required, notBlankValidator, Validators.pattern(/^\d{2}-?\d{8}-?\d$/)]],
-    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(25)]],
+    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(50)]],
     phone: ['', [Validators.maxLength(20), Validators.pattern(/^\d+$/)]],
   });
 

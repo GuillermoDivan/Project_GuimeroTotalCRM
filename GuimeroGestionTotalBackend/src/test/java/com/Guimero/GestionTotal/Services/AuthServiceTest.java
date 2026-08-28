@@ -65,6 +65,10 @@ class AuthServiceTest {
         assertThrows(AuthenticationException.class,
                 () -> service.login(new LoginRequestDTO(user.getEmail(), "password")));
         verify(jwtService, never()).issueTokens(any());
+
+        when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.empty());
+        assertThrows(AuthenticationException.class,
+                () -> service.login(new LoginRequestDTO(user.getEmail(), "password")));
     }
 
     @Test
@@ -97,10 +101,44 @@ class AuthServiceTest {
 
         when(jwtService.extractRefreshClaims("stale")).thenReturn(refreshClaims);
         when(refreshClaims.getSubject()).thenReturn(user.getEmail());
-        when(refreshClaims.get("userUpdatedAt", String.class)).thenReturn("old-version");
+        when(refreshClaims.get("userUpdatedAt", String.class))
+                .thenReturn("old-version", user.getUpdatedAt().toString());
         when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
         assertThrows(AuthenticationException.class,
                 () -> service.refresh(new RefreshTokenRequestDTO("stale")));
+
+        when(jwtService.extractRefreshClaims("illegal"))
+                .thenThrow(new IllegalArgumentException("bad"));
+        assertThrows(AuthenticationException.class,
+                () -> service.refresh(new RefreshTokenRequestDTO("illegal")));
+
+        when(jwtService.extractRefreshClaims("unknown")).thenReturn(refreshClaims);
+        when(refreshClaims.getSubject()).thenReturn(user.getEmail());
+        when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.empty());
+        assertThrows(AuthenticationException.class,
+                () -> service.refresh(new RefreshTokenRequestDTO("unknown")));
+    }
+
+    @Test
+    void refreshRejectsExpiredActiveEntryAndCurrentHelpersRequireAuthentication() {
+        when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
+        when(jwtService.issueTokens(user)).thenReturn(tokens);
+        when(refreshClaims.getId()).thenReturn("expired-id");
+        when(refreshClaims.getExpiration()).thenReturn(Date.from(Instant.now().minusSeconds(1)));
+        when(jwtService.extractRefreshClaims(tokens.refresh())).thenReturn(refreshClaims);
+        service.login(new LoginRequestDTO(user.getEmail(), "password"));
+        service.login(new LoginRequestDTO(user.getEmail(), "password"));
+
+        when(refreshClaims.getSubject()).thenReturn(user.getEmail());
+        when(refreshClaims.get("userUpdatedAt", String.class)).thenReturn(user.getUpdatedAt().toString());
+        assertThrows(AuthenticationException.class,
+                () -> service.refresh(new RefreshTokenRequestDTO(tokens.refresh())));
+
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(user.getEmail(), null, java.util.List.of()));
+        assertFalse(service.isCurrentUserAdmin());
+        SecurityContextHolder.clearContext();
+        assertThrows(IllegalStateException.class, service::currentUserEmail);
     }
 
     @Test
@@ -115,6 +153,10 @@ class AuthServiceTest {
 
         when(jwtService.extractRefreshClaims("invalid")).thenThrow(new IllegalArgumentException());
         assertDoesNotThrow(() -> service.logout("invalid"));
+
+        when(jwtService.extractRefreshClaims("malformed"))
+                .thenThrow(new JwtException("bad") { });
+        assertDoesNotThrow(() -> service.logout("malformed"));
     }
 
     @Test

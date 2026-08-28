@@ -23,7 +23,7 @@ public record UpdateClientDTO(
 
         @NotBlank
         @Email
-        @Size(max = 25)
+        @Size(max = 50)
         String email,
 
         @NotBlank

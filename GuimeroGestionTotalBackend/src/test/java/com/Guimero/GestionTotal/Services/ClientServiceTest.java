@@ -115,6 +115,29 @@ class ClientServiceTest {
     }
 
     @Test
+    void adminListingsAndSearchIncludeDisabledRecordsAndResponsibleFilterHidesThemForUsers() {
+        PageRequest page = PageRequest.of(0, 10);
+        when(authService.isCurrentUserAdmin()).thenReturn(true);
+        when(clientRepository.findAll(page)).thenReturn(new PageImpl<>(List.of(client), page, 1));
+        when(clientRepository.findByResponsibleUserId(user.getId(), page)).thenReturn(new PageImpl<>(List.of(client), page, 1));
+        when(clientRepository.searchAll("ana", page)).thenReturn(new PageImpl<>(List.of(client), page, 1));
+        when(clientMapper.toResponseDTO(client)).thenReturn(response());
+
+        assertEquals(1, service.getAll(page).totalElements());
+        assertEquals(1, service.getByResponsibleUser(user.getId(), page).totalElements());
+        assertEquals(1, service.search("  ana  ", page).totalElements());
+
+        when(authService.isCurrentUserAdmin()).thenReturn(false);
+        when(clientRepository.findByResponsibleUserIdAndEnabledTrue(user.getId(), page))
+                .thenReturn(new PageImpl<>(List.of(client), page, 1));
+        when(clientRepository.searchEnabled("ana", page)).thenReturn(new PageImpl<>(List.of(client), page, 1));
+        assertEquals(1, service.getByResponsibleUser(user.getId(), page).totalElements());
+        assertEquals(1, service.search("ana", page).totalElements());
+        verify(clientRepository).findByResponsibleUserIdAndEnabledTrue(user.getId(), page);
+        verify(clientRepository).searchEnabled("ana", page);
+    }
+
+    @Test
     void getByIdHidesDisabledClientFromNonAdmin() {
         when(clientRepository.findById(id)).thenReturn(Optional.of(TestFixtures.client(user, company, false)));
         when(authService.isCurrentUserAdmin()).thenReturn(false);
@@ -123,6 +146,26 @@ class ClientServiceTest {
         when(authService.isCurrentUserAdmin()).thenReturn(true);
         when(clientMapper.toResponseDTO(any(Client.class))).thenReturn(response());
         assertNotNull(service.getById(id));
+    }
+
+    @Test
+    void missingRelationsAndClientAreRejected() {
+        when(clientRepository.findById(id)).thenReturn(Optional.empty());
+        assertThrows(EntityNotFoundException.class, () -> service.getById(id));
+
+        when(clientMapper.toEntity(createDto)).thenReturn(client);
+        when(companyRepository.findById(company.getId())).thenReturn(Optional.of(company));
+        when(userRepository.findById(user.getId())).thenReturn(Optional.of(TestFixtures.user(
+                com.Guimero.GestionTotal.Entities.Enum.RoleEnum.USER, false)));
+        assertThrows(EntityNotFoundException.class, () -> service.create(createDto));
+
+        CreateClientDTO withoutCompany = new CreateClientDTO(createDto.name(), createDto.lastname(), createDto.email(),
+                createDto.dni(), createDto.dateOfBirth(), createDto.phone(), null, createDto.responsibleUserId());
+        when(userRepository.findById(user.getId())).thenReturn(Optional.of(user));
+        when(clientMapper.toEntity(withoutCompany)).thenReturn(client);
+        when(clientRepository.save(client)).thenReturn(client);
+        when(clientMapper.toResponseDTO(client)).thenReturn(response());
+        assertNotNull(service.create(withoutCompany));
     }
 
     @Test

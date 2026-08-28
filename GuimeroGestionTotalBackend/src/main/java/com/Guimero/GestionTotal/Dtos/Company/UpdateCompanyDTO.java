@@ -16,7 +16,7 @@ String name,
 
 @NotBlank
 @Email
-@Size(max = 25)
+@Size(max = 50)
 String email,
 
 @Size(max = 20)

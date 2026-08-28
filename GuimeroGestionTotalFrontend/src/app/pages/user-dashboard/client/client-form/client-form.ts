@@ -44,7 +44,7 @@ export class ClientForm implements OnInit {
       ],
     ],
     lastname: ['', [Validators.required, notBlankValidator, Validators.maxLength(20)]],
-    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(25)]],
+    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(50)]],
     dni: ['', [Validators.required, notBlankValidator, Validators.pattern(/^\d{7,8}$/)]],
     dateOfBirth: ['', [Validators.required]],
     phone: ['', [Validators.required, notBlankValidator, Validators.minLength(10), Validators.pattern(/^\d+$/)]],
