@@ -30,7 +30,7 @@ export class Register {
     name: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
     lastname: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
     username: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
-    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(25)]],
+    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(50)]],
     password: ['', [Validators.required, notBlankValidator, Validators.minLength(6), Validators.maxLength(50)]],
     confirmPassword: ['', [Validators.required, notBlankValidator]]
   }, { validators: this.passwordsMatch });

@@ -41,7 +41,6 @@ public class UserController {
     }
 
     @GetMapping
-    @PreAuthorize("hasRole('ADMIN')")
     public PageResponseDTO<UserResponseDTO> getAll(
             @PageableDefault(page = 0, size = 10) Pageable pageable
     ) {

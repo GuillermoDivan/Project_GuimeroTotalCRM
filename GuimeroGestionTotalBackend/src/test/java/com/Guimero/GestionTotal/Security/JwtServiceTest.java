@@ -56,5 +56,20 @@ class JwtServiceTest {
                 .compact();
 
         assertThrows(IllegalArgumentException.class, () -> service.extractRefreshClaims(token));
+
+        String missingSubject = Jwts.builder().id("id").claim("type", "refresh")
+                .claim("userUpdatedAt", "version").issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusSeconds(60))).signWith(service.getSigningKey(), Jwts.SIG.HS256).compact();
+        assertThrows(IllegalArgumentException.class, () -> service.extractRefreshClaims(missingSubject));
+
+        String missingVersion = Jwts.builder().id("id").subject("user@example.com").claim("type", "refresh")
+                .issuedAt(Date.from(now)).expiration(Date.from(now.plusSeconds(60)))
+                .signWith(service.getSigningKey(), Jwts.SIG.HS256).compact();
+        assertThrows(IllegalArgumentException.class, () -> service.extractRefreshClaims(missingVersion));
+
+        String missingId = Jwts.builder().subject("user@example.com").claim("type", "refresh")
+                .claim("userUpdatedAt", "version").issuedAt(Date.from(now))
+                .expiration(Date.from(now.plusSeconds(60))).signWith(service.getSigningKey(), Jwts.SIG.HS256).compact();
+        assertThrows(IllegalArgumentException.class, () -> service.extractRefreshClaims(missingId));
     }
 }

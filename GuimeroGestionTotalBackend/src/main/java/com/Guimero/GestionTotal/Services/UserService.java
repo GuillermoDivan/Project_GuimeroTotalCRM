@@ -52,7 +52,7 @@ public class UserService implements IUserService {
         boolean admin = authService.isCurrentUserAdmin();
         String selfEmail = authService.currentUserEmail();
         User currentUser = userRepository.findByEmail(authService.currentUserEmail()).get();
-        if ((!admin && !user.getEmail().equalsIgnoreCase(selfEmail)) || currentUser.getEnabled()) {
+        if ((!admin && !user.getEmail().equalsIgnoreCase(selfEmail)) || !currentUser.getEnabled()) {
             throw new AccessDeniedException("Un usuario no administrador solo puede modificar su propia cuenta");
         }
         validateUniqueFields(dto.username(), dto.email(), id);
@@ -74,7 +74,7 @@ public class UserService implements IUserService {
         User user = getUser(id);
         String selfEmail = authService.currentUserEmail();
         User currentUser = userRepository.findByEmail(authService.currentUserEmail()).get();
-        if ((!authService.isCurrentUserAdmin() && !user.getEmail().equalsIgnoreCase(selfEmail)) || currentUser.getEnabled()) {
+        if ((!authService.isCurrentUserAdmin() && !user.getEmail().equalsIgnoreCase(selfEmail)) || !currentUser.getEnabled()) {
             throw new AccessDeniedException("Un usuario no administrador solo puede consultar su propia cuenta");
         }
         return userMapper.toResponseDTO(user);

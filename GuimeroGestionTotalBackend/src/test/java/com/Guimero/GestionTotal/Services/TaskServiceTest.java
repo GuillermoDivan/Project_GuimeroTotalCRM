@@ -96,6 +96,22 @@ class TaskServiceTest {
     }
 
     @Test
+    void adminListingAndBothSearchVisibilityBranchesAreCovered() {
+        PageRequest page = PageRequest.of(0, 10);
+        when(authService.isCurrentUserAdmin()).thenReturn(true);
+        when(taskRepository.findAll(page)).thenReturn(new PageImpl<>(List.of(task), page, 1));
+        when(taskRepository.searchAll("llamar", page)).thenReturn(new PageImpl<>(List.of(task), page, 1));
+        when(taskMapper.toResponseDTO(task)).thenReturn(response());
+        assertEquals(1, service.getAll(page).totalElements());
+        assertEquals(1, service.search(" llamar ", page).totalElements());
+
+        when(authService.isCurrentUserAdmin()).thenReturn(false);
+        when(taskRepository.searchEnabled("llamar", page)).thenReturn(new PageImpl<>(List.of(task), page, 1));
+        assertEquals(1, service.search("llamar", page).totalElements());
+        verify(taskRepository).searchEnabled("llamar", page);
+    }
+
+    @Test
     void getByIdHidesDisabledTaskFromNonAdmin() {
         Task disabled = TestFixtures.task(client, user, false);
         when(taskRepository.findById(task.getId())).thenReturn(Optional.of(disabled));
@@ -104,6 +120,33 @@ class TaskServiceTest {
         when(authService.isCurrentUserAdmin()).thenReturn(true);
         when(taskMapper.toResponseDTO(disabled)).thenReturn(response());
         assertNotNull(service.getById(task.getId()));
+    }
+
+    @Test
+    void missingRelationsAndCompletedPastTaskAreHandled() {
+        CreateTaskDTO dto = new CreateTaskDTO("Llamar", "Seguimiento", LocalDate.now().plusDays(1), client.getId(), user.getId());
+        Task completed = TestFixtures.task(client, user, true);
+        completed.setStatus(TaskStatusEnum.DONE);
+        when(taskMapper.toEntity(dto)).thenReturn(completed);
+        when(clientRepository.findById(client.getId())).thenReturn(Optional.of(client));
+        when(userRepository.findById(user.getId())).thenReturn(Optional.of(user));
+        when(taskRepository.save(completed)).thenReturn(completed);
+        when(taskMapper.toResponseDTO(completed)).thenReturn(response());
+        assertNotNull(service.create(dto));
+
+        completed.setDueDate(LocalDate.now().minusDays(1));
+        completed.setStatus(TaskStatusEnum.DONE);
+        UpdateTaskDTO completedUpdate = new UpdateTaskDTO("Llamar", "Seguimiento", LocalDate.now().minusDays(1),
+                TaskStatusEnum.DONE, true, client.getId(), user.getId());
+        when(taskRepository.findById(task.getId())).thenReturn(Optional.of(task));
+        when(taskMapper.updateEntity(completedUpdate, task)).thenReturn(completed);
+        when(taskMapper.toResponseDTO(completed)).thenReturn(response());
+        assertNotNull(service.update(task.getId(), completedUpdate));
+
+        when(userRepository.findById(user.getId())).thenReturn(Optional.empty());
+        assertThrows(EntityNotFoundException.class, () -> service.create(dto));
+        when(taskRepository.findById(task.getId())).thenReturn(Optional.empty());
+        assertThrows(EntityNotFoundException.class, () -> service.getById(task.getId()));
     }
 
     @Test

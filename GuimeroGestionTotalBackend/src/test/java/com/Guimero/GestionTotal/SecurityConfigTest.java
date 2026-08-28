@@ -3,11 +3,13 @@ package com.Guimero.GestionTotal;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.SecurityConfig;
+import com.Guimero.GestionTotal.Security.JwtService;
 import io.jsonwebtoken.Jwts;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.jwt.Jwt;
 
@@ -64,6 +66,38 @@ class SecurityConfigTest {
     }
 
     @Test
+    void jwtConverterRejectsMissingMalformedAndDisabledUserClaims() {
+        UserRepository repository = Mockito.mock(UserRepository.class);
+        var user = TestFixtures.user(RoleEnum.USER, true);
+        var converter = config.jwtAuthenticationConverter(repository);
+        Jwt missingUserId = Jwt.withTokenValue("token").header("alg", "HS256").claim("type", "access")
+                .claim("userUpdatedAt", user.getUpdatedAt().toString()).subject(user.getEmail())
+                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(60)).build();
+        assertThrows(BadCredentialsException.class, () -> converter.convert(missingUserId));
+        Jwt blankUserId = Jwt.withTokenValue("token").header("alg", "HS256").claim("type", "access")
+                .claim("userId", " ").claim("userUpdatedAt", user.getUpdatedAt().toString()).subject(user.getEmail())
+                .issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(60)).build();
+        assertThrows(BadCredentialsException.class, () -> converter.convert(blankUserId));
+
+        Jwt malformedUserId = Jwt.withTokenValue("token").header("alg", "HS256").claim("type", "access")
+                .claim("userId", "not-a-uuid").claim("userUpdatedAt", user.getUpdatedAt().toString())
+                .subject(user.getEmail()).issuedAt(Instant.now()).expiresAt(Instant.now().plusSeconds(60)).build();
+        assertThrows(BadCredentialsException.class, () -> converter.convert(malformedUserId));
+
+        when(repository.findById(user.getId())).thenReturn(Optional.of(TestFixtures.user(RoleEnum.USER, false)));
+        assertThrows(BadCredentialsException.class, () -> converter.convert(jwt(user, "access")));
+    }
+
+    @Test
+    void securityBeansCreateAuthenticationManagerAndJwtDecoder() {
+        var detailsService = Mockito.mock(com.Guimero.GestionTotal.Security.DatabaseUserDetailsService.class);
+        PasswordEncoder encoder = config.passwordEncoder();
+        assertNotNull(config.authenticationManager(detailsService, encoder));
+        JwtService jwtService = new JwtService("01234567890123456789012345678901", 60_000, 120_000);
+        assertNotNull(config.jwtDecoder(jwtService));
+    }
+
+    @Test
     void bearerResolverIgnoresAuthEndpointsOnly() throws Exception {
         var resolver = config.bearerTokenResolver();
         MockHttpServletRequest authRequest = new MockHttpServletRequest("GET", "/api/auth/login");
@@ -73,6 +107,10 @@ class SecurityConfigTest {
         MockHttpServletRequest apiRequest = new MockHttpServletRequest("GET", "/api/users");
         apiRequest.addHeader("Authorization", "Bearer token");
         assertEquals("token", resolver.resolve(apiRequest));
+
+        MockHttpServletRequest similarlyNamedRequest = new MockHttpServletRequest("GET", "/api/authentication");
+        similarlyNamedRequest.addHeader("Authorization", "Bearer token");
+        assertEquals("token", resolver.resolve(similarlyNamedRequest));
     }
 
     @Test

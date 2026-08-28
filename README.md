@@ -87,7 +87,7 @@ Los demás endpoints requieren un Bearer token. Swagger y OpenAPI están disponi
 - El backend organiza el código en Controllers, Services, Repositories, Entities, DTOs, Mappers y Security.
 - Los roles disponibles son `ADMIN` y `USER`.
 - Las validaciones REST devuelven `400`; autenticación inválida `401`; conflictos de negocio `409`; recursos inexistentes `404`.
-- El registro público crea cuentas `USER` habilitadas. Solo un `ADMIN` puede crear usuarios y elegir el rol, consultar todos los usuarios, modificar roles/estados y ejecutar hard deletes.
+- El registro y el alta de cuentas crean usuarios `USER` habilitados. El rol no forma parte del DTO de alta; los usuarios autenticados pueden consultar usuarios habilitados para asignación y los administradores pueden consultar también registros ocultos, modificar roles/estados y ejecutar hard deletes según las reglas vigentes.
 - Un `USER` puede trabajar con clientes, empresas y tareas, y consultar o modificar únicamente su propia cuenta.
 - Los usuarios normales reciben solo registros habilitados; los administradores pueden ver también registros ocultos y su estado.
 - Los tokens duran dos horas para access y 48 horas para refresh. Modificar un usuario invalida sus tokens anteriores.

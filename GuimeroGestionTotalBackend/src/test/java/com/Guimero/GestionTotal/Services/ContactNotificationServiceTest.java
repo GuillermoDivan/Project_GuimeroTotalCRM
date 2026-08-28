@@ -12,6 +12,7 @@ import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.util.ReflectionTestUtils;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.*;
 
@@ -37,5 +38,19 @@ class ContactNotificationServiceTest {
         assertEquals(contact.getEmail(), message.getReplyTo());
         assertEquals("Nuevo mensaje de contacto: " + contact.getSubject(), message.getSubject());
         org.junit.jupiter.api.Assertions.assertTrue(message.getText().contains(contact.getMessage()));
+    }
+
+    @Test
+    void usesFallbackTextWhenCompanyIsNotProvided() {
+        ReflectionTestUtils.setField(service, "sender", "from@example.com");
+        ReflectionTestUtils.setField(service, "recipient", "to@example.com");
+        Contact contact = TestFixtures.contact();
+        contact.setCompany(null);
+
+        service.sendNewContactNotification(contact);
+
+        var captor = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender).send(captor.capture());
+        assertTrue(captor.getValue().getText().contains("Empresa: No informado"));
     }
 }

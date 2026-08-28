@@ -36,4 +36,16 @@ describe('Contact', () => {
     expect(form.controls['email'].valid).toBe(true);
     expect(form.controls['email'].errors?.['pattern']).toBeUndefined();
   });
+
+  it('rejects whitespace-only required fields', () => {
+    fixture.detectChanges();
+
+    const nameInput = fixture.nativeElement.querySelector('#name') as HTMLInputElement;
+    nameInput.value = '   ';
+    nameInput.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const form = fixture.debugElement.query(By.css('form')).injector.get(NgForm);
+    expect(form.controls['name'].invalid).toBe(true);
+  });
 });

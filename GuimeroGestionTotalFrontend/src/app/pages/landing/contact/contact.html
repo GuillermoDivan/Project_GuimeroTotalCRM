@@ -18,8 +18,9 @@
               id="name" 
               name="name" 
               [(ngModel)]="formData.name" 
-              required
-              minlength="3"
+               required
+               pattern=".*\S.*"
+               minlength="3"
               maxlength="50"
               #nameModel="ngModel"
               class="form-control form-control-lg border-2 shadow-none" 
@@ -34,8 +35,9 @@
               id="email" 
               name="email" 
               [(ngModel)]="formData.email" 
-               required
-               maxlength="50"
+                required
+                pattern=".*\S.*"
+                maxlength="50"
                email
               #emailModel="ngModel"
               class="form-control form-control-lg border-2 shadow-none" 
@@ -43,12 +45,16 @@
               [class.is-valid]="emailModel.valid && emailModel.touched"
                placeholder="correo@empresa.com">
 
-              <div class="invalid-feedback" *ngIf="emailModel.errors?.['required']">
-                El correo es obligatorio.
-              </div>
-              <div class="invalid-feedback" *ngIf="emailModel.errors?.['email']">
-                Por favor, introduce un formato de email válido.
-              </div>
+              @if (emailModel.errors?.['required']) {
+                <div class="invalid-feedback">
+                  El correo es obligatorio.
+                </div>
+              }
+              @if (emailModel.errors?.['email']) {
+                <div class="invalid-feedback">
+                  Por favor, introduce un formato de email válido.
+                </div>
+              }
           </div>
 
           <div class="col-md-6">
@@ -70,19 +76,24 @@
               id="subject"
               name="subject"
               [(ngModel)]="formData.subject"
-              required
-              minlength="3"
+               required
+               pattern=".*\S.*"
+               minlength="3"
               maxlength="150"
               #subjectModel="ngModel"
               class="form-control form-control-lg border-2 shadow-none"
               [class.is-invalid]="subjectModel.invalid && subjectModel.touched"
                placeholder="Tema de la consulta">
-            <div class="invalid-feedback" *ngIf="subjectModel.errors?.['required']">
-              El asunto es obligatorio.
-            </div>
-            <div class="invalid-feedback" *ngIf="subjectModel.errors?.['minlength']">
-              El asunto debe tener al menos 3 caracteres.
-            </div>
+            @if (subjectModel.errors?.['required']) {
+              <div class="invalid-feedback">
+                El asunto es obligatorio.
+              </div>
+            }
+            @if (subjectModel.errors?.['minlength']) {
+              <div class="invalid-feedback">
+                El asunto debe tener al menos 3 caracteres.
+              </div>
+            }
           </div>
 
           <div class="col-12">
@@ -91,8 +102,9 @@
               id="message" 
               name="message" 
               [(ngModel)]="formData.message" 
-              required
-              maxlength="5000"
+               required
+               pattern=".*\S.*"
+               maxlength="5000"
               rows="5" 
               class="form-control form-control-lg border-2 shadow-none no-resize" 
                placeholder="Descripción del proyecto"></textarea>

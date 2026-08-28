@@ -20,7 +20,7 @@ public record UpdateUserDTO(
 
         @NotBlank
         @Email
-        @Size(max = 25)
+        @Size(max = 50)
         String email,
 
         @Size(min = 6, max = 50)

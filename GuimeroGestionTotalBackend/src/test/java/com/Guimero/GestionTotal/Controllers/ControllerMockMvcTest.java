@@ -6,7 +6,12 @@ import com.Guimero.GestionTotal.Dtos.Company.CompanyResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Contact.ContactResponseDTO;
 import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Task.TaskResponseDTO;
+import com.Guimero.GestionTotal.Dtos.User.UserResponseDTO;
 import com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum;
+import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
+import com.Guimero.GestionTotal.Exceptions.TaskValidationException;
+import com.Guimero.GestionTotal.PaginationConfig;
+import jakarta.persistence.EntityNotFoundException;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.DatabaseUserDetailsService;
 import com.Guimero.GestionTotal.Security.JwtService;
@@ -21,6 +26,8 @@ import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.data.domain.Pageable;
 import org.springframework.security.test.context.support.WithMockUser;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,7 +37,9 @@ import java.util.List;
 import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -39,7 +48,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         AuthController.class, UserController.class, ClientController.class,
         CompanyController.class, TaskController.class, ContactController.class
 })
-@Import(com.Guimero.GestionTotal.SecurityConfig.class)
+@Import({com.Guimero.GestionTotal.SecurityConfig.class, PaginationConfig.class})
 class ControllerMockMvcTest {
 
     @Autowired MockMvc mockMvc;
@@ -79,9 +88,54 @@ class ControllerMockMvcTest {
     }
 
     @Test
-    void protectedEndpointRequiresAuthenticationAndAdminUsersListWorks() throws Exception {
+    void authenticationFailureReturnsUnauthorized() throws Exception {
+        when(authService.login(any())).thenThrow(new BadCredentialsException("Credenciales inválidas"));
+
+        mockMvc.perform(post("/api/auth/login")
+                        .contentType("application/json")
+                        .content("{\"email\":\"user@example.com\",\"password\":\"secret\"}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    void entityNotFoundReturnsNotFound() throws Exception {
+        when(clientService.getById(ID)).thenThrow(new EntityNotFoundException("Cliente no encontrado"));
+
+        mockMvc.perform(get("/api/clients/{id}", ID))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    void businessConflictReturnsConflict() throws Exception {
+        when(clientService.create(any())).thenThrow(new BusinessConflictException("Email duplicado"));
+
+        mockMvc.perform(post("/api/clients")
+                        .contentType("application/json")
+                        .content("{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"email\":\"ana@example.com\",\"dni\":\"12345678\",\"dateOfBirth\":\"1990-01-01\",\"phone\":\"1234567890\",\"responsibleUserId\":\"11111111-1111-1111-1111-111111111111\"}"))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    void taskValidationReturnsBadRequest() throws Exception {
+        when(taskService.create(any())).thenThrow(new TaskValidationException("Fecha inválida"));
+
+        mockMvc.perform(post("/api/tasks")
+                        .contentType("application/json")
+                        .content("{\"title\":\"Tarea\",\"description\":\"Descripción\",\"dueDate\":\"2099-01-01\",\"clientId\":\"11111111-1111-1111-1111-111111111111\",\"assignedUserId\":\"11111111-1111-1111-1111-111111111111\"}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void usersListRequiresAuthenticationAndAllowsRegularUsersToLoadOptions() throws Exception {
         mockMvc.perform(get("/api/users")).andExpect(status().isUnauthorized());
         when(userService.getAll(any())).thenReturn(emptyPage());
+
+        mockMvc.perform(get("/api/users").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("user").roles("USER")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isArray());
 
         mockMvc.perform(get("/api/users").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("admin").roles("ADMIN")))
                 .andExpect(status().isOk())
@@ -130,9 +184,179 @@ class ControllerMockMvcTest {
     }
 
     @Test
+    void authRegisterRefreshAndLogoutEndpointsAreMapped() throws Exception {
+        when(userService.create(any())).thenReturn(new UserResponseDTO(ID, "Ana", "Gomez", "ana",
+                "ana@example.com", com.Guimero.GestionTotal.Entities.Enum.RoleEnum.USER, true, null, null));
+        when(authService.refresh(any())).thenReturn(new AuthTokenResponseDTO("new-access", "new-refresh", "USER"));
+
+        mockMvc.perform(post("/api/auth/register")
+                        .contentType("application/json")
+                        .content("{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"username\":\"ana\",\"email\":\"ana@example.com\",\"password\":\"secret\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.username").value("ana"));
+        mockMvc.perform(post("/api/auth/refresh")
+                        .contentType("application/json")
+                        .content("{\"refresh\":\"refresh\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.access").value("new-access"));
+        mockMvc.perform(post("/api/auth/logout")
+                        .contentType("application/json")
+                        .content("{\"refresh\":\"refresh\"}"))
+                .andExpect(status().isNoContent());
+        verify(authService).logout("refresh");
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
+    void userSearchUpdateAndSoftDeleteEndpointsAreMapped() throws Exception {
+        when(userService.create(any())).thenReturn(new UserResponseDTO(ID, "Ana", "Gomez", "ana",
+                "ana@example.com", com.Guimero.GestionTotal.Entities.Enum.RoleEnum.USER, true, null, null));
+        when(userService.search("ana", org.springframework.data.domain.PageRequest.of(0, 10)))
+                .thenReturn(emptyPage());
+        when(userService.getById(ID)).thenReturn(new UserResponseDTO(ID, "Ana", "Gomez", "ana",
+                "ana@example.com", com.Guimero.GestionTotal.Entities.Enum.RoleEnum.USER, true, null, null));
+        when(userService.update(eq(ID), any())).thenReturn(new UserResponseDTO(ID, "Ana", "Gomez", "ana",
+                "ana@example.com", com.Guimero.GestionTotal.Entities.Enum.RoleEnum.USER, true, null, null));
+        doNothing().when(userService).delete(ID, false);
+
+        mockMvc.perform(post("/api/users")
+                        .contentType("application/json")
+                        .content("{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"username\":\"ana\",\"email\":\"ana@example.com\",\"password\":\"secret\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(get("/api/users/search").param("query", "ana"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/users/{id}", ID)).andExpect(status().isOk());
+        mockMvc.perform(put("/api/users/{id}", ID)
+                        .contentType("application/json")
+                        .content("{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"username\":\"ana\",\"email\":\"ana@example.com\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/users/{id}", ID)).andExpect(status().isNoContent());
+        verify(userService).delete(ID, false);
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    void userSearchAndDeleteAreForbiddenForRegularUsers() throws Exception {
+        mockMvc.perform(get("/api/users/search").param("query", "ana"))
+                .andExpect(status().isForbidden());
+        mockMvc.perform(delete("/api/users/{id}", ID)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    void clientCreateUpdateSearchFilterAndSoftDeleteEndpointsAreMapped() throws Exception {
+        when(clientService.create(any())).thenReturn(null);
+        when(clientService.update(eq(ID), any())).thenReturn(null);
+        when(clientService.search("ana", org.springframework.data.domain.PageRequest.of(0, 10))).thenReturn(emptyPage());
+        when(clientService.getByResponsibleUser(eq(ID), any())).thenReturn(emptyPage());
+        doNothing().when(clientService).delete(ID, false);
+
+        mockMvc.perform(post("/api/clients")
+                        .contentType("application/json")
+                        .content("{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"email\":\"ana@example.com\",\"dni\":\"12345678\",\"dateOfBirth\":\"2020-01-01T00:00:00.000+0000\",\"phone\":\"1234567890\",\"responsibleUserId\":\"11111111-1111-1111-1111-111111111111\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(put("/api/clients/{id}", ID)
+                        .contentType("application/json")
+                        .content("{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"email\":\"ana@example.com\",\"dni\":\"12345678\",\"dateOfBirth\":\"2020-01-01T00:00:00.000+0000\",\"phone\":\"1234567890\",\"enabled\":true,\"responsibleUserId\":\"11111111-1111-1111-1111-111111111111\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(get("/api/clients/search").param("query", "ana")).andExpect(status().isOk());
+        mockMvc.perform(get("/api/clients").param("responsibleUserId", ID.toString())).andExpect(status().isOk());
+        mockMvc.perform(delete("/api/clients/{id}", ID)).andExpect(status().isNoContent());
+        verify(clientService).delete(ID, false);
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    void companyCrudSearchAndSoftDeleteEndpointsAreMapped() throws Exception {
+        when(companyService.create(any())).thenReturn(null);
+        when(companyService.update(eq(ID), any())).thenReturn(null);
+        when(companyService.search("acme", org.springframework.data.domain.PageRequest.of(0, 10))).thenReturn(emptyPage());
+        doNothing().when(companyService).delete(ID, false);
+
+        mockMvc.perform(post("/api/companies")
+                        .contentType("application/json")
+                        .content("{\"name\":\"Acme\",\"cuit\":\"20-12345678-3\",\"email\":\"acme@example.com\",\"phone\":\"123456\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(get("/api/companies")).andExpect(status().isOk());
+        mockMvc.perform(get("/api/companies/search").param("query", "acme")).andExpect(status().isOk());
+        mockMvc.perform(put("/api/companies/{id}", ID)
+                        .contentType("application/json")
+                        .content("{\"name\":\"Acme\",\"cuit\":\"20-12345678-3\",\"email\":\"acme@example.com\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/companies/{id}", ID)).andExpect(status().isNoContent());
+        verify(companyService).delete(ID, false);
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    void hardDeleteCompanyIsForbiddenForRegularUsers() throws Exception {
+        mockMvc.perform(delete("/api/companies/{id}", ID).param("hardDelete", "true"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    void taskCrudSearchAndDeleteEndpointsAreMapped() throws Exception {
+        when(taskService.create(any())).thenReturn(null);
+        when(taskService.update(eq(ID), any())).thenReturn(null);
+        when(taskService.search("task", org.springframework.data.domain.PageRequest.of(0, 10))).thenReturn(emptyPage());
+        doNothing().when(taskService).delete(ID, false);
+
+        mockMvc.perform(post("/api/tasks")
+                        .contentType("application/json")
+                        .content("{\"title\":\"Task\",\"description\":\"Description\",\"dueDate\":\"2099-01-01\",\"clientId\":\"11111111-1111-1111-1111-111111111111\",\"assignedUserId\":\"11111111-1111-1111-1111-111111111111\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(get("/api/tasks")).andExpect(status().isOk());
+        mockMvc.perform(get("/api/tasks/search").param("query", "task")).andExpect(status().isOk());
+        mockMvc.perform(put("/api/tasks/{id}", ID)
+                        .contentType("application/json")
+                        .content("{\"title\":\"Task\",\"description\":\"Description\",\"dueDate\":\"2099-01-01\",\"status\":\"PENDING\",\"enabled\":true,\"clientId\":\"11111111-1111-1111-1111-111111111111\",\"assignedUserId\":\"11111111-1111-1111-1111-111111111111\"}"))
+                .andExpect(status().isOk());
+        mockMvc.perform(delete("/api/tasks/{id}", ID)).andExpect(status().isNoContent());
+        verify(taskService).delete(ID, false);
+    }
+
+    @Test
+    @WithMockUser(roles = "ADMIN")
+    void adminCanReadAndSearchContacts() throws Exception {
+        when(contactService.getById(ID)).thenReturn(new ContactResponseDTO(ID, "Maria", "maria@example.com", null,
+                "Consulta", "Mensaje", null));
+        when(contactService.search("maria", org.springframework.data.domain.PageRequest.of(0, 10))).thenReturn(emptyPage());
+        when(contactService.getAll(any())).thenReturn(emptyPage());
+
+        mockMvc.perform(get("/api/contact-message/{id}", ID)).andExpect(status().isOk());
+        mockMvc.perform(get("/api/contact-message/search").param("query", "maria")).andExpect(status().isOk());
+        mockMvc.perform(get("/api/contact-message")).andExpect(status().isOk());
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    void regularUsersCannotReadContacts() throws Exception {
+        mockMvc.perform(get("/api/contact-message/{id}", ID)).andExpect(status().isForbidden());
+        mockMvc.perform(get("/api/contact-message/search").param("query", "maria"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
     @WithMockUser(roles = "USER")
     void contactAdministrationRequiresAdminRole() throws Exception {
         mockMvc.perform(get("/api/contact-message")).andExpect(status().isForbidden());
+    }
+
+    @Test
+    @WithMockUser(roles = "USER")
+    void pageableUsesZeroBasedIndexAndCapsRequestedSize() throws Exception {
+        when(clientService.getAll(any())).thenReturn(emptyPage());
+
+        mockMvc.perform(get("/api/clients")
+                        .param("page", "-1")
+                        .param("size", "5000"))
+                .andExpect(status().isOk());
+
+        var pageable = org.mockito.ArgumentCaptor.forClass(Pageable.class);
+        verify(clientService).getAll(pageable.capture());
+        org.junit.jupiter.api.Assertions.assertEquals(0, pageable.getValue().getPageNumber());
+        org.junit.jupiter.api.Assertions.assertEquals(1000, pageable.getValue().getPageSize());
     }
 
     private <T> PageResponseDTO<T> emptyPage() {

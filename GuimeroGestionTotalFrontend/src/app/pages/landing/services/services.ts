@@ -1,10 +1,5 @@
 import { Component } from '@angular/core';
-
-interface Service {
-  icon: string;
-  title: string;
-  description: string;
-}
+import { Service } from '../../../model/service.model';
 
 @Component({
   selector: 'app-services',
