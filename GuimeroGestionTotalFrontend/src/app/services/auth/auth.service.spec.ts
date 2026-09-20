@@ -59,7 +59,7 @@ describe('AuthService', () => {
     service.register({ username: 'ana' } as any).subscribe();
     let request = http.expectOne('http://localhost:8080/api/auth/register');
     expect(request.request.method).toBe('POST');
-    request.flush({ id: 'u1' });
+    request.flush({ message: 'Cuenta creada' });
 
     service.login('ana@test.local', 'secret').subscribe();
     request = http.expectOne('http://localhost:8080/api/auth/login');
@@ -81,6 +81,18 @@ describe('AuthService', () => {
     request = http.expectOne('http://localhost:8080/api/auth/logout');
     expect(request.request.body).toEqual({ refresh: 'r2' });
     request.flush(null);
+  });
+
+  it('confirms an email and requests verification resend', () => {
+    service.verifyEmail('verification-token').subscribe();
+    let request = http.expectOne('http://localhost:8080/api/auth/verify-email');
+    expect(request.request.body).toEqual({ token: 'verification-token' });
+    request.flush({ message: 'Correo confirmado' });
+
+    service.resendVerification('ana@test.local').subscribe();
+    request = http.expectOne('http://localhost:8080/api/auth/resend-verification');
+    expect(request.request.body).toEqual({ email: 'ana@test.local' });
+    request.flush({ message: 'Correo reenviado' });
   });
 
   it('logs out and redirects to the login screen', () => {

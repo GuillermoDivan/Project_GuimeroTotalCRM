@@ -11,6 +11,8 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
     '/api/auth/register',
     '/api/auth/refresh',
     '/api/auth/logout',
+    '/api/auth/verify-email',
+    '/api/auth/resend-verification',
     '/api/contact-message',
   ];
   const requestPath = new URL(req.url, 'http://localhost').pathname.replace(/\/+$/, '');

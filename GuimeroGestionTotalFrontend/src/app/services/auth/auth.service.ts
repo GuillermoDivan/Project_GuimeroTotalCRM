@@ -3,8 +3,8 @@ import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { Observable, tap } from 'rxjs';
 import { environment } from '../../../environments/environment.development';
-import { CreateUserRequest, User } from '../../model/user.model';
-import { LoginResponse, RefreshResponse } from '../../model/auth-response.model';
+import { CreateUserRequest } from '../../model/user.model';
+import { LoginResponse, MessageResponse, RefreshResponse } from '../../model/auth-response.model';
 
 @Injectable({ providedIn: 'root' })
 export class AuthService {
@@ -28,8 +28,16 @@ export class AuthService {
     }
   }
 
-  register(data: CreateUserRequest): Observable<User> {
-    return this.http.post<User>(`${this.baseUrl}/register`, data);
+  register(data: CreateUserRequest): Observable<MessageResponse> {
+    return this.http.post<MessageResponse>(`${this.baseUrl}/register`, data);
+  }
+
+  verifyEmail(token: string): Observable<MessageResponse> {
+    return this.http.post<MessageResponse>(`${this.baseUrl}/verify-email`, { token });
+  }
+
+  resendVerification(email: string): Observable<MessageResponse> {
+    return this.http.post<MessageResponse>(`${this.baseUrl}/resend-verification`, { email });
   }
 
   login(email: string, password: string): Observable<LoginResponse> {

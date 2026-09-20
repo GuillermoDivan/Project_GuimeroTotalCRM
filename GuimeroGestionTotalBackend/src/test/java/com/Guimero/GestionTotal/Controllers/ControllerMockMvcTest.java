@@ -16,6 +16,7 @@ import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.DatabaseUserDetailsService;
 import com.Guimero.GestionTotal.Security.JwtService;
 import com.Guimero.GestionTotal.Services.AuthService;
+import com.Guimero.GestionTotal.Services.EmailVerificationService;
 import com.Guimero.GestionTotal.Services.Interfaces.IClientService;
 import com.Guimero.GestionTotal.Services.Interfaces.ICompanyService;
 import com.Guimero.GestionTotal.Services.Interfaces.IContactService;
@@ -23,12 +24,12 @@ import com.Guimero.GestionTotal.Services.Interfaces.ITaskService;
 import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.context.annotation.Import;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.beans.factory.annotation.Autowired;
 
@@ -53,16 +54,17 @@ class ControllerMockMvcTest {
 
     @Autowired MockMvc mockMvc;
 
-    @MockBean AuthService authService;
-    @MockBean IUserService userService;
-    @MockBean IClientService clientService;
-    @MockBean ICompanyService companyService;
-    @MockBean ITaskService taskService;
-    @MockBean IContactService contactService;
-    @MockBean JwtService jwtService;
-    @MockBean JwtDecoder jwtDecoder;
-    @MockBean DatabaseUserDetailsService databaseUserDetailsService;
-    @MockBean UserRepository userRepository;
+    @MockitoBean AuthService authService;
+    @MockitoBean EmailVerificationService emailVerificationService;
+    @MockitoBean IUserService userService;
+    @MockitoBean IClientService clientService;
+    @MockitoBean ICompanyService companyService;
+    @MockitoBean ITaskService taskService;
+    @MockitoBean IContactService contactService;
+    @MockitoBean JwtService jwtService;
+    @MockitoBean JwtDecoder jwtDecoder;
+    @MockitoBean DatabaseUserDetailsService databaseUserDetailsService;
+    @MockitoBean UserRepository userRepository;
 
     private static final UUID ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
 
@@ -83,7 +85,9 @@ class ControllerMockMvcTest {
                         .contentType("application/json")
                         .content("{\"name\":\"\",\"email\":\"bad\",\"subject\":\"\",\"message\":\"\"}"))
                 .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.message").value("Datos invalidos"))
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                .andExpect(jsonPath("$.message").value("Los datos enviados no son válidos"))
                 .andExpect(jsonPath("$.errors").exists());
     }
 
@@ -94,7 +98,10 @@ class ControllerMockMvcTest {
         mockMvc.perform(post("/api/auth/login")
                         .contentType("application/json")
                         .content("{\"email\":\"user@example.com\",\"password\":\"secret\"}"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"))
+                .andExpect(jsonPath("$.errors").isEmpty());
     }
 
     @Test
@@ -103,7 +110,8 @@ class ControllerMockMvcTest {
         when(clientService.getById(ID)).thenThrow(new EntityNotFoundException("Cliente no encontrado"));
 
         mockMvc.perform(get("/api/clients/{id}", ID))
-                .andExpect(status().isNotFound());
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value("RESOURCE_NOT_FOUND"));
     }
 
     @Test
@@ -114,7 +122,9 @@ class ControllerMockMvcTest {
         mockMvc.perform(post("/api/clients")
                         .contentType("application/json")
                         .content("{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"email\":\"ana@example.com\",\"dni\":\"12345678\",\"dateOfBirth\":\"1990-01-01\",\"phone\":\"1234567890\",\"responsibleUserId\":\"11111111-1111-1111-1111-111111111111\"}"))
-                .andExpect(status().isConflict());
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.code").value("BUSINESS_CONFLICT"))
+                .andExpect(jsonPath("$.message").value("Email duplicado"));
     }
 
     @Test
@@ -125,7 +135,8 @@ class ControllerMockMvcTest {
         mockMvc.perform(post("/api/tasks")
                         .contentType("application/json")
                         .content("{\"title\":\"Tarea\",\"description\":\"Descripción\",\"dueDate\":\"2099-01-01\",\"clientId\":\"11111111-1111-1111-1111-111111111111\",\"assignedUserId\":\"11111111-1111-1111-1111-111111111111\"}"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("TASK_VALIDATION_ERROR"));
     }
 
     @Test
@@ -184,6 +195,21 @@ class ControllerMockMvcTest {
     }
 
     @Test
+    void emailVerificationAndResendArePublic() throws Exception {
+        mockMvc.perform(post("/api/auth/verify-email")
+                        .contentType("application/json")
+                        .content("{\"token\":\"token\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("Correo confirmado. Ya podés iniciar sesión."));
+
+        mockMvc.perform(post("/api/auth/resend-verification")
+                        .contentType("application/json")
+                        .content("{\"email\":\"ana@example.com\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.message").value("Si la cuenta puede confirmarse, recibirás un nuevo correo."));
+    }
+
+    @Test
     void authRegisterRefreshAndLogoutEndpointsAreMapped() throws Exception {
         when(userService.create(any())).thenReturn(new UserResponseDTO(ID, "Ana", "Gomez", "ana",
                 "ana@example.com", com.Guimero.GestionTotal.Entities.Enum.RoleEnum.USER, true, null, null));
@@ -193,7 +219,7 @@ class ControllerMockMvcTest {
                         .contentType("application/json")
                         .content("{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"username\":\"ana\",\"email\":\"ana@example.com\",\"password\":\"secret\"}"))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.username").value("ana"));
+                .andExpect(jsonPath("$.message").value("Cuenta creada. Revisá tu correo para confirmar la dirección."));
         mockMvc.perform(post("/api/auth/refresh")
                         .contentType("application/json")
                         .content("{\"refresh\":\"refresh\"}"))
@@ -238,8 +264,23 @@ class ControllerMockMvcTest {
     @WithMockUser(roles = "USER")
     void userSearchAndDeleteAreForbiddenForRegularUsers() throws Exception {
         mockMvc.perform(get("/api/users/search").param("query", "ana"))
-                .andExpect(status().isForbidden());
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
         mockMvc.perform(delete("/api/users/{id}", ID)).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void userCreationRequiresAdminAuthentication() throws Exception {
+        String body = "{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"username\":\"ana\",\"email\":\"ana@example.com\",\"password\":\"secret\"}";
+
+        mockMvc.perform(post("/api/users").contentType("application/json").content(body))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+
+        mockMvc.perform(post("/api/users").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("user").roles("USER"))
+                        .contentType("application/json").content(body))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
     }
 
     @Test

@@ -58,9 +58,13 @@ import java.time.LocalDateTime;
         @Builder.Default
         private RoleEnum role = RoleEnum.USER;
 
-        @Builder.Default
-        @Column(nullable = false)
-        private Boolean enabled = true;
+         @Builder.Default
+         @Column(nullable = false)
+         private Boolean enabled = true;
+
+         @Builder.Default
+         @Column(nullable = false, columnDefinition = "boolean default true")
+         private Boolean emailVerified = true;
 
         @Column(nullable = false, updatable = false)
         private LocalDateTime createdAt;

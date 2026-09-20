@@ -15,6 +15,10 @@ export const routes: Routes = [
     loadComponent: () => import('./pages/auth/register/register').then((module) => module.Register),
   },
   {
+    path: 'verificar-email',
+    loadComponent: () => import('./pages/auth/verify-email/verify-email').then((module) => module.VerifyEmail),
+  },
+  {
     path: 'dashboard',
     canActivate: [authGuard],
     loadComponent: () => import('./pages/user-dashboard/user-dashboard').then((module) => module.UserDashboard),

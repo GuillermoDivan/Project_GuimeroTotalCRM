@@ -24,6 +24,9 @@ DB_USERNAME=...
 DB_PASSWORD=...
 JWT_SECRET=...
 FRONTEND_URL=http://localhost:4200
+MAIL_USERNAME=...
+MAIL_PASSWORD=...
+CONTACT_NOTIFICATION_TO=...
 ```
 
 `FRONTEND_URL` es opcional y por defecto vale `http://localhost:4200`.
@@ -66,6 +69,7 @@ Rutas frontend principales:
 
 - `/iniciar-sesion`
 - `/registrarse`
+- `/verificar-email?token=...`
 - `/dashboard/clientes`
 - `/dashboard/usuarios`
 - `/dashboard/empresas`
@@ -77,8 +81,12 @@ Endpoints de autenticación:
 - `POST /api/auth/login`
 - `POST /api/auth/refresh`
 - `POST /api/auth/logout`
+- `POST /api/auth/verify-email`
+- `POST /api/auth/resend-verification`
 
-Los demás endpoints requieren un Bearer token. Swagger y OpenAPI están disponibles en `/swagger-ui/index.html` y `/v3/api-docs`.
+El registro público y el alta iniciada por una persona con rol `ADMIN` crean cuentas `USER` pendientes de confirmación por email. Los demás endpoints requieren un Bearer token, salvo el contacto público y los endpoints de confirmación. Swagger y OpenAPI están disponibles en `/swagger-ui/index.html` y `/v3/api-docs`.
+
+La confirmación vence a las 24 horas. El reenvío se puede solicitar desde el inicio de sesión y respeta un cooldown de 60 segundos. Una confirmación repetida es idempotente.
 
 ## Detalles de desarrollo
 
@@ -86,8 +94,8 @@ Los demás endpoints requieren un Bearer token. Swagger y OpenAPI están disponi
 - Los servicios frontend apuntan actualmente a `http://localhost:8080/api` mediante `environment.development.ts`.
 - El backend organiza el código en Controllers, Services, Repositories, Entities, DTOs, Mappers y Security.
 - Los roles disponibles son `ADMIN` y `USER`.
-- Las validaciones REST devuelven `400`; autenticación inválida `401`; conflictos de negocio `409`; recursos inexistentes `404`.
-- El registro y el alta de cuentas crean usuarios `USER` habilitados. El rol no forma parte del DTO de alta; los usuarios autenticados pueden consultar usuarios habilitados para asignación y los administradores pueden consultar también registros ocultos, modificar roles/estados y ejecutar hard deletes según las reglas vigentes.
+- Las respuestas de error REST usan `status`, `code`, `message` y `errors`; los status principales son `400`, `401`, `403`, `404` y `409` según el caso.
+- El registro público y el alta de cuentas por `ADMIN` crean usuarios `USER` y envían confirmación al email asignado. El rol no forma parte del DTO de alta; los usuarios autenticados pueden consultar usuarios habilitados y confirmados para asignación y los administradores pueden consultar también registros ocultos o pendientes, modificar roles/estados y ejecutar hard deletes según las reglas vigentes.
 - Un `USER` puede trabajar con clientes, empresas y tareas, y consultar o modificar únicamente su propia cuenta.
-- Los usuarios normales reciben solo registros habilitados; los administradores pueden ver también registros ocultos y su estado.
+- Los usuarios normales reciben solo registros habilitados y confirmados; los administradores pueden ver también registros ocultos, pendientes de confirmación y su estado.
 - Los tokens duran dos horas para access y 48 horas para refresh. Modificar un usuario invalida sus tokens anteriores.

@@ -9,3 +9,7 @@ export interface RefreshResponse {
   refresh: string;
   role: string;
 }
+
+export interface MessageResponse {
+  message: string;
+}
