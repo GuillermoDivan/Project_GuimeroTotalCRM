@@ -22,6 +22,7 @@
 		<jjwt.version>0.12.7</jjwt.version>
 		<springdoc.version>2.8.9</springdoc.version>
 		<testcontainers.version>1.21.3</testcontainers.version>
+		<lombok.version>1.18.46</lombok.version>
 	</properties>
 
 	<dependencyManagement>
@@ -92,6 +93,7 @@
 		<dependency>
 			<groupId>org.projectlombok</groupId>
 			<artifactId>lombok</artifactId>
+			<version>${lombok.version}</version>
 			<optional>true</optional>
 		</dependency>
 
@@ -256,6 +258,7 @@
 						<path>
 							<groupId>org.projectlombok</groupId>
 							<artifactId>lombok</artifactId>
+							<version>${lombok.version}</version>
 						</path>
 
 						<path>

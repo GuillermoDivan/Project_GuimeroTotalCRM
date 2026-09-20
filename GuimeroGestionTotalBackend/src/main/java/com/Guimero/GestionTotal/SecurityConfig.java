@@ -3,6 +3,8 @@ package com.Guimero.GestionTotal;
 import com.Guimero.GestionTotal.Security.DatabaseUserDetailsService;
 import com.Guimero.GestionTotal.Security.JwtService;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
+import com.Guimero.GestionTotal.Exceptions.ApiErrorResponse;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -24,6 +26,8 @@ import org.springframework.security.oauth2.server.resource.authentication.JwtAut
 import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
@@ -62,7 +66,8 @@ public class SecurityConfig {
     public SecurityFilterChain securityFilterChain(
             org.springframework.security.config.annotation.web.builders.HttpSecurity http,
             JwtAuthenticationConverter jwtAuthenticationConverter,
-            BearerTokenResolver bearerTokenResolver
+            BearerTokenResolver bearerTokenResolver,
+            ObjectMapper objectMapper
     ) throws Exception {
         http
                 .csrf(csrf -> csrf.disable())
@@ -82,8 +87,9 @@ public class SecurityConfig {
                                  "/api/auth/refresh/**",
                                  "/api/auth/logout",
                                  "/api/auth/logout/**",
-                                "/api/contact-message",
-                                "/api/users"
+                                 "/api/auth/verify-email",
+                                 "/api/auth/resend-verification",
+                                 "/api/contact-message"
                         ).permitAll()
                         .requestMatchers(
                                 "/swagger-ui/**",
@@ -92,12 +98,41 @@ public class SecurityConfig {
                         ).permitAll()
                         .anyRequest().authenticated()
                 )
+                .exceptionHandling(exceptions -> exceptions
+                        .authenticationEntryPoint(authenticationEntryPoint(objectMapper))
+                        .accessDeniedHandler(accessDeniedHandler(objectMapper))
+                )
                 .oauth2ResourceServer(oauth2 -> oauth2
+                        .authenticationEntryPoint(authenticationEntryPoint(objectMapper))
+                        .accessDeniedHandler(accessDeniedHandler(objectMapper))
                         .bearerTokenResolver(bearerTokenResolver)
                         .jwt(jwt -> jwt.jwtAuthenticationConverter(jwtAuthenticationConverter))
                 );
 
         return http.build();
+    }
+
+    private AuthenticationEntryPoint authenticationEntryPoint(ObjectMapper objectMapper) {
+        return (request, response, exception) -> writeSecurityError(
+                response, objectMapper, 401, "AUTHENTICATION_FAILED", "Autenticación requerida");
+    }
+
+    private AccessDeniedHandler accessDeniedHandler(ObjectMapper objectMapper) {
+        return (request, response, exception) -> writeSecurityError(
+                response, objectMapper, 403, "ACCESS_DENIED", "No tenés permisos para realizar esta operación");
+    }
+
+    private void writeSecurityError(
+            jakarta.servlet.http.HttpServletResponse response,
+            ObjectMapper objectMapper,
+            int status,
+            String code,
+            String message
+    ) throws java.io.IOException {
+        response.setStatus(status);
+        response.setContentType("application/json");
+        objectMapper.writeValue(response.getOutputStream(),
+                new ApiErrorResponse(status, code, message, java.util.Map.of()));
     }
 
     @Bean
@@ -120,7 +155,8 @@ public class SecurityConfig {
             }
 
             var user = userRepository.findById(userId)
-                    .filter(currentUser -> Boolean.TRUE.equals(currentUser.getEnabled()))
+                    .filter(currentUser -> Boolean.TRUE.equals(currentUser.getEnabled())
+                            && !Boolean.FALSE.equals(currentUser.getEmailVerified()))
                     .orElseThrow(() -> new BadCredentialsException("Usuario inválido"));
             if (!Objects.equals(
                     jwt.getClaimAsString("userUpdatedAt"),

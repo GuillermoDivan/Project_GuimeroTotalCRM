@@ -5,6 +5,7 @@ import com.Guimero.GestionTotal.Dtos.Auth.LoginRequestDTO;
 import com.Guimero.GestionTotal.Dtos.Auth.RefreshTokenRequestDTO;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.JwtService;
+import com.Guimero.GestionTotal.Exceptions.EmailNotVerifiedException;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
 import lombok.RequiredArgsConstructor;
@@ -31,7 +32,14 @@ public class AuthService {
 
     public AuthTokenResponseDTO login(LoginRequestDTO dto) {
         authenticationManager.authenticate(new UsernamePasswordAuthenticationToken(dto.email(), dto.password()));
-        return issueTokens(getEnabledUser(dto.email()));
+        var user = userRepository.findByEmail(dto.email())
+                .filter(userEntity -> Boolean.TRUE.equals(userEntity.getEnabled()))
+                .orElseThrow(() -> new AuthenticationException("Credenciales inválidas") {
+                });
+        if (Boolean.FALSE.equals(user.getEmailVerified())) {
+            throw new EmailNotVerifiedException();
+        }
+        return issueTokens(user);
     }
 
     public AuthTokenResponseDTO refresh(RefreshTokenRequestDTO dto) {
@@ -103,7 +111,8 @@ public class AuthService {
 
     private com.Guimero.GestionTotal.Entities.User getEnabledUser(String email) {
         return userRepository.findByEmail(email)
-                .filter(user -> Boolean.TRUE.equals(user.getEnabled()))
+                .filter(user -> Boolean.TRUE.equals(user.getEnabled())
+                        && !Boolean.FALSE.equals(user.getEmailVerified()))
                 .orElseThrow(() -> new AuthenticationException("Credenciales inválidas") {
                 });
     }

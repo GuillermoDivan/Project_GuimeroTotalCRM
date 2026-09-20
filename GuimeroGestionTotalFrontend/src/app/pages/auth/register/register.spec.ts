@@ -1,14 +1,13 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Register } from './register';
 import { AuthService } from '../../../services/auth/auth.service';
-import { Router, provideRouter } from '@angular/router';
+import { provideRouter } from '@angular/router';
 import { of, throwError } from 'rxjs';
 
 describe('Register', () => {
   let component: Register;
   let fixture: ComponentFixture<Register>;
   const auth = { register: vi.fn() };
-  let router: Router;
 
   beforeEach(async () => {
     auth.register.mockReset();
@@ -19,9 +18,6 @@ describe('Register', () => {
         { provide: AuthService, useValue: auth },
       ],
     }).compileComponents();
-    router = TestBed.inject(Router);
-    vi.spyOn(router, 'navigate').mockResolvedValue(true);
-
     fixture = TestBed.createComponent(Register);
     component = fixture.componentInstance;
     await fixture.whenStable();
@@ -41,9 +37,8 @@ describe('Register', () => {
     expect(auth.register).not.toHaveBeenCalled();
   });
 
-  it('shows success and redirects after registration', () => {
-    vi.useFakeTimers();
-    auth.register.mockReturnValue(of({ id: 'u1' }));
+  it('shows the email confirmation message after registration', () => {
+    auth.register.mockReturnValue(of({ message: 'Cuenta creada. Revisá tu correo.' }));
     component.registerForm.setValue({
       name: 'Ana', lastname: 'Lopez', username: 'ana', email: 'ana@test.local',
       password: 'secret', confirmPassword: 'secret',
@@ -54,25 +49,26 @@ describe('Register', () => {
     });
     expect(component.toastOpen()).toBe(true);
     expect(component.toastType()).toBe('success');
-    vi.advanceTimersByTime(2500);
-    expect(router.navigate).toHaveBeenCalledWith(['/iniciar-sesion']);
-    vi.useRealTimers();
+    expect(component.toastMessage()).toBe('Cuenta creada. Revisá tu correo para confirmar la dirección.');
   });
 
-  it('extracts structured, string and unparseable registration errors', () => {
-    auth.register.mockReturnValue(throwError(() => ({ error: { email: ['Email ocupado'] }, message: 'fallback' })));
+  it('extracts structured and fallback registration errors', () => {
+    auth.register.mockReturnValue(throwError(() => ({
+      error: { message: 'Los datos enviados no son válidos', errors: { email: ['Email ocupado'] } },
+      message: 'fallback',
+    })));
     component.registerForm.setValue({
       name: 'Ana', lastname: 'Lopez', username: 'ana', email: 'ana@test.local',
       password: 'secret', confirmPassword: 'secret',
     });
     component.onSubmit();
-    expect(component.toastMessage()).toBe('Email ocupado');
+    expect(component.toastMessage()).toBe('Los datos enviados no son válidos. Email ocupado');
 
-    auth.register.mockReturnValue(throwError(() => ({ error: JSON.stringify({ message: 'Duplicado' }), message: 'fallback' })));
+    auth.register.mockReturnValue(throwError(() => ({ error: { message: 'Duplicado', errors: {} }, message: 'fallback' })));
     component.onSubmit();
     expect(component.toastMessage()).toBe('Duplicado');
 
-    auth.register.mockReturnValue(throwError(() => ({ error: 'not-json', message: 'Error de red' })));
+    auth.register.mockReturnValue(throwError(() => ({ error: null, message: 'Error de red' })));
     component.onSubmit();
     expect(component.toastMessage()).toBe('Error de red');
     expect(component.toastType()).toBe('danger');

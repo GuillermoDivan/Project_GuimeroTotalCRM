@@ -32,6 +32,7 @@ public class UserService implements IUserService {
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
     private final AuthService authService;
+    private final EmailVerificationService emailVerificationService;
 
     @Override
     @Transactional
@@ -41,7 +42,9 @@ public class UserService implements IUserService {
         user.setPassword(passwordEncoder.encode(dto.password()));
         user.setRole(RoleEnum.USER);
         user.setEnabled(true);
+        user.setEmailVerified(false);
         User savedUser = userRepository.save(user);
+        emailVerificationService.createAndSend(savedUser);
         return userMapper.toResponseDTO(savedUser);
     }
 

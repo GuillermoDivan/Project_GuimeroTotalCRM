@@ -1,5 +1,6 @@
 import { Component, inject, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { HttpErrorResponse } from '@angular/common/http';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { AuthService } from '../../../services/auth/auth.service';
@@ -19,6 +20,9 @@ export class Login {
 
   isLoading = signal<boolean>(false);
   errorMessage = signal<string | null>(null);
+  resendMessage = signal<string | null>(null);
+  resendLoading = signal(false);
+  emailNotVerified = signal(false);
 
   loginForm = this.fb.nonNullable.group({
     email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(150)]],
@@ -34,16 +38,40 @@ export class Login {
     const { email, password } = this.loginForm.getRawValue();
     this.isLoading.set(true);
     this.errorMessage.set(null);
+    this.resendMessage.set(null);
+    this.emailNotVerified.set(false);
 
     this.authService.login(email, password).subscribe({
       next: () => {
         this.isLoading.set(false);
         this.router.navigate(['/dashboard']);
       },
-      error: () => {
+      error: (error: HttpErrorResponse) => {
         this.isLoading.set(false);
-        this.errorMessage.set('Credenciales inválidas. Verificá tu usuario y contraseña.');
+        this.emailNotVerified.set(error.error?.code === 'EMAIL_NOT_VERIFIED');
+        this.errorMessage.set(error.error?.message ?? 'Credenciales inválidas. Verificá tu usuario y contraseña.');
       }
+    });
+  }
+
+  resendVerification(): void {
+    const email = this.loginForm.controls.email.value.trim();
+    if (!email || this.loginForm.controls.email.invalid) {
+      this.loginForm.controls.email.markAsTouched();
+      return;
+    }
+
+    this.resendLoading.set(true);
+    this.resendMessage.set(null);
+    this.authService.resendVerification(email).subscribe({
+      next: (response) => {
+        this.resendLoading.set(false);
+        this.resendMessage.set(response.message);
+      },
+      error: () => {
+        this.resendLoading.set(false);
+        this.resendMessage.set('No se pudo solicitar el reenvío. Intentá nuevamente más tarde.');
+      },
     });
   }
 }

@@ -40,6 +40,7 @@ class UserServiceTest {
     @Mock UserMapper userMapper;
     @Mock PasswordEncoder passwordEncoder;
     @Mock AuthService authService;
+    @Mock EmailVerificationService emailVerificationService;
     @InjectMocks UserService service;
 
     private final User user = TestFixtures.user(RoleEnum.USER, true);

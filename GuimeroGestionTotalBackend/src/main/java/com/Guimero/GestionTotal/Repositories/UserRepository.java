@@ -12,6 +12,8 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     Optional<User> findByEmail(String email);
 
+    Optional<User> findByEmailIgnoreCase(String email);
+
     boolean existsByEmailIgnoreCase(String email);
 
     boolean existsByUsernameIgnoreCase(String username);
@@ -20,11 +22,13 @@ public interface UserRepository extends JpaRepository<User, UUID> {
 
     boolean existsByUsernameIgnoreCaseAndIdNot(String username, UUID id);
 
+    @Query("select u from User u where u.enabled = true and (u.emailVerified = true or u.emailVerified is null)")
     Page<User> findByEnabledTrue(Pageable pageable);
 
     @Query("""
             select u from User u
             where u.enabled = true
+              and (u.emailVerified = true or u.emailVerified is null)
               and (
                     lower(u.name) like lower(concat('%', :query, '%'))
                     or lower(u.lastname) like lower(concat('%', :query, '%'))

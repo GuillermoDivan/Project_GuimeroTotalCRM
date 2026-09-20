@@ -22,6 +22,7 @@ public class UserController {
 
     @PostMapping
     @ResponseStatus(HttpStatus.CREATED)
+    @PreAuthorize("hasRole('ADMIN')")
     public UserResponseDTO create(@Valid @RequestBody CreateUserDTO dto) {
         return userService.create(dto);
     }

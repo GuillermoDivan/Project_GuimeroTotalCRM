@@ -34,6 +34,23 @@
       </div>
     }
 
+    @if (emailNotVerified()) {
+      <button
+        type="button"
+        class="btn btn-link btn-sm w-100 mb-3"
+        [disabled]="resendLoading()"
+        (click)="resendVerification()"
+      >
+        {{ resendLoading() ? 'Solicitando reenvío...' : 'Reenviar correo de confirmación' }}
+      </button>
+    }
+
+    @if (resendMessage()) {
+      <div class="alert alert-info py-2 mb-3" role="status">
+        <span class="small">{{ resendMessage() }}</span>
+      </div>
+    }
+
     <form [formGroup]="loginForm" (ngSubmit)="onSubmit()">
       <div class="mb-3">
        <label for="email" class="form-label fw-semibold small text-dark mb-1">Email</label>
