@@ -9,9 +9,12 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 
 /** Test-only JVM entrypoint. Every datasource/server option is supplied by the owning test. */
 public final class RateLimitProcessFixture {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        QaBoundary.require21();
+        if (!QaBoundary.bindControl()) { System.exit(130); return; }
         var app = new SpringApplication(GestionTotalApplication.class, RateLimitE2EServer.MailFixture.class);
         app.setAdditionalProfiles("ddos-process-qa");
+        app.addInitializers(context -> QaBoundary.install(context, "process"));
         var context = (ServletWebServerApplicationContext) app.run(args);
         var users = context.getBean(UserRepository.class);
         var user = new User();
@@ -23,6 +26,7 @@ public final class RateLimitProcessFixture {
         // Only this ephemeral H2 fixture: stable security version permits isolating loss of refresh IDs on restart.
         context.getBean(org.springframework.jdbc.core.JdbcTemplate.class).update(
                 "update usuarios set updatedAt = ? where id = ?", java.time.LocalDateTime.of(2026, 1, 1, 0, 0), saved.getId());
+        System.out.println("CRM_QA_READY run=" + QaBoundary.runId() + " pid=" + ProcessHandle.current().pid() + " java=21 profile=ddos-process-qa db=H2");
         System.out.println("DDOS_FIXTURE_PORT=" + context.getWebServer().getPort()); // Never tokens or data.
     }
 }

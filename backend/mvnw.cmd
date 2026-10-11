@@ -136,6 +136,7 @@ $webclient.DownloadFile($distributionUrl, "$TMP_DOWNLOAD_DIR/$distributionUrlNam
 
 # If specified, validate the SHA-256 sum of the Maven distribution zip file
 $distributionSha256Sum = (Get-Content -Raw "$scriptDir/.mvn/wrapper/maven-wrapper.properties" | ConvertFrom-StringData).distributionSha256Sum
+if (!$distributionSha256Sum) { Write-Error "Missing SHA-256 for Maven ZIP" }
 if ($distributionSha256Sum) {
   if ($USE_MVND) {
     Write-Error "Checksum validation is not supported for maven-mvnd. `nPlease disable validation by removing 'distributionSha256Sum' from your maven-wrapper.properties."
@@ -174,6 +175,8 @@ if (!$actualDistributionDir) {
 }
 
 Write-Verbose "Found extracted Maven distribution directory: $actualDistributionDir"
+Set-Content -LiteralPath "$TMP_DOWNLOAD_DIR/$actualDistributionDir/mvnw.sha256" -Value $distributionSha256Sum -Encoding ASCII
+Set-Content -LiteralPath "$TMP_DOWNLOAD_DIR/$actualDistributionDir/mvnw.url" -Value $distributionUrl -Encoding ASCII
 Rename-Item -Path "$TMP_DOWNLOAD_DIR/$actualDistributionDir" -NewName $MAVEN_HOME_NAME | Out-Null
 try {
   Move-Item -Path "$TMP_DOWNLOAD_DIR/$MAVEN_HOME_NAME" -Destination $MAVEN_HOME_PARENT | Out-Null

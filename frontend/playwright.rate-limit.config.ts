@@ -1,16 +1,13 @@
 import { defineConfig, devices } from '@playwright/test';
-import path from 'node:path';
+if (!process.env['CRM_QA_BROWSER_EXECUTABLE']) throw new Error('Use the local runner with an explicitly prepared browser');
 
 export default defineConfig({
   testDir: './e2e-rate-limit',
   workers: 1,
-  reporter: 'list',
-  use: { baseURL: 'http://127.0.0.1:4200', trace: 'retain-on-failure', screenshot: 'only-on-failure' },
-  webServer: [
-    { command: 'mvnw.cmd spring-boot:test-run "-Dspring-boot.run.main-class=com.Guimero.GestionTotal.RateLimitE2EServer"',
-      cwd: path.resolve(__dirname, '../backend'), url: 'http://127.0.0.1:8080/api/auth/login',
-      ignoreHTTPSErrors: false, reuseExistingServer: false, timeout: 120000 },
-    { command: 'npm start -- --host 127.0.0.1', url: 'http://127.0.0.1:4200', reuseExistingServer: false, timeout: 120000 },
-  ],
+  retries: 0,
+  reporter: '../scripts/playwright-reporter.mjs',
+  use: { baseURL: 'http://127.0.0.1:4200', trace: 'off', screenshot: 'off', video: 'off',
+    launchOptions: { executablePath: process.env['CRM_QA_BROWSER_EXECUTABLE'] } },
+  // The portable local runner launches Maven with mvnw.cmd on Windows / sh mvnw on Linux.
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
 });

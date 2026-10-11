@@ -1,19 +1,19 @@
 import { defineConfig, devices } from '@playwright/test';
+if (!process.env['CRM_QA_BROWSER_EXECUTABLE']) throw new Error('Use the local runner with an explicitly prepared browser');
 
 export default defineConfig({
   testDir: './e2e',
-  fullyParallel: true,
-  reporter: process.env.CI ? [['github'], ['html', { open: 'never' }]] : 'list',
+  fullyParallel: false,
+  workers: 1,
+  retries: 0,
+  reporter: '../scripts/playwright-reporter.mjs',
   use: {
-    baseURL: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:4200',
-    trace: 'retain-on-failure',
-    screenshot: 'only-on-failure',
+    baseURL: 'http://127.0.0.1:4200',
+    trace: 'off',
+    screenshot: 'off',
+    video: 'off',
+    launchOptions: { executablePath: process.env['CRM_QA_BROWSER_EXECUTABLE'] },
   },
-  webServer: {
-    command: 'npm start -- --host 127.0.0.1',
-    url: process.env.E2E_BASE_URL ?? 'http://127.0.0.1:4200',
-    reuseExistingServer: !process.env.CI,
-    timeout: 120_000,
-  },
+  // Servers are owned, checked and stopped by scripts/qa.mjs; never reused by Playwright.
   projects: [{ name: 'chromium', use: { ...devices['Desktop Chrome'] } }],
 });

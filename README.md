@@ -16,10 +16,11 @@ The frontend provides registration, login, email confirmation and a protected da
 Public registration and administrator-initiated account creation both create USER accounts requiring confirmation of the assigned email. Roles are ADMIN and USER; account operations are checked by ownership and role. Access tokens last two hours and refresh tokens 48 hours. Updating a user invalidates older tokens.
 
 ### Local development
-Requirements: Java 21, MySQL and Node.js/npm compatible with npm 11.2.0. Configure `backend/.env` with DB_URL, DB_USERNAME, DB_PASSWORD, JWT_SECRET, MAIL_USERNAME, MAIL_PASSWORD and CONTACT_NOTIFICATION_TO. FRONTEND_URL defaults to `http://localhost:4200`.
+Requirements: Java 21, MySQL, Node.js 24.14.1 and npm 11.11.0. Configure `backend/.env` with DB_URL, DB_USERNAME, DB_PASSWORD, JWT_SECRET, MAIL_USERNAME, MAIL_PASSWORD and CONTACT_NOTIFICATION_TO. FRONTEND_URL defaults to `http://localhost:4200`.
 
-From `backend/`: `mvnw.cmd spring-boot:run` and `mvnw.cmd test` (or `./mvnw` on Unix-like systems).
-From `frontend/`: `npm install`, `npm start`, `npm run build`, `npm test` and `npm run e2e`.
+From `backend/`: `mvnw.cmd spring-boot:run` and `mvnw.cmd test` (or `sh ./mvnw` on Linux).
+From `frontend/`: `npm ci`, `npm start`, `npm run build` and `npm test -- --watch=false`.
+For isolated validation (backend default/H2/process, MySQL IT, frontend coverage/build, nine browser mocks and two real H2 browser cases), see the bilingual [local validation runbook](docs/local-validation.md). Preparation is explicit; the runner never installs global tools or reuses unrelated servers.
 Frontend: `http://localhost:4200`; API: `http://localhost:8080/api`; Swagger: `/swagger-ui/index.html`; OpenAPI: `/v3/api-docs`.
 
 ---
@@ -35,7 +36,7 @@ Aplicación CRM compuesta por un frontend Angular y una API REST Spring Boot con
 
 ## Requisitos
 
-- Node/npm compatible con `npm@11.2.0`.
+- Node 24.14.1 y npm 11.11.0.
 - Java 21.
 - MySQL accesible para el backend.
 
@@ -61,14 +62,14 @@ CONTACT_NOTIFICATION_TO=...
 Frontend, desde `frontend/`:
 
 ```bash
-npm install
+npm ci
 npm start
 ```
 
 Backend, desde `backend/`:
 
 ```bash
-./mvnw spring-boot:run
+sh ./mvnw spring-boot:run
 ```
 
 En Windows usar `mvnw.cmd spring-boot:run`.
@@ -82,11 +83,13 @@ URLs locales:
 ## Comandos
 
 | Tarea | Frontend | Backend |
-| Build | `npm run build` | `./mvnw package` |
-| Tests | `npm test` | `./mvnw test` |
+| Build | `npm run build` | `sh ./mvnw package` (Windows: `mvnw.cmd package`) |
+| Tests | `npm test -- --watch=false` | `sh ./mvnw test` (Windows: `mvnw.cmd test`) |
 | Formato | `npx prettier --write .` | No hay comando configurado |
 
 ## Funcionalidad actual
+
+La [guía bilingüe de validación local](docs/local-validation.md) documenta preparación explícita y comandos por capa: default/H2/proceso, MySQL IT, cobertura/build frontend, 9 mocks y 2 browser reales H2. El runner conserva gates81%, informes privados y cleanup de recursos propios, sin instalar herramientas globales ni reutilizar servidores ajenos.
 
 El frontend expone login, registro y un dashboard protegido con vistas de clientes, usuarios, empresas y tareas. El backend ofrece autenticación JWT y CRUD para esos cuatro recursos, además de búsquedas.
 

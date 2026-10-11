@@ -97,8 +97,13 @@ class RateLimitProcessAcceptanceTest {
     private static class Instance implements AutoCloseable {
         final Process process;
         final String base;
+        final java.nio.file.Path stopFile;
+        final QaJavaArguments argumentFile;
         Instance(String... overrides) throws Exception {
-            var command = new ArrayList<>(List.of(System.getProperty("java.home") + "/bin/java.exe", "-cp",
+            QaBoundary.require21();
+            var executable = java.nio.file.Path.of(System.getProperty("java.home"), "bin", System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
+            var command = new ArrayList<>(List.of(executable.toString(), "-Dspring.dotenv.enabled=false",
+                    "-Dspring.config.location=classpath:/application.properties", "-cp",
                     System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")), RateLimitProcessFixture.class.getName(),
                     "--server.address=127.0.0.1", "--server.port=0", "--server.forward-headers-strategy=none", "--spring.devtools.restart.enabled=false",
                     "--spring.datasource.url=jdbc:h2:mem:gestiontotal-process-qa;MODE=MySQL;DB_CLOSE_DELAY=-1",
@@ -119,27 +124,65 @@ class RateLimitProcessAcceptanceTest {
                 command.removeIf(argument -> argument.startsWith(prefix));
                 command.add(override);
             }
-            process = new ProcessBuilder(command).redirectErrorStream(true).start();
+            argumentFile = new QaJavaArguments(java.nio.file.Path.of("target", "qa-process-arguments"), command.subList(1, command.size()));
+            var builder = new ProcessBuilder(argumentFile.invocation(executable.toString())).redirectErrorStream(true);
+            stopFile = java.nio.file.Path.of("target", "qa-process-" + UUID.randomUUID() + ".stop").toAbsolutePath();
+            QaProcessClose.Resource control;
+            try { control = QaProcessClose.prepare(stopFile); } // PREPARED before start; channel retained from CREATE_NEW
+            catch (Exception failure) { QaProcessClose.preserve(failure, argumentFile::close); throw failure; }
+            var inherited = new HashMap<>(builder.environment());
+            builder.environment().clear();
+            for (String key : List.of("SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "PATH", "CRM_QA_RUN_ID", "CRM_QA_STOP_FILE")) {
+                if (inherited.containsKey(key)) builder.environment().put(key, inherited.get(key));
+            }
             var port = new CompletableFuture<Integer>();
-            var diagnostic = new ArrayDeque<String>();
+            Thread[] capturedHook = new Thread[1];
+            try { process = QaProcessClose.launch(control, builder, registered -> {
+            Process direct = (Process) registered.identity();
             Thread output = new Thread(() -> {
-                try (var reader = new BufferedReader(new InputStreamReader(process.getInputStream()))) {
+                try (var reader = new BufferedReader(new InputStreamReader(direct.getInputStream()))) {
                     String line;
                     while ((line = reader.readLine()) != null) {
-                        synchronized (diagnostic) { if (diagnostic.size() == 20) diagnostic.removeFirst(); diagnostic.addLast(line); }
+                        QaProcessClose.observe(direct, line);
+                        if (line.matches("CRM_QA_CONTROL run=" + QaBoundary.runId() + " resource=[a-zA-Z0-9-]+ controlHash=[a-f0-9]{64} receiver=[0-9]+ phase=(BOUND|CLOSED)")) System.out.println(line);
+                        // Diagnostics retain infrastructure only, never HTTP/fixture bodies or arbitrary log lines.
+                        if (line.matches("CRM_QA_(CONTEXT|CLOSED) run=" + QaBoundary.runId() + " pid=" + direct.pid()
+                                + " context=[a-f0-9-]{36} (phase=registered|pools=closed)")) System.out.println(line);
+                        if (line.equals("CRM_QA_READY run=" + QaBoundary.runId() + " pid=" + direct.pid() + " java=21 profile=ddos-process-qa db=H2")) {
+                            identity = true;
+                            System.out.println(line); // Structured child identity only, never diagnostic bodies.
+                        }
                         if (line.startsWith("DDOS_FIXTURE_PORT=")) port.complete(Integer.parseInt(line.substring("DDOS_FIXTURE_PORT=".length())));
                     }
-                    if (!port.isDone()) port.completeExceptionally(new IOException("Owned fixture exited before readiness: " + diagnostic));
-                } catch (Exception e) { port.completeExceptionally(e); }
+                    if (!port.isDone()) port.completeExceptionally(new IOException("Owned fixture exited before readiness; raw payload withheld"));
+                } catch (Exception e) { registered.readerFailed(); port.completeExceptionally(e); }
+                finally { registered.readerFinished(); }
             }, "ddos-owned-process-output");
             output.setDaemon(true); output.start();
+            var shutdown = new Thread(() -> {
+                try { QaProcessClose.requestDirect(direct, stopFile); }
+                catch (Exception ignored) { System.err.println("WARNING: cooperative hook denied/incomplete; no process signal issued"); }
+            }, "qa-owned-process-shutdown");
+            Runtime.getRuntime().addShutdownHook(shutdown); capturedHook[0] = shutdown;
+            }); }
+            catch (Exception failure) { QaProcessClose.preserve(failure, control::close); QaProcessClose.preserve(failure, argumentFile::close); throw failure; }
+            shutdownHook = capturedHook[0];
             String host = command.contains("--server.address=::1") ? "[::1]" : "127.0.0.1";
-            try { base = "http://" + host + ":" + port.get(45, TimeUnit.SECONDS); }
-            catch (Exception failure) { process.destroyForcibly(); process.waitFor(10, TimeUnit.SECONDS); throw failure; }
+            try {
+                base = "http://" + host + ":" + port.get(45, TimeUnit.SECONDS);
+                assertTrue(identity, "Owned fixture identity/runtime handshake missing");
+            } catch (Exception | AssertionError failure) { QaProcessClose.preserve(failure, this::close); throw failure; }
         }
+        private volatile boolean identity;
+        private final Thread shutdownHook;
         @Override public void close() throws Exception {
-            process.destroy();
-            if (!process.waitFor(10, TimeUnit.SECONDS)) { process.destroyForcibly(); assertTrue(process.waitFor(10, TimeUnit.SECONDS)); }
+            Exception primary = null;
+            try { QaProcessClose.close(process, stopFile, shutdownHook); }
+            catch (Exception failure) { primary = failure; throw failure; }
+            finally {
+                if (primary != null) QaProcessClose.preserve(primary, argumentFile::close);
+                else argumentFile.close();
+            }
         }
     }
 }

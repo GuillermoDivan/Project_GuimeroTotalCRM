@@ -10,10 +10,14 @@ import org.springframework.mail.javamail.JavaMailSenderImpl;
 
 /** Owned single-instance browser fixture: isolated in-memory DB, no real SMTP or .env credentials. */
 public class RateLimitE2EServer {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        QaBoundary.require21();
+        if (!QaBoundary.bindControl()) { System.exit(130); return; }
         var app = new SpringApplication(GestionTotalApplication.class, MailFixture.class);
         app.setAdditionalProfiles("ddos-e2e");
-        app.run(args);
+        app.addInitializers(context -> QaBoundary.install(context, "browser-h2"));
+        var context = app.run(args);
+        System.out.println("CRM_QA_READY run=" + QaBoundary.runId() + " pid=" + ProcessHandle.current().pid() + " java=21 profile=ddos-e2e db=H2");
     }
     @TestConfiguration
     static class MailFixture {
