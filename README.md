@@ -1,12 +1,37 @@
 # Guimero Gestion Total
 
+## English
+
+CRM with clients, users, companies and tasks, built with Angular and a Spring Boot REST API backed by MySQL.
+
+### Structure and architecture
+- `frontend/`: Angular 21, TypeScript 5.9, RxJS, Bootstrap and Bootstrap Icons; standalone components, signals, typed services, authentication guard and JWT interceptor.
+- `backend/`: Java 21, Spring Boot 3.5.6 and Maven Wrapper; Web, JPA, Security, OAuth2 Resource Server, Validation, Actuator, JJWT, MapStruct, Lombok and springdoc.
+- Backend packages separate Controllers, Services, Repositories, Entities, DTOs, Mappers, Security and Exceptions.
+- Tests use Spring Boot/Security Test and Testcontainers MySQL; frontend uses Vitest and Playwright.
+
+### Features and access
+The frontend provides registration, login, email confirmation and a protected dashboard. The API provides CRUD, searches, logical deletion and administrator-only hard deletion.
+
+Public registration and administrator-initiated account creation both create USER accounts requiring confirmation of the assigned email. Roles are ADMIN and USER; account operations are checked by ownership and role. Access tokens last two hours and refresh tokens 48 hours. Updating a user invalidates older tokens.
+
+### Local development
+Requirements: Java 21, MySQL and Node.js/npm compatible with npm 11.2.0. Configure `backend/.env` with DB_URL, DB_USERNAME, DB_PASSWORD, JWT_SECRET, MAIL_USERNAME, MAIL_PASSWORD and CONTACT_NOTIFICATION_TO. FRONTEND_URL defaults to `http://localhost:4200`.
+
+From `backend/`: `mvnw.cmd spring-boot:run` and `mvnw.cmd test` (or `./mvnw` on Unix-like systems).
+From `frontend/`: `npm install`, `npm start`, `npm run build`, `npm test` and `npm run e2e`.
+Frontend: `http://localhost:4200`; API: `http://localhost:8080/api`; Swagger: `/swagger-ui/index.html`; OpenAPI: `/v3/api-docs`.
+
+---
+
+## Español
+
 Aplicación CRM compuesta por un frontend Angular y una API REST Spring Boot con persistencia MySQL.
 
 ## Estructura
 
-- `GuimeroGestionTotalFrontend/`: aplicación Angular 21.
-- `GuimeroGestionTotalBackend/`: API Spring Boot 3.5.6 sobre Java 21.
-- `AGENTS.md`: reglas locales para agentes; no se commitea.
+- `frontend/`: aplicación Angular 21, TypeScript 5.9, Vitest y Playwright.
+- `backend/`: API Spring Boot 3.5.6 sobre Java 21; JPA/MySQL, Security, MapStruct y OpenAPI.
 
 ## Requisitos
 
@@ -16,7 +41,7 @@ Aplicación CRM compuesta por un frontend Angular y una API REST Spring Boot con
 
 ## Configuración
 
-Crear `GuimeroGestionTotalBackend/.env` localmente. No incluir secretos en Git.
+Crear `backend/.env` localmente. No incluir secretos en Git.
 
 ```dotenv
 DB_URL=jdbc:mysql://localhost:3306/gestion_total
@@ -33,14 +58,14 @@ CONTACT_NOTIFICATION_TO=...
 
 ## Ejecución
 
-Frontend, desde `GuimeroGestionTotalFrontend/`:
+Frontend, desde `frontend/`:
 
 ```bash
 npm install
 npm start
 ```
 
-Backend, desde `GuimeroGestionTotalBackend/`:
+Backend, desde `backend/`:
 
 ```bash
 ./mvnw spring-boot:run
