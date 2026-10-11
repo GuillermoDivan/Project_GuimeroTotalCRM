@@ -169,3 +169,19 @@ $RECYCLE.BIN/
 
 # Local OpenSpec proposals
 /openspec/
+
+# Local agent context and planning (public README remains versionable)
+**/AGENTS.*
+**/.github/agents/
+**/.github/prompts/
+**/.github/skills/
+**/.github/instructions/
+**/.github/copilot-instructions.md
+/specs/
+/docs/openspec/
+/docs/analysis/
+/docs/opencode/
+/docs/github/
+**/*.instructions.md
+**/playwright-report/
+**/test-results/
