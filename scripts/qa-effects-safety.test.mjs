@@ -5,9 +5,9 @@ import path from 'node:path';
 import { mkdir, mkdtemp, rm, readFile, rename, writeFile } from 'node:fs/promises';
 import { OwnershipLedger, parseCimObservation } from './qa-process-ownership.mjs';
 import { controlHeader, controlStopped, openControlReceiver } from './qa-process-effects.mjs';
-import { Processes, javaPreflight, nodePreflight, captureProcessObservation, root, owned } from './qa-runtime.mjs';
+import { Processes, javaPreflight, nodePreflight, captureProcessObservation, root, owned, environment, validateEvidence } from './qa-runtime.mjs';
 import { browserProbe } from './qa-browser-probe.mjs';
-import { main, ownedAngular, ownedNode } from './qa.mjs';
+import { main, ownedAngular, ownedNode, stopBuilderOnce } from './qa.mjs';
 
 // Actual factories/callers, NO-OS fake roots. Own filesystem/FD units are permitted. No native process/app/collector.
 const clock = at => ({ domain: 'unit-test', epoch: 'run-1', resolution: '1', before: String(at), after: String(at) });
@@ -89,7 +89,7 @@ test('async rejected write never yields accepted and marks registered resource u
   assert.equal(f.manager.resources.summary().resources[0].failed, true); await f.manager.resources.dispose(f.capability);
 });
 test('hold precedes all observations/writes and standalone inputs cannot lower it', async () => {
-  let count = 0; const manager = new Processes({ CRM_QA_RUN_ID: 'hold' }, 'unused', { observe: () => { count++; } });
+  let count = 0; const manager = new Processes({ CRM_QA_RUN_ID: 'hold' }, 'unused', { paused: () => true, observe: () => { count++; } });
   assert.equal((await manager.cooperativeStop({})).accepted, false); assert.equal((await manager.cleanup()).verified, false);
   assert.throws(() => manager.inventory(), /held/); assert.equal(count, 0);
 });
@@ -172,6 +172,8 @@ test('actual cleanup with fake registered roots checks closure/pools/listener ad
   const result = await f.manager.cleanup();
   assert.equal(result.verified, true); assert.equal(result.registeredResourcesClosed, true); assert.equal(result.listenerCheck, 'CLOSED'); assert.equal(checked, 1);
   assert.equal(result.diagnosticScope, 'registered-direct-resources-only'); assert.equal(f.disposed(), true);
+  assert.doesNotThrow(() => validateEvidence(result));
+  assert.throws(() => validateEvidence({ disposed: 'claimed' }), error => error.code === 'EVIDENCE_DISPOSAL_INVALID');
 });
 test('closed fake roots with listener residue cannot produce cleanup PASS', async () => {
   const f = await fixture(); f.manager.resources.acknowledge(f.capability, f.ack('BOUND')); f.manager.resources.acknowledge(f.capability, f.ack('CLOSED'));
@@ -219,9 +221,10 @@ test('standalone browser held before initialize/launch/close/write adapters', as
   let count = 0; const effect = async () => { count++; };
   await assert.rejects(browserProbe({ paused: true, adapters: { initialize: effect, launch: effect, close: effect, write: effect } }), /held/); assert.equal(count, 0);
 });
-test('runner main and internal Angular remain held before binding/builders/apps', async () => {
-  await assert.rejects(main(['snapshot']), error => error.code === 'PROCESS_SAFETY_REVIEW_REQUIRED');
-  await assert.rejects(main(['all']), error => error.code === 'PROCESS_SAFETY_REVIEW_REQUIRED');
+test('runner rejects layers outside the fixed backend phase before binding/builders/apps', async () => {
+  for (const command of ['all', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'docker-probe'])
+    await assert.rejects(main([command]), error => error.code === 'FIXTURE_PHASE_HELD');
+  await assert.rejects(main(['backend', '--unhold']), /Unsupported argument/);
   await assert.rejects(ownedAngular(), error => error.code === 'PROCESS_SAFETY_REVIEW_REQUIRED');
   await assert.rejects(ownedNode(), error => error.code === 'PROCESS_SAFETY_REVIEW_REQUIRED');
 });
@@ -239,3 +242,54 @@ for (const failure of ['subscribe', 'control-read']) {
     assert.equal(stops, 1); assert.equal(closes, 1); assert.equal(closedAck, 0); assert.ok(reads > 0);
   });
 }
+test('sanitized launcher environment retains native locale and rejects external JVM selection flags', () => {
+  const keys = ['LANG', 'LC_ALL', 'LC_CTYPE', 'JAVA_TOOL_OPTIONS', 'JDK_JAVA_OPTIONS', '_JAVA_OPTIONS', 'SPRING_DATASOURCE_URL'];
+  const before = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+  try {
+    for (const key of keys) process.env[key] = key.startsWith('LC_') || key === 'LANG' ? 'C.UTF-8' : 'sentinel';
+    const selected = environment('selected-jdk', 'locale-unit');
+    for (const key of ['LANG', 'LC_ALL', 'LC_CTYPE']) assert.equal(selected[key], process.env[key]);
+    for (const key of keys.slice(3)) assert.equal(selected[key], undefined);
+  } finally { for (const key of keys) { if (before[key] === undefined) delete process.env[key]; else process.env[key] = before[key]; } }
+});
+for (const first of ['output', 'stop', 'unsubscribe', 'receiver']) {
+  test(`BuilderRun retains ${first} primary and every distinct secondary without self-reference or repeated teardown`, async () => {
+    let stops = 0, unsubscribes = 0, closes = 0, reads = 0, acks = 0;
+    const failures = Object.fromEntries(['output', 'stop', 'unsubscribe', 'receiver'].map(key => [key, new Error(key)]));
+    const shouldFail = key => ['output', 'stop', 'unsubscribe', 'receiver'].indexOf(key) >= ['output', 'stop', 'unsubscribe', 'receiver'].indexOf(first);
+    const receiver = { bootstrapAllowed: async () => true, stopped: async () => ++reads > 2,
+      close: async () => { closes++; if (shouldFail('receiver')) throw failures.receiver; } };
+    const builder = { output: { subscribe: observer => {
+      if (shouldFail('output')) observer.error(failures.output);
+      return { unsubscribe() { unsubscribes++; if (shouldFail('unsubscribe')) throw failures.unsubscribe; } };
+    } }, stop: async () => { stops++; if (shouldFail('stop')) throw failures.stop; } };
+    await assert.rejects(ownedAngular({ adapters: { paused: false, control: { receiver, ack: () => { acks++; } }, schedule: async () => builder,
+      listenerProbe: async () => {} } }), error => {
+      assert.equal(error, failures[first]);
+      const secondary = ['output', 'stop', 'unsubscribe', 'receiver'].slice(['output', 'stop', 'unsubscribe', 'receiver'].indexOf(first) + 1).map(key => failures[key]);
+      assert.deepEqual(error.cleanupFailures ?? [], secondary);
+      assert.equal(error.cleanupFailure, secondary[0]); assert.notEqual(error.cleanupFailure, error);
+      return true;
+    });
+    assert.equal(stops, 1); assert.equal(unsubscribes, 1); assert.equal(closes, 1);
+    assert.equal(acks, first === 'receiver' ? 1 : 0);
+  });
+}
+test('memoized BuilderRun stop timeout retains one failure without a second stop/repeated timer', async () => {
+  let stops = 0; const run = { stop: () => { stops++; return new Promise(() => {}); } }, state = {};
+  const first = stopBuilderOnce(run, state, 5), second = stopBuilderOnce(run, state, 5);
+  const results = await Promise.allSettled([first, second]);
+  assert.equal(stops, 1); assert.equal(results[0].status, 'rejected'); assert.equal(results[0].reason, results[1].reason);
+  await assert.rejects(stopBuilderOnce(run, state, 5), error => error === results[0].reason); assert.equal(stops, 1);
+});
+test('BuilderRun repeated primary failure is not its own secondary and later cleanup errors survive', async () => {
+  const primary = new Error('primary'), secondary = new Error('unsubscribe'), last = new Error('receiver');
+  let stops = 0, unsubscribes = 0, closes = 0;
+  await assert.rejects(ownedAngular({ adapters: { paused: false,
+    control: { receiver: { stopped: async () => false, bootstrapAllowed: async () => true, close: async () => { closes++; throw last; } }, ack: () => assert.fail('No CLOSED') },
+    schedule: async () => ({ output: { subscribe: observer => { observer.error(primary); return { unsubscribe() { unsubscribes++; throw secondary; } }; } },
+      stop: async () => { stops++; throw primary; } }), listenerProbe: async () => assert.fail('No listener certification') } }), error => {
+    assert.equal(error, primary); assert.equal(error.cleanupFailure, secondary); assert.deepEqual(error.cleanupFailures, [secondary, last]); return true;
+  });
+  assert.equal(stops, 1); assert.equal(unsubscribes, 1); assert.equal(closes, 1);
+});

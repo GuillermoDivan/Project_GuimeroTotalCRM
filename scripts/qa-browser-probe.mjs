@@ -4,9 +4,9 @@ import { fileURLToPath } from 'node:url';
 import { frontend, cache, owned, exists, shaFile, hash, json, guardToolPaths } from './qa-runtime.mjs';
 import { installedFrontend, browserReceipt } from './qa-frontend.mjs';
 import { requireProcessEffectsActive } from './qa-process-effects.mjs';
-import { PROCESS_RUNNERS_PAUSED } from './qa-process-ownership.mjs';
+import { BROWSER_FIXTURES_PAUSED } from './qa-process-ownership.mjs';
 
-export async function browserProbe({ paused = PROCESS_RUNNERS_PAUSED, prepare = false, adapters } = {}) {
+export async function browserProbe({ paused = BROWSER_FIXTURES_PAUSED, prepare = false, adapters } = {}) {
   requireProcessEffectsActive(paused); // BEFORE FS initialization, module loading, launch, close or descriptor write.
   if (adapters) { await adapters.initialize(); const browser = await adapters.launch(); await adapters.close(browser); await adapters.write(); return; }
   guardToolPaths();

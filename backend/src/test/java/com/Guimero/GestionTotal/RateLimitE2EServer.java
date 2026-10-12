@@ -12,6 +12,7 @@ import org.springframework.mail.javamail.JavaMailSenderImpl;
 public class RateLimitE2EServer {
     public static void main(String[] args) throws Exception {
         QaBoundary.require21();
+        QaBoundary.requireFixtureLayer("browser-h2");
         if (!QaBoundary.bindControl()) { System.exit(130); return; }
         var app = new SpringApplication(GestionTotalApplication.class, MailFixture.class);
         app.setAdditionalProfiles("ddos-e2e");

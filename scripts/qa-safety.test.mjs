@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { mkdir, mkdtemp, writeFile, rm, realpath, rename, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, writeFile, rm, realpath, rename, readFile, utimes, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { OwnershipLedger as ProductionLedger, PROCESS_RUNNERS_PAUSED } from './qa-process-ownership.mjs';
+import { OwnershipLedger as ProductionLedger, PROCESS_RUNNERS_PAUSED, BROWSER_FIXTURES_PAUSED, FIXTURE_PHASE, requireRunnerPhase } from './qa-process-ownership.mjs';
 import { samePhysicalPath, requirePhysicalPath } from './qa-path-identity.mjs';
 import { sourceSnapshotFor } from './qa-source-snapshot.mjs';
-import { javaArgumentFile, javaArgumentInvocation, writeJavaArguments } from './qa-java-arguments.mjs';
+import { javaArgumentFile, javaArgumentInvocation, writeJavaArguments, strictJavaBytes, javaEncodingProperties, nativeJavaVector, originalJavaUnicodeVector } from './qa-java-arguments.mjs';
+import { pureJavaMethods, preservePureJavaReports, nativeSafetyInventory } from './qa.mjs';
+import { createHash } from 'node:crypto';
 
 // SAFETY PHASE ONLY: no Processes, spawn, signals, applications, containers or real Java invocation.
 const workspace = fileURLToPath(new URL('../', import.meta.url));
@@ -23,7 +25,12 @@ function ledger() {
   value.registerRoot({ pid: root.pid, parent: 10, parentBorn: '10', before: '190', after: '205', handle: { unitOnly: true } });
   return value;
 }
-test('P0 all real process runners remain paused pending independent review', () => assert.equal(PROCESS_RUNNERS_PAUSED, true));
+test('fixed backend-default phase enables direct capabilities but keeps other real layers held', () => {
+  assert.equal(FIXTURE_PHASE, 'backend-default'); assert.equal(PROCESS_RUNNERS_PAUSED, false); assert.equal(BROWSER_FIXTURES_PAUSED, true);
+  for (const command of ['backend', 'preflight', 'prepare', 'snapshot']) assert.doesNotThrow(() => requireRunnerPhase(command));
+  for (const command of ['all', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'docker-probe', 'tooling-tests', 'unknown'])
+    assert.throws(() => requireRunnerPhase(command), error => error.code === 'FIXTURE_PHASE_HELD');
+});
 test('P0 preexisting simulated PID5352 is not adopted by its recycled PPID', () => {
   const value = ledger();
   const foreign = { pid: 5352, parent: root.pid, born: '100' };
@@ -90,28 +97,137 @@ test('RES09 case folding is Windows only; Linux logical/physical mismatch reject
   assert.doesNotThrow(() => requirePhysicalPath('/Work Space/CRM', '/Work Space/CRM', 'linux'));
 });
 test('Java argument-file construction preserves long options/classpath and keeps launcher under Windows limit', () => {
-  const cp = 'D:\\QA with spaces\\' + 'dependency.jar;'.repeat(3000);
+  const cp = 'D:\\QA with spaces\\' + 'dependency.jar;'.repeat(5000);
   const args = ['-Dspring.dotenv.enabled=false', '-cp', cp, 'com.Guimero.GestionTotal.RateLimitProcessFixture', '--server.port=0'];
   const data = javaArgumentFile(args);
-  assert.ok(data.length > 32767); assert.equal(data.trimEnd().split('\n').length, args.length);
+  assert.ok(data.length > 65497); assert.equal(data.trimEnd().split('\n').length, args.length);
   assert.ok(data.includes('"-Dspring.dotenv.enabled=false"')); assert.ok(data.includes('"--server.port=0"'));
-  const invocation = javaArgumentInvocation('C:\\JDK with spaces\\bin\\java.exe', 'D:\\QA with spaces\\target\\owned.args');
+  const invocation = javaArgumentInvocation('C:\\JDK with spaces\\bin\\java.exe', 'D:\\QA with spaces\\target\\owned.args', 'UTF-8');
   assert.ok((invocation.executable + invocation.args.join(' ')).length < 32767);
   assert.deepEqual(invocation.args, ['@D:\\QA with spaces\\target\\owned.args']);
 });
 test('Java argument-file escapes backslash/quote/control characters instead of shell concatenation', () => {
   assert.equal(javaArgumentFile(['D:\\path with spaces\\x"y', '#literal', 'line\nnext']), '"D:\\\\path with spaces\\\\x\\"y"\n"#literal"\n"line\\nnext"\n');
   assert.throws(() => javaArgumentFile(['bad\0argument']));
+  // JDK21 Windows native Cp1252 is NOT file.encoding=UTF-8. Keep the Unicode/hash guard, not mojibake.
+  const option = 'área con espacios / 界 / 😀', digest = value => createHash('sha256').update(value).digest('hex');
+  assert.ok(javaArgumentFile([`-Dqa.safety.option=${option}`]).includes(option));
+  assert.equal(digest(option), '918ad4b7a65e3ddb84256f0be3628a9b7e24e489ca77bc1b5bb79609023f7164');
+  assert.equal(digest('Ã¡rea con espacios / ç•Œ / ðŸ˜€'), '77c236f90943f0ef1ba8d9238c8cab72b4f6d3fc7ba936f66697fa0d982fde65');
 });
 test('Java argument-file close retains an unknown replacement; no Java process is launched', async () => {
   const base = path.join(workspace, 'reports'); await mkdir(base, { recursive: true });
   const temporary = await mkdtemp(path.join(base, 'safety-argument-unit-'));
   try {
-    const owner = await writeJavaArguments(temporary, ['-Dcontrolled=true', '-cp', 'path with spaces', 'Main']);
+    const owner = await writeJavaArguments(temporary, ['-Dcontrolled=true', '-cp', 'path with spaces', 'Main'], { encoding: 'UTF-8', executable: 'controlled-java' });
     await rename(owner.file, path.join(temporary, 'original.args')); await writeFile(owner.file, 'foreign file');
     await assert.rejects(owner.close(), /unknown file retained/);
     assert.equal(await readFile(owner.file, 'utf8'), 'foreign file');
   } finally { await rm(temporary, { recursive: true }); }
+});
+
+test('strict UTF8/Cp1252 transport preserves Unicode vectors, exact bytes, options and full long classpath', () => {
+  const utf = originalJavaUnicodeVector, cp = 'D:\\space path\\' + 'complete-dependency.jar;'.repeat(4000);
+  assert.equal(strictJavaBytes(utf, 'UTF-8').toString('utf8'), utf);
+  assert.deepEqual([...strictJavaBytes('á€', 'Cp1252')], [0xe1, 0x80]);
+  assert.equal(new TextDecoder('windows-1252').decode(strictJavaBytes(nativeJavaVector('Cp1252'), 'Cp1252')), 'área con espacios / €');
+  assert.equal(nativeJavaVector('UTF-8'), utf);
+  const tokens = ['-Doption=á€', '-cp', cp, 'Main', 'quote"slash\\ line\n\r\t\f'];
+  const serial = javaArgumentFile(tokens);
+  assert.ok(cp.length > 65497);
+  assert.equal(new TextDecoder('windows-1252').decode(strictJavaBytes(serial, 'Cp1252')), serial);
+  assert.equal(strictJavaBytes(serial, 'UTF-8').toString('utf8'), serial);
+  for (const value of ['界', '😀', '\ud800', '\udc00', '\u0081', 'bad\0value']) {
+    assert.throws(() => strictJavaBytes(value, 'Cp1252'), { code: 'UNICODE_UNREPRESENTABLE' });
+    assert.throws(() => javaArgumentInvocation('java', `D:\\${value}\\owned.args`, 'Cp1252'), { code: 'UNICODE_UNREPRESENTABLE' });
+    assert.throws(() => javaArgumentInvocation(value, 'owned.args', 'Cp1252'), { code: 'UNICODE_UNREPRESENTABLE' });
+  }
+  assert.throws(() => strictJavaBytes('\ud800', 'UTF-8'), { code: 'UNICODE_UNREPRESENTABLE' });
+  assert.throws(() => strictJavaBytes('ASCII', 'unknown'), { code: 'UNSUPPORTED_LAUNCHER_CHARSET' });
+});
+test('launcher properties require observed native/JNU charset, not file.encoding; unknown/mismatched fails closed', () => {
+  assert.deepEqual(javaEncodingProperties(' file.encoding = UTF-8\n native.encoding = Cp1252\n sun.jnu.encoding = Cp1252\n'),
+    { encoding: 'windows-1252', nativeEncoding: 'Cp1252', jnuEncoding: 'Cp1252' });
+  assert.equal(javaEncodingProperties('file.encoding = Cp1252\nnative.encoding = UTF-8\nsun.jnu.encoding = UTF-8\n').encoding, 'UTF-8');
+  assert.throws(() => javaEncodingProperties('file.encoding = UTF-8\n'), { code: 'UNSUPPORTED_LAUNCHER_CHARSET' });
+  assert.throws(() => javaEncodingProperties('native.encoding = unknown\nsun.jnu.encoding = unknown\n'), { code: 'UNSUPPORTED_LAUNCHER_CHARSET' });
+  assert.throws(() => javaEncodingProperties('native.encoding = Cp1252\nsun.jnu.encoding = UTF-8\n'), { code: 'INCONSISTENT_LAUNCHER_CHARSET' });
+});
+test('writer rejects unrepresentable tokens/path BEFORE creating FD/directory/target, and writes exact Cp1252 bytes', async () => {
+  const base = path.join(workspace, 'reports'); await mkdir(base, { recursive: true });
+  const temporary = await mkdtemp(path.join(base, 'strict-argument-unit-'));
+  const launcher = { encoding: 'windows-1252', executable: 'java' };
+  try {
+    for (const [directory, argumentsList] of [[path.join(temporary, 'tokens'), ['-Doption=界😀']], [path.join(temporary, 'path界😀'), ['Main']]]) {
+      await assert.rejects(writeJavaArguments(directory, argumentsList, launcher), { code: 'UNICODE_UNREPRESENTABLE' });
+      await assert.rejects(readdir(directory), { code: 'ENOENT' });
+    }
+    assert.deepEqual(await readdir(temporary), []);
+    const argumentsList = ['-Doption=á€', '-cp', 'path with spaces', 'Main'];
+    const owner = await writeJavaArguments(temporary, argumentsList, launcher);
+    assert.deepEqual(await readFile(owner.file), strictJavaBytes(javaArgumentFile(argumentsList), 'Cp1252'));
+    await owner.close();
+  } finally { await rm(temporary, { recursive: true }); }
+});
+
+async function selectorFixture(directory, mtimeMs) {
+  await mkdir(directory);
+  for (const [name, methods] of Object.entries(pureJavaMethods)) {
+    const classname = `com.Guimero.GestionTotal.${name}`, file = path.join(directory, `TEST-${classname}.xml`);
+    const xml = `<testsuite tests="${methods.length}" errors="0" failures="0" skipped="0">\n`
+      + methods.map(method => `<testcase name="${method}" classname="${classname}"/>`).join('\n') + '\n</testsuite>\n';
+    await writeFile(file, xml); await utimes(file, mtimeMs / 1000, mtimeMs / 1000);
+  }
+}
+test('fixed19 XML retained byte-for-byte by run survives classpath removal of target reports', async () => {
+  const base = path.join(workspace, 'reports'); await mkdir(base, { recursive: true });
+  const directory = await mkdtemp(path.join(base, 'selector-evidence-unit-'));
+  try {
+    const reports = path.join(directory, 'surefire-reports'), destination = path.join(directory, 'run1'), now = Date.now();
+    await selectorFixture(reports, now);
+    const evidence = await preservePureJavaReports(reports, destination, now - 1, now + 1);
+    assert.equal(evidence.tests, 19); assert.equal(evidence.files.length, 4);
+    for (const file of evidence.files) assert.deepEqual(await readFile(path.join(destination, file.file)), await readFile(path.join(reports, file.file)));
+    await rm(reports, { recursive: true });
+    for (const file of evidence.files) assert.equal(createHash('sha256').update(await readFile(path.join(destination, file.file))).digest('hex'), file.sha256);
+    assert.deepEqual(JSON.parse(await readFile(path.join(destination, 'selector.json'), 'utf8')), evidence);
+  } finally { await rm(directory, { recursive: true }); }
+});
+test('fixed19 XML rejects stale, wrong method, duplicate and extra reports; never overwrites an old run', async () => {
+  const base = path.join(workspace, 'reports'); await mkdir(base, { recursive: true });
+  const directory = await mkdtemp(path.join(base, 'selector-negative-unit-'));
+  try {
+    const reports = path.join(directory, 'surefire-reports'), destination = path.join(directory, 'run1'), now = Date.now();
+    await selectorFixture(reports, now - 10000);
+    await assert.rejects(preservePureJavaReports(reports, destination, now - 1, now + 1), /stale/);
+    await rm(reports, { recursive: true }); await selectorFixture(reports, now);
+    const file = path.join(reports, 'TEST-com.Guimero.GestionTotal.QaBoundaryTest.xml'), original = await readFile(file, 'utf8');
+    for (const replacement of ['unknownMethod', 'fixtureHoldCannotBeBypassed']) {
+      await writeFile(file, original.replace('runtimeAndEmptySessionDoNotOpenApp', replacement)); await utimes(file, now / 1000, now / 1000);
+      await assert.rejects(preservePureJavaReports(reports, destination, now - 1, now + 1), /method/);
+    }
+    await writeFile(file, original); await utimes(file, now / 1000, now / 1000);
+    await writeFile(path.join(reports, 'TEST-extra.xml'), original);
+    await assert.rejects(preservePureJavaReports(reports, destination, now - 1, now + 1), /inventory/);
+    await rm(path.join(reports, 'TEST-extra.xml'));
+    await preservePureJavaReports(reports, destination, now - 1, now + 1);
+    const retained = await readFile(path.join(destination, 'selector.json'));
+    await assert.rejects(preservePureJavaReports(reports, destination, now - 1, now + 1), { code: 'EEXIST' });
+    assert.deepEqual(await readFile(path.join(destination, 'selector.json')), retained);
+  } finally { await rm(directory, { recursive: true }); }
+});
+test('native inventory reconciles all 21 immutable IDs as 11 Node and 10 Java, including unexecuted cases', () => {
+  const inventory = nativeSafetyInventory();
+  const ids = ['node/normal', 'java/normal', 'node/prebound', 'java/prebound', 'node/partial', 'java/partial', 'node/invalid', 'java/invalid',
+    'node/replacement', 'java/replacement', 'node/exit', 'java/exit', 'node/mismatch', 'java/mismatch', 'node/startup-error',
+    'node/reader-error', 'node/hook-error', 'node/write-error', 'java/java-parent', 'java/java-parent-mismatch', 'java/java-parent-startup'];
+  assert.deepEqual(inventory.ids, ids); assert.equal(inventory.total, 21); assert.equal(inventory.node, 11); assert.equal(inventory.java, 10);
+  assert.deepEqual(inventory.notExecuted, ids);
+  const completed = [{ kind: 'node', scenario: 'normal' }, { kind: 'java', scenario: 'normal' }];
+  assert.deepEqual(nativeSafetyInventory(completed).notExecuted, ids.slice(2));
+  assert.throws(() => nativeSafetyInventory([...completed, completed[0]]), /duplicate/);
+  assert.throws(() => nativeSafetyInventory([completed[1]]), /out-of-order/);
+  assert.throws(() => nativeSafetyInventory([{ kind: 'java', scenario: 'unknown' }]), /unknown/);
 });
 
 async function fakeCheckout(parent) {

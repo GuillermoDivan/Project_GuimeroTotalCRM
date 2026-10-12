@@ -124,17 +124,17 @@ class RateLimitProcessAcceptanceTest {
                 command.removeIf(argument -> argument.startsWith(prefix));
                 command.add(override);
             }
+            // Final sanitized selection BEFORE encoding/writing: same selected JDK and inherited native locale.
+            var builder = new ProcessBuilder().redirectErrorStream(true);
+            var childEnvironment = QaJavaArguments.processEnvironment(builder.environment());
+            builder.environment().clear();
+            builder.environment().putAll(childEnvironment);
             argumentFile = new QaJavaArguments(java.nio.file.Path.of("target", "qa-process-arguments"), command.subList(1, command.size()));
-            var builder = new ProcessBuilder(argumentFile.invocation(executable.toString())).redirectErrorStream(true);
+            builder.command(argumentFile.invocation(executable.toString()));
             stopFile = java.nio.file.Path.of("target", "qa-process-" + UUID.randomUUID() + ".stop").toAbsolutePath();
             QaProcessClose.Resource control;
             try { control = QaProcessClose.prepare(stopFile); } // PREPARED before start; channel retained from CREATE_NEW
             catch (Exception failure) { QaProcessClose.preserve(failure, argumentFile::close); throw failure; }
-            var inherited = new HashMap<>(builder.environment());
-            builder.environment().clear();
-            for (String key : List.of("SystemRoot", "WINDIR", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE", "PATH", "CRM_QA_RUN_ID", "CRM_QA_STOP_FILE")) {
-                if (inherited.containsKey(key)) builder.environment().put(key, inherited.get(key));
-            }
             var port = new CompletableFuture<Integer>();
             Thread[] capturedHook = new Thread[1];
             try { process = QaProcessClose.launch(control, builder, registered -> {

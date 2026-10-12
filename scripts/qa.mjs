@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { mkdir, readFile, writeFile, rm, open, rename } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rm, open, rename, readdir, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { hostname } from 'node:os';
@@ -8,15 +8,54 @@ import { cancellationState, admitCancellation, finalizeRun, releaseReservation }
 import { installedFrontend, frontendReceipt, browserReceipt } from './qa-frontend.mjs';
 import { validateDockerSelection, localEndpoint } from './qa-docker.mjs';
 import { acquireMaven } from './maven-artifacts.mjs';
-import { PROCESS_RUNNERS_PAUSED } from './qa-process-ownership.mjs';
-import { writeJavaArguments } from './qa-java-arguments.mjs';
+import { PROCESS_RUNNERS_PAUSED, BROWSER_FIXTURES_PAUSED, requireRunnerPhase } from './qa-process-ownership.mjs';
+import { writeJavaArguments, probeJavaLauncher, originalJavaUnicodeVector, nativeJavaVector } from './qa-java-arguments.mjs';
 import { requireProcessEffectsActive, openControlReceiver } from './qa-process-effects.mjs';
 import { root, backend, frontend, cache, windows, hash, shaFile, exists, owned, json, treeDigest, sourceSnapshot,
   environment, Processes, freePorts, wrapper, wrapperHome, mavenArgs, javaPreflight, nodePreflight, mavenPreflight, privacyGate, guardToolPaths, guardedPathSync, validateEvidence, command, safeLine } from './qa-runtime.mjs';
 
 const layers = ['backend-default', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2'];
+export const pureJavaMethods = Object.freeze({
+  QaProcessCloseTest: Object.freeze(['descriptorBWithSelfConsistentIdentityCannotUseResourceA', 'holdAndExitDenyBeforeAnyChannelWrite',
+    'pathnameReplacementBetweenCreateAndRegisterNeverAdoptedOrDeleted', 'receiverRetainsOriginalFdAfterReplacementAndInitDoesNotStop',
+    'cancelBeforeBoundPreventsBootstrapDecision', 'partialAndWrongFrameCannotStop',
+    'registerOrReaderFailureRollsBackThroughOwnChannelAndRetainsPrimary', 'spawnFailureDisposesPreparedChannelWithoutProcessActions',
+    'closedChannelCannotReportAcceptedWrite', 'registeredScopeRequiresBoundClosedAndExitNotEmptyGlobalInventory']),
+  QaJavaArgumentsTest: Object.freeze(['keepsAllOptionsAndLongClasspathAsQuotedTokens', 'rejectsNullCharacterAndEscapesQuotesBackslashes']),
+  QaReportGateTest: Object.freeze(['exactInheritedInventoryAdmitted', 'skipsRejected', 'duplicatedIdentitiesRejected', 'missingAndZeroReportsRejected', 'staleReportsRejected']),
+  QaBoundaryTest: Object.freeze(['runtimeAndEmptySessionDoNotOpenApp', 'fixtureHoldCannotBeBypassed']),
+});
+// Internal raw XML is private diagnostic evidence, NOT an export-safe report. Capture before the next Maven initialize.
+export async function preservePureJavaReports(reports, destination, startedAt, endedAt) {
+  const names = Object.keys(pureJavaMethods).map(name => `TEST-com.Guimero.GestionTotal.${name}.xml`).sort();
+  const actual = (await readdir(await owned(reports))).filter(name => name.endsWith('.xml')).sort();
+  if (JSON.stringify(actual) !== JSON.stringify(names)) throw new Error('Pure selector XML inventory missing/extra');
+  const files = [];
+  for (const [name, methods] of Object.entries(pureJavaMethods)) {
+    const file = `TEST-com.Guimero.GestionTotal.${name}.xml`, source = await owned(path.join(reports, file));
+    const mtimeMs = (await stat(source)).mtimeMs, bytes = await readFile(source), xml = bytes.toString('utf8');
+    if (mtimeMs < startedAt || mtimeMs > endedAt) throw new Error('Pure selector stale/out-of-window XML');
+    const tag = xml.match(/<testsuite\s[^>]+>/)?.[0];
+    const attr = key => Number(tag?.match(new RegExp(`\\b${key}="(\\d+)"`))?.[1] ?? NaN);
+    const cases = [...xml.matchAll(/<testcase\s([^>]+)>/g)].map(match => {
+      const attributes = match[1];
+      return { name: attributes.match(/\bname="([^"]+)"/)?.[1], classname: attributes.match(/\bclassname="([^"]+)"/)?.[1] };
+    });
+    if (attr('tests') !== methods.length || ['errors', 'failures', 'skipped'].some(key => attr(key) !== 0)
+      || /<(?:failure|error|skipped)\b/.test(xml) || cases.some(test => test.classname !== `com.Guimero.GestionTotal.${name}`)
+      || JSON.stringify(cases.map(test => test.name).sort()) !== JSON.stringify([...methods].sort())) throw new Error('Pure selector wrong count/method/failed/skipped XML');
+    files.push({ file, sha256: hash(bytes), mtimeMs, cases: cases.map(test => `${test.classname}#${test.name}`).sort(), bytes });
+  }
+  await mkdir(await owned(destination)); // Fresh run only; never overwrite evidence from another selector.
+  for (const file of files) await writeFile(await owned(path.join(destination, file.file)), file.bytes, { flag: 'wx' });
+  const evidence = { schema: 1, scope: 'fixed19-private-raw-XML-not-export-safe', startedAt, endedAt,
+    tests: files.reduce((total, file) => total + file.cases.length, 0), failures: 0, errors: 0, skipped: 0,
+    directory: path.relative(root, destination), files: files.map(({ bytes, ...file }) => file) };
+  await writeFile(await owned(path.join(destination, 'selector.json')), JSON.stringify(evidence, null, 2) + '\n', { flag: 'wx' });
+  return evidence;
+}
 // Explicitly allowed during hold: bounded compiler / FIXED pure JUnit selection. Never routes to Processes/app.
-export async function pureJava(mode, javaHome) {
+export async function pureJava(mode, javaHome, evidence = {}) {
   if (!['compile', 'test', 'diagnose', 'classpath'].includes(mode) || !javaHome) throw new Error('Pure Java requires a fixed compile/test/diagnose/classpath mode and existing JDK21');
   guardToolPaths();
   await mkdir(await owned(cache), { recursive: true });
@@ -31,16 +70,17 @@ export async function pureJava(mode, javaHome) {
   await mkdir(jvmTmp, { recursive: true });
   env.TEMP = env.TMP = env.TMPDIR = jvmTmp;
   const java = path.join(javaHome, 'bin', windows ? 'java.exe' : 'java');
-  const probe = spawnSync(java, ['-version'], { env, encoding: 'utf8', windowsHide: true });
-  if (probe.status !== 0 || !/version "21\./.test((probe.stdout ?? '') + (probe.stderr ?? ''))) throw new Error('Pure Java requires effective JDK21');
+  evidence.launcher = probeJavaLauncher(java, env);
   const fixedSelector = 'QaProcessCloseTest,QaJavaArgumentsTest,QaReportGateTest,QaBoundaryTest#runtimeAndEmptySessionDoNotOpenApp+fixtureHoldCannotBeBypassed';
   const compiling = ['compile', 'classpath'].includes(mode);
   const args = mavenArgs([compiling ? 'test-compile' : 'test', `-Djava.io.tmpdir=${jvmTmp}`,
     ...(compiling ? ['-DskipTests'] : [`-Dtest=${fixedSelector}`]), ...(mode === 'diagnose' ? ['-X'] : []),
     ...(mode === 'classpath' ? ['org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath', '-DincludeScope=test', '-DexcludeArtifactIds=spring-dotenv', '-Dmdep.outputFile=target/qa-classpath.txt'] : [])]);
   const adapted = command(wrapper().executable, args);
+  const startedAt = Date.now();
   const result = spawnSync(adapted.executable, adapted.args, { cwd: backend, env, encoding: 'utf8', windowsHide: true,
     windowsVerbatimArguments: adapted.windowsVerbatimArguments, maxBuffer: 16 * 1024 * 1024 });
+  const endedAt = Date.now();
   // Internal compilation diagnostic, NOT a sanitized export or suite report. No application payloads are executed here.
   const diagnostic = await owned(path.join(tmp, 'compiler.log'));
   await writeFile(diagnostic, (result.stdout ?? '') + (result.stderr ?? ''), { flag: 'wx' });
@@ -51,19 +91,9 @@ export async function pureJava(mode, javaHome) {
   }
   if (compiling) { console.log('Pure Java test-compile completed; NO tests/PASS inferred'); return 0; }
   const reports = path.join(backend, 'target', 'surefire-reports');
-  const { readdir } = await import('node:fs/promises');
-  const expected = { QaProcessCloseTest: 10, QaJavaArgumentsTest: 2, QaReportGateTest: 5, QaBoundaryTest: 2 };
-  let total = 0;
-  for (const [name, count] of Object.entries(expected)) {
-    const file = (await readdir(reports)).find(file => file === `TEST-com.Guimero.GestionTotal.${name}.xml`);
-    if (!file) throw new Error('Pure selector report missing');
-    const xml = await readFile(await owned(path.join(reports, file)), 'utf8');
-    const tag = xml.match(/<testsuite\s[^>]+>/)?.[0];
-    const attr = key => Number(tag?.match(new RegExp(`\\b${key}="(\\d+)"`))?.[1] ?? NaN);
-    if (attr('tests') !== count || attr('errors') !== 0 || attr('failures') !== 0 || attr('skipped') !== 0) throw new Error('Pure selector wrong count/failed/zero/skipped report');
-    total += attr('tests');
-  }
-  console.log(`Pure Java fixed selector tests=${total} failures=0 errors=0 skipped=0 (not default/coverage/native acceptance)`);
+  evidence.selector = await preservePureJavaReports(reports, path.join(tmp, 'selector-xml'), startedAt, endedAt);
+  evidence.diagnostic = path.relative(root, diagnostic);
+  console.log(`Pure Java fixed selector tests=${evidence.selector.tests} failures=0 errors=0 skipped=0 XML=${evidence.selector.directory} (private; not default/coverage/native acceptance)`);
   return 0;
 }
 export function options(args) {
@@ -172,13 +202,14 @@ async function prepare(processes, config) {
   const home = wrapperHome();
   if (await exists(home) && !await exists(path.join(cache, 'maven-receipt.json'))) throw new Error('Unreceipted own Maven cache exists; preserve it for diagnosis and prepare a fresh checkout/cache. No false checksum certification.');
   if (await exists(path.join(cache, 'maven-receipt.json'))) await mavenPreflight(processes);
-  console.log('Preparación explícita: wrapper distribution/dependencies, npm ci, Chromium (sin JDK/OS/global installs)');
+  console.log('Preparación explícita de fase backend-default: Maven propio (frontend/browser retenidos; sin JDK/OS/global installs)');
   await processes.run(wrapper().executable, mavenArgs(['--version']), backend);
   const actualHash = (await readFile(path.join(home, 'mvnw.sha256'), 'utf8')).trim();
   const actualUrl = (await readFile(path.join(home, 'mvnw.url'), 'utf8')).trim();
   const actual = distributions.find(item => item.sha256 === actualHash && item.url === actualUrl);
   if (!actual) throw new Error('Wrapper acquisition receipt does not match verified distribution bytes');
   await json(path.join(cache, 'maven-receipt.json'), { distribution: actual, treeSha256: (await treeDigest(home)).sha256, preparedAt: new Date().toISOString() });
+  if (BROWSER_FIXTURES_PAUSED) return { distributions, node: process.versions.node, npm: '11.11.0' };
   const lockBefore = await shaFile(path.join(frontend, 'package-lock.json'));
   await processes.run(windows ? 'npm.cmd' : 'npm', ['ci', '--no-audit', '--no-fund'], frontend);
   if (lockBefore !== await shaFile(path.join(frontend, 'package-lock.json'))) throw new Error('npm ci changed lock: stop and inspect, never infer dependency upgrade');
@@ -207,13 +238,15 @@ async function launchMaven(processes, args, onLine) {
   const boot = (await import('node:fs/promises')).readdir;
   const jars = (await boot(path.join(home, 'boot'))).filter(file => /^plexus-classworlds-[A-Za-z0-9.-]+\.jar$/.test(file));
   if (jars.length !== 1) throw new Error('Maven classworlds distribution ambiguous');
+  const executable = path.join(processes.env.JAVA_HOME, 'bin', windows ? 'java.exe' : 'java');
+  const launcher = probeJavaLauncher(executable, processes.env);
   const argumentsFile = await writeJavaArguments(path.join(cache, 'tmp', processes.env.CRM_QA_RUN_ID, 'maven-arguments'), [
     '-Dspring.dotenv.enabled=false', '-Dspring.devtools.restart.enabled=false',
     `-Dmaven.home=${home}`, `-Dmaven.multiModuleProjectDirectory=${backend}`, `-Dclassworlds.conf=${path.join(home, 'bin', 'm2.conf')}`,
     '-cp', path.join(home, 'boot', jars[0]), 'org.codehaus.plexus.classworlds.launcher.Launcher', ...mavenArgs(args).slice(wrapper().args.length),
-  ]);
+  ], launcher);
   try {
-    const launched = await processes.start(path.join(processes.env.JAVA_HOME, 'bin', windows ? 'java.exe' : 'java'), [`@${argumentsFile.file}`], backend, onLine, { controlled: true });
+    const launched = await processes.start(executable, [`@${argumentsFile.file}`], backend, onLine, { controlled: true });
     return { ...launched, done: launched.done.finally(() => argumentsFile.close()) };
   } catch (failure) { try { await argumentsFile.close(); } catch { failure.cleanupFailure = 'ARGUMENT_FILE_CLOSE_FAILED'; } throw failure; }
 }
@@ -227,6 +260,7 @@ async function nodeControl() {
 }
 // Internal no-business sentinel for the existing runtime/cancellation tests; native execution stays held.
 export async function ownedNode() {
+  requireProcessEffectsActive(BROWSER_FIXTURES_PAUSED); // Legacy sentinel entry remains held; fixed native dummy is separate.
   const { receiver, ack } = await nodeControl();
   try {
     if (!await receiver.bootstrapAllowed() && !await receiver.stopped()) throw new Error('Partial control frame before sentinel startup');
@@ -253,21 +287,56 @@ export async function nativeControlDummy(scenario) {
     await receiver.close(); ack('CLOSED', scenario === 'mismatch' ? process.pid + 1 : process.pid);
   } finally { await receiver.close(); }
 }
+export const nativeSafetyCases = Object.freeze([
+  ['node', 'normal'], ['java', 'normal'], ['node', 'prebound'], ['java', 'prebound'], ['node', 'partial'], ['java', 'partial'],
+  ['node', 'invalid'], ['java', 'invalid'], ['node', 'replacement'], ['java', 'replacement'], ['node', 'exit'], ['java', 'exit'],
+  ['node', 'mismatch'], ['java', 'mismatch'], ['node', 'startup-error'], ['node', 'reader-error'], ['node', 'hook-error'],
+  ['node', 'write-error'], ['java', 'java-parent'], ['java', 'java-parent-mismatch'], ['java', 'java-parent-startup'],
+].map(pair => Object.freeze(pair)));
+export function nativeSafetyInventory(completed = []) {
+  const ids = nativeSafetyCases.map(([kind, scenario]) => `${kind}/${scenario}`);
+  const observed = completed.map(({ kind, scenario }) => `${kind}/${scenario}`);
+  if (new Set(observed).size !== observed.length || observed.some((id, index) => id !== ids[index])) throw new Error('Native safety duplicate/unknown/out-of-order case');
+  return { total: ids.length, node: nativeSafetyCases.filter(([kind]) => kind === 'node').length,
+    java: nativeSafetyCases.filter(([kind]) => kind === 'java').length, ids, executed: observed, notExecuted: ids.slice(observed.length) };
+}
 export async function nativeSafety(javaHome) {
   if (process.versions.node !== '24.14.1' || process.arch !== 'x64' || !['win32', 'linux'].includes(process.platform)) throw new Error('Native safety requires the existing supported Node24.14.1/x64 platform');
-  await pureJava('test', javaHome); // Fixed19 fresh gate MUST succeed before any native dummy.
-  await pureJava('classpath', javaHome);
   const source = await sourceSnapshot(), runId = `native-${randomUUID()}`;
   const directory = await owned(path.join(root, 'reports', 'native-safety', runId)); await mkdir(directory, { recursive: true });
   const report = { schema: 1, runId, scope: 'controlled-native-dummies-no-Spring-DB-browser', source, fullPipelineHeld: PROCESS_RUNNERS_PAUSED,
-    result: 'INCOMPLETO', cases: [] };
-  const cases = [
-    ['node', 'normal'], ['java', 'normal'], ['node', 'prebound'], ['java', 'prebound'], ['node', 'partial'], ['java', 'partial'],
-    ['node', 'invalid'], ['java', 'invalid'], ['node', 'replacement'], ['java', 'replacement'], ['node', 'exit'], ['java', 'exit'],
-    ['node', 'mismatch'], ['java', 'mismatch'], ['node', 'startup-error'], ['node', 'reader-error'], ['node', 'hook-error'],
-    ['node', 'write-error'],
-    ['java', 'java-parent'], ['java', 'java-parent-mismatch'], ['java', 'java-parent-startup'],
-  ];
+    result: 'INCOMPLETO', inventory: nativeSafetyInventory(), javaGate: {}, cases: [] };
+  await json(path.join(directory, 'report.json'), report);
+  await pureJava('test', javaHome, report.javaGate); // Fixed19 fresh gate and retained XML BEFORE classpath/antrun.
+  await json(path.join(directory, 'report.json'), report);
+  await pureJava('classpath', javaHome);
+  // Separate prerequisite negative from the 21 actual lifecycle cases: no target/resource is created here.
+  const encodingEnv = environment(javaHome, `${runId}-encoding`);
+  let launcher;
+  try { launcher = probeJavaLauncher(path.join(javaHome, 'bin', windows ? 'java.exe' : 'java'), encodingEnv); }
+  catch (error) {
+    report.transport = { prerequisiteResult: 'BLOCKED', code: error.code ?? 'LAUNCHER_PREFLIGHT_FAILED', targetLaunched: false };
+    await json(path.join(directory, 'report.json'), report); throw error;
+  }
+  report.transport = { ...launcher, selectedVectorHash: hash(nativeJavaVector(launcher.encoding)), originalVectorHash: hash(originalJavaUnicodeVector),
+    originalExpectation: launcher.encoding === 'UTF-8' ? 'POSITIVE_NATIVE_HASH' : 'UNICODE_UNREPRESENTABLE_BEFORE_TARGET',
+    prerequisiteResult: 'PENDING', targetLaunched: false };
+  try {
+    const original = await writeJavaArguments(path.join(directory, 'original-unicode-preflight'),
+      [`-Dqa.safety.option=${originalJavaUnicodeVector}`], launcher);
+    await original.close();
+    if (launcher.encoding !== 'UTF-8') throw new Error('Unrepresentable original Unicode vector was not rejected');
+    report.transport.prerequisiteResult = 'REPRESENTABLE_NATIVE_HASH_PENDING';
+  } catch (error) {
+    if (launcher.encoding !== 'windows-1252' || error.code !== 'UNICODE_UNREPRESENTABLE') {
+      report.transport.prerequisiteResult = 'BLOCKED'; await json(path.join(directory, 'report.json'), report); throw error;
+    }
+    report.transport.prerequisiteResult = 'EXPECTED_REJECTION_VERIFIED';
+    report.transport.code = error.code;
+    console.log('NEGATIVO ESPERADO Unicode original: UNICODE_UNREPRESENTABLE before target; lifecycle cases remain mandatory');
+  }
+  await json(path.join(directory, 'report.json'), report);
+  const cases = nativeSafetyCases;
   const pause = () => new Promise(resolve => setTimeout(resolve, 20));
   let failed = false;
   for (const [kind, scenario] of cases) {
@@ -325,7 +394,9 @@ export async function nativeSafety(javaHome) {
         && (expectedIncomplete ? incompleteExpected : !primary && observed?.code === 0 && summary.registeredResourcesClosed);
       const result = criteria ? 'PASS' : 'FAIL'; failed ||= !criteria;
       report.cases.push({ kind, scenario, result, expectedIncomplete, originalExitCode: observed?.code ?? null, exitObserved,
-        classpathChars: launched?.classpathChars ?? null, classpathHash: launched?.classpathHash ?? null, summary });
+        classpathChars: launched?.classpathChars ?? null, classpathHash: launched?.classpathHash ?? null,
+        launcher: launched?.launcher ?? null, selectedVectorHash: launched?.optionHash ?? null, summary });
+      report.inventory = nativeSafetyInventory(report.cases);
       await json(path.join(directory, 'report.json'), report);
       console.log(`Native safety ${kind}/${scenario}: ${result}; registeredClosure=${summary.registeredResourcesClosed}, exitObserved=${exitObserved}`);
     }
@@ -333,6 +404,8 @@ export async function nativeSafety(javaHome) {
   }
   const after = await sourceSnapshot(); report.sourceStable = after.sha256 === source.sha256;
   report.result = !failed && report.cases.length === cases.length && report.sourceStable ? 'PASS' : 'INCOMPLETO';
+  if (launcher.encoding === 'UTF-8') report.transport.prerequisiteResult = report.cases.filter(test => test.kind === 'java').every(test => test.result === 'PASS')
+    && report.cases.length === cases.length ? 'POSITIVE_NATIVE_HASH_VERIFIED' : 'POSITIVE_NATIVE_INCOMPLETE';
   await json(path.join(directory, 'report.json'), report);
   console.log(`Native safety result=${report.result} cases=${report.cases.length}/${cases.length} source=${source.sha256} report=${path.relative(root, path.join(directory, 'report.json'))}`);
   return report.result === 'PASS' ? 0 : 1;
@@ -350,9 +423,17 @@ export async function stopBuilderOnce(run, state, timeoutMs = 15000) {
 }
 export async function ownedAngular({ adapters } = {}) {
   if (adapters) requireProcessEffectsActive(adapters.paused); // Pure NO-OS adapter tests only; CLI never supplies adapters.
+  else requireProcessEffectsActive(BROWSER_FIXTURES_PAUSED);
   const { receiver, ack } = adapters ? adapters.control : await nodeControl(); // Before loading builders or any application effect.
-  let run, subscription, primary;
+  let run, subscription, primary, outputFailure;
   const stopState = {};
+  const retain = failure => {
+    if (!primary) { primary = failure; return; }
+    if (failure === primary) return; // Never create a primary.cleanupFailure === primary cycle.
+    primary.cleanupFailures ??= [];
+    if (!primary.cleanupFailures.includes(failure)) primary.cleanupFailures.push(failure);
+    primary.cleanupFailure ??= failure; // Compatibility: first secondary, not the last or primary itself.
+  };
   try {
     if (await receiver.stopped()) { ack('CLOSED'); return; } // Cancellation before builder/bootstrap.
     if (!await receiver.bootstrapAllowed()) throw new Error('Partial control frame before bootstrap');
@@ -372,23 +453,22 @@ export async function ownedAngular({ adapters } = {}) {
     if (!await receiver.bootstrapAllowed()) throw new Error('Partial control frame before builder startup');
     run = await schedule();
     let failed = false;
-    subscription = run.output.subscribe({ next: result => { if (result.success) console.log('CRM_QA_FRONTEND port=4200'); else failed = true; }, error: () => { failed = true; } });
+    subscription = run.output.subscribe({ next: result => { if (result.success) console.log('CRM_QA_FRONTEND port=4200'); else { failed = true; outputFailure ??= new Error('Owned builder failed'); } }, error: failure => { failed = true; outputFailure = failure; } });
     while (!failed && !await receiver.stopped()) await new Promise(resolve => setTimeout(resolve, 200));
-    await stopBuilderOnce(run, stopState);
-    subscription.unsubscribe(); subscription = null;
-    await (adapters?.listenerProbe ?? freePorts)([4200]); // CLOSED only after builder.stop and listener closure, not just STOP acceptance.
-    ack('CLOSED');
-    if (failed) throw new Error('Owned builder failed');
-  } catch (failure) { primary = failure; throw failure; }
+    if (failed) throw outputFailure;
+  } catch (failure) { retain(failure); }
   finally {
-    let teardownFailure;
     try { await stopBuilderOnce(run, stopState); }
-    catch (secondary) { if (primary) primary.cleanupFailure = secondary; else teardownFailure = secondary; }
+    catch (secondary) { retain(secondary); }
     try { subscription?.unsubscribe(); }
-    catch (secondary) { if (primary) primary.cleanupFailure ??= secondary; else teardownFailure ??= secondary; }
+    catch (secondary) { retain(secondary); }
+    if (run && !primary) {
+      try { await (adapters?.listenerProbe ?? freePorts)([4200]); ack('CLOSED'); }
+      catch (failure) { retain(failure); }
+    }
     try { await receiver.close(); }
-    catch (secondary) { if (primary) primary.cleanupFailure ??= secondary; else teardownFailure ??= secondary; }
-    if (teardownFailure) throw teardownFailure;
+    catch (secondary) { retain(secondary); }
+    if (primary) throw primary;
   }
 }
 async function coverageDefault(output) {
@@ -480,7 +560,7 @@ async function e2eRun(processes, config, directory, real) {
        argumentFile = await writeJavaArguments(path.join(cache, 'tmp', processes.env.CRM_QA_RUN_ID, 'fixture-arguments'),
         ['-Dspring.dotenv.enabled=false', '-Dspring.config.location=classpath:/application.properties', '-Dspring.devtools.restart.enabled=false', `-Duser.home=${path.join(cache, 'java-home')}`,
           '-cp', classpath,
-          'com.Guimero.GestionTotal.RateLimitE2EServer']);
+          'com.Guimero.GestionTotal.RateLimitE2EServer'], probeJavaLauncher(path.join(processes.env.JAVA_HOME, 'bin', windows ? 'java.exe' : 'java'), fixtureProcesses.env));
        const fixture = await fixtureProcesses.start(path.join(processes.env.JAVA_HOME, 'bin', windows ? 'java.exe' : 'java'), [`@${argumentFile.file}`], backend,
          line => { if (new RegExp(`^CRM_QA_READY run=${processes.env.CRM_QA_RUN_ID} pid=\\d+ java=21 profile=ddos-e2e db=H2$`).test(line)) identity = true; }, { controlled: true });
       fixtureProcesses.expectPoolJvm(fixture.child.pid);
@@ -527,13 +607,14 @@ async function e2eRun(processes, config, directory, real) {
 }
 export async function main(args = process.argv.slice(2)) {
   if (PROCESS_RUNNERS_PAUSED) throw Object.assign(new Error('P0 safety review required; no real runner or cleanup started'), { code: 'PROCESS_SAFETY_REVIEW_REQUIRED' });
+  const config = options([...args]);
+  requireRunnerPhase(config.command); // Before control binding, reservation, files, tools or application effects.
   const parentControl = process.env.CRM_QA_CONTROL_RESOURCE ? await nodeControl() : null;
   if (parentControl) {
     if (await parentControl.receiver.stopped()) { parentControl.ack('CLOSED'); await parentControl.receiver.close(); return 130; }
     if (!await parentControl.receiver.bootstrapAllowed()) { await parentControl.receiver.close(); throw new Error('Partial control frame before runner bootstrap'); }
   }
   try {
-  const config = options([...args]);
   await owned(path.join(root, 'reports'));
   const runId = `${new Date().toISOString().replace(/[^0-9]/g, '')}-${randomUUID()}`;
   const directory = await owned(path.join(root, 'reports', 'test-runs', runId));
@@ -583,12 +664,12 @@ export async function main(args = process.argv.slice(2)) {
           manifest.java = processes.versions;
           manifest.maven = await mavenPreflight(processes);
         }
-        if (['preflight', 'frontend', 'e2e-mock', 'e2e-h2', 'all'].includes(config.command)) {
+        if (!BROWSER_FIXTURES_PAUSED && ['preflight', 'frontend', 'e2e-mock', 'e2e-h2', 'all'].includes(config.command)) {
           const preparation = await frontendReceipt();
           manifest.lockSha256 = preparation.actual.lockSha256;
           manifest.installationSha256 = preparation.actual.installationSha256;
         }
-        if (['preflight', 'e2e-mock', 'e2e-h2', 'all'].includes(config.command)) manifest.browser = await browser(processes);
+        if (!BROWSER_FIXTURES_PAUSED && ['preflight', 'e2e-mock', 'e2e-h2', 'all'].includes(config.command)) manifest.browser = await browser(processes);
         if (['mysql-it', 'all', 'docker-probe'].includes(config.command)) {
           manifest.docker = await docker(processes, config);
           processes.expectMysql = config.command !== 'docker-probe';
@@ -665,5 +746,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.join(root, 'script
     : process.argv[2] === 'native-safety' && process.argv.length === 5 && process.argv[3] === '--java-home' ? nativeSafety(path.resolve(process.argv[4]))
     : process.argv[2] === '--native-control-dummy' && process.argv.length === 4 ? nativeControlDummy(process.argv[3]).then(() => 0, () => { console.error('CRM_QA_DUMMY_FAILURE cause=CONTROL_OR_LIFECYCLE_INVALID'); return 2; })
     : process.argv[2] === '--owned-angular' ? ownedAngular().then(() => 0) : process.argv[2] === '--owned-node' ? ownedNode().then(() => 0) : main();
-  execution.then(code => { process.exitCode = code; }).catch(() => { console.error('INCIDENCIA: operación detenida; recurso/prerrequisito no válido, sin retry/instalación automática ni datos crudos'); process.exitCode = 1; });
+  execution.then(code => { process.exitCode = code; }).catch(error => {
+    if (/^(?:UNICODE_UNREPRESENTABLE|UNSUPPORTED_LAUNCHER_CHARSET|INCONSISTENT_LAUNCHER_CHARSET|JDK21_LAUNCHER_PROBE_FAILED)$/.test(error.code ?? ''))
+      console.error(`INCIDENCIA ${error.code}: seleccione JDK21/entorno existente compatible; target no admitido, sin sustitución, retry ni modificación del host`);
+    else console.error('INCIDENCIA: operación detenida; recurso/prerrequisito no válido, sin retry/instalación automática ni datos crudos');
+    process.exitCode = 1;
+  });
 }

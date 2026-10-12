@@ -72,11 +72,15 @@ final class QaProcessClose {
     static Process launchSafetyDummy(Resource resource, String scenario, Installer installer) throws Exception {
         if (!Set.of("normal", "mismatch", "startup-error").contains(scenario)) throw new IllegalArgumentException("Unknown Java native dummy");
         Path java = Path.of(System.getProperty("java.home"), "bin", System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
+        var builder = new ProcessBuilder().directory(QaDirectShutdown.checkoutRoot().resolve("backend").toFile()).redirectErrorStream(true);
+        var childEnvironment = QaJavaArguments.processEnvironment(builder.environment());
+        builder.environment().clear(); builder.environment().putAll(childEnvironment);
         var arguments = new QaJavaArguments(resource.path().getParent(), List.of("-Dqa.safety.option=" + System.getProperty("qa.safety.option", ""),
                 "-cp", System.getProperty("java.class.path"), "com.Guimero.GestionTotal.QaDirectShutdown", "native-control-dummy", scenario));
         try {
             var command = scenario.equals("startup-error") ? List.of(resource.path().getParent().resolve("nonexistent-native-java-" + UUID.randomUUID()).toString()) : arguments.invocation(java.toString());
-            return launchCaptured(resource, new ProcessBuilder(command).directory(QaDirectShutdown.checkoutRoot().resolve("backend").toFile()).redirectErrorStream(true), installer);
+            builder.command(command);
+            return launchCaptured(resource, builder, installer);
         } finally { arguments.close(); }
     }
     private static Process launchCaptured(Resource resource, ProcessBuilder builder, Installer installer) throws Exception {

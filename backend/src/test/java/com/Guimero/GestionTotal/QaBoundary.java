@@ -12,7 +12,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /** Test-only boundary: runs before bean instantiation (and therefore before DataSource/JPA). */
 public final class QaBoundary implements ContextCustomizerFactory {
-    public static final boolean PROCESS_SAFETY_REVIEW_REQUIRED = true; // P0 hold; no env/CLI bypass, parent review required.
+    public static final String FIXTURE_PHASE = "backend-default"; // Coordinated Parte2 state; no env/CLI bypass.
+    public static final boolean PROCESS_SAFETY_REVIEW_REQUIRED = false; // Only own default H2/process contexts enabled, not acceptance.
     private static final Set<String> OWNED_MYSQL = ConcurrentHashMap.newKeySet();
     private static final Map<ConfigurableApplicationContext, String> OWNED_CONTEXTS = new ConcurrentHashMap<>();
     private static final Set<String> OWNED_CONTAINERS = ConcurrentHashMap.newKeySet();
@@ -39,6 +40,10 @@ public final class QaBoundary implements ContextCustomizerFactory {
         if (PROCESS_SAFETY_REVIEW_REQUIRED) throw new IllegalStateException("P0 safety review required before fixture/app/DB effects");
     }
     public static void require21() { requireRuntime21(); requireFixtureEffectsActive(); }
+    public static void requireFixtureLayer(String layer) {
+        requireFixtureEffectsActive();
+        if (!Set.of("default", "negative", "process").contains(layer)) throw new IllegalStateException("Fixture layer held in backend-default phase");
+    }
     public static synchronized boolean bindControl() throws Exception {
         require21();
         if (CONTROL != null) return !STOP_REQUESTED.get();
@@ -79,6 +84,7 @@ public final class QaBoundary implements ContextCustomizerFactory {
         return run != null && run.matches("[a-zA-Z0-9-]{1,100}") ? run : "direct-local";
     }
     public static MySQLContainer<?> mysql(String schema) {
+        requireFixtureLayer("mysql-it"); // Before daemon/container effects.
         require21();
         validateDockerEndpoint(org.testcontainers.shaded.com.github.dockerjava.core.DefaultDockerClientConfig.createDefaultConfigBuilder().build().getDockerHost().toString());
         System.out.println("CRM_QA_RESOURCE_INTENT run=" + runId() + " pid=" + ProcessHandle.current().pid() + " kind=MySQL");
@@ -164,6 +170,7 @@ public final class QaBoundary implements ContextCustomizerFactory {
         }
     }
     public static void install(ConfigurableApplicationContext context, String layer) {
+        requireFixtureLayer(layer); // Before context registration/refresh or any datasource.
         require21();
         if (STOP_REQUESTED.get()) throw new IllegalStateException("QA cancelled before new context startup");
         watchStop(context); // Register BEFORE refresh/bean creation, not at ContextRefreshedEvent.

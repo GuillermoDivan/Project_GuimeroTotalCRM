@@ -10,7 +10,7 @@ import { requirePhysicalPath } from './qa-path-identity.mjs';
 import { sourceSnapshotFor } from './qa-source-snapshot.mjs';
 import { OwnershipLedger, PROCESS_RUNNERS_PAUSED, parseCimObservation } from './qa-process-ownership.mjs';
 import { requireProcessEffectsActive, DirectResources } from './qa-process-effects.mjs';
-import { writeJavaArguments } from './qa-java-arguments.mjs';
+import { writeJavaArguments, probeJavaLauncher, nativeJavaVector } from './qa-java-arguments.mjs';
 
 export const root = fileURLToPath(new URL('../', import.meta.url));
 export const backend = path.join(root, 'backend');
@@ -73,11 +73,12 @@ export function privateValue(value) {
   return false;
 }
 const evidenceKeys = new Set(('schema runId startedAt finishedAt os arch command dockerApiOverride layers result source snapshot head dirty inventory sha256 files file node npm java javac maven version cache archive format url sha512 lockSha256 installationSha256 installed versions revision browser playwright chromium executable executableSha256 executableId docker daemon mysqlImage minimumApi daemonId routeHost endpointKind activeLayer cleanup verified processAbsence inventoryComplete orderedPoolClose poolContexts forced residue originalExitCode exitCode signal error cause cleanupFailure reportFailures incidents at type runtimeIdentities processes pid code dockerCleanup exclusiveResourcesRemaining observed container session anonymousVolumes privacy checkedFiles policy blockedForExport tests failures errors skipped valid cases class name identity durationMs layer reason project outcome expected attempts status retry diagnostics locations line column matcher coverage scope counters missed covered ratio minimum total pct statements branches lines functions branchesTrue covered skipped buildExitCode defaultExecutedOnce detail preparation distributions preparedAt dockerProbe databaseStarted accepted cancelled closedBy phase context resources').split(/\s+/));
-for (const key of ['closed', 'toolingTests', 'identities', 'backend', 'registeredResourcesClosed', 'listenerCheck', 'poolClose', 'dockerCheck', 'diagnosticScope', 'resourceId', 'controlHash', 'exited', 'streamClosed', 'bindings', 'closures', 'failed']) evidenceKeys.add(key);
+for (const key of ['closed', 'toolingTests', 'identities', 'backend', 'registeredResourcesClosed', 'listenerCheck', 'poolClose', 'dockerCheck', 'diagnosticScope', 'resourceId', 'controlHash', 'exited', 'streamClosed', 'disposed', 'bindings', 'closures', 'failed']) evidenceKeys.add(key);
 function rejectedEvidence(code, field = '') {
   return Object.assign(new Error('Privacy gate rejected evidence; raw values withheld'), { code, fieldHash: hash(field) });
 }
 export function validateEvidence(value, key = '') {
+  if (key === 'disposed' && typeof value !== 'boolean') throw rejectedEvidence('EVIDENCE_DISPOSAL_INVALID', key);
   if (typeof value === 'string' && privateValue(value)) throw rejectedEvidence('EVIDENCE_PRIVATE_VALUE', key);
   if (key === 'backend' && !['not-used-mock-API', 'runtime21-own-H2-noop-mail'].includes(value)) throw rejectedEvidence('EVIDENCE_LAYER_BINDING_INVALID', key);
   if (Array.isArray(value)) {
@@ -133,7 +134,7 @@ export async function sourceSnapshot() {
 export function environment(javaHome, runId, stopFile) {
   const env = {};
   const allowed = ['SystemRoot', 'WINDIR', 'COMSPEC', 'TEMP', 'TMP', 'TMPDIR', 'HOME', 'USERPROFILE', 'HOMEDRIVE', 'HOMEPATH',
-    'LOCALAPPDATA', 'APPDATA', 'PATH', 'PATHEXT', 'LANG', 'LC_ALL', 'DISPLAY', 'XDG_RUNTIME_DIR',
+    'LOCALAPPDATA', 'APPDATA', 'PATH', 'PATHEXT', 'LANG', 'LC_ALL', 'LC_CTYPE', 'DISPLAY', 'XDG_RUNTIME_DIR',
     'DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_CONFIG', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH',
   ];
   for (const key of allowed) {
@@ -333,19 +334,20 @@ export class Processes {
     if (!['node', 'java'].includes(kind) || !['normal', 'prebound', 'partial', 'invalid', 'exit', 'replacement', 'mismatch', 'startup-error', 'reader-error', 'hook-error', 'write-error', 'java-parent', 'java-parent-mismatch', 'java-parent-startup'].includes(scenario)) throw new Error('Unknown native safety dummy');
     const registry = this.#nativeResources;
     let executable = process.execPath, args = [path.join(root, 'scripts', 'qa.mjs'), '--native-control-dummy', scenario], argumentFile;
-    let cp, optionHash;
+    let cp, optionHash, launcher;
     if (kind === 'java') {
       if (!javaHome) throw new Error('Native Java requires selected existing JDK21');
       const dependencies = (await readFile(await owned(path.join(backend, 'target', 'qa-classpath.txt')), 'utf8')).trim();
       if (!dependencies || dependencies.split(path.delimiter).some(file => /spring-dotenv/.test(path.basename(file)))) throw new Error('Native classpath must be complete and dotenv absent');
       const complete = [path.join(backend, 'target', 'test-classes'), path.join(backend, 'target', 'classes'), dependencies].join(path.delimiter);
       cp = complete;
-      while (cp.length < 32813) cp += path.delimiter + complete; // Repeat complete blocks for stress, NEVER trim/remove original entries.
-      const option = 'área con espacios / 界 / 😀'; optionHash = hash(option);
+      while (cp.length < 65497) cp += path.delimiter + complete; // Repeat COMPLETE blocks; no original entries removed or paths shortened.
       executable = path.join(javaHome, 'bin', windows ? 'java.exe' : 'java');
+      launcher = probeJavaLauncher(executable, this.env);
+      const option = nativeJavaVector(launcher.encoding); optionHash = hash(option);
       argumentFile = await writeJavaArguments(path.join(cache, 'j', hash(this.env.CRM_QA_RUN_ID).slice(0, 12), 'args'), [
         `-Dqa.safety.option=${option}`, '-cp', cp, 'com.Guimero.GestionTotal.QaDirectShutdown', 'native-control-dummy', scenario,
-      ]);
+      ], launcher);
       args = [`@${argumentFile.file}`];
     }
     if (scenario === 'startup-error') executable = path.join(cache, 'tmp', 'nonexistent-native-dummy-' + randomUUID() + (windows ? '.exe' : ''));
@@ -353,7 +355,7 @@ export class Processes {
       const launched = await this.#start(executable, args, kind === 'java' ? backend : root, onLine, { controlled: true, registry,
         prime: scenario === 'prebound' ? 'stop' : scenario === 'partial' ? 'partial' : scenario === 'invalid' ? 'wrong' : null,
         failStage: ['reader-error', 'hook-error'].includes(scenario) ? scenario : null });
-      return { ...launched, classpathChars: cp?.length ?? null, classpathHash: cp ? hash(cp) : null, optionHash,
+      return { ...launched, classpathChars: cp?.length ?? null, classpathHash: cp ? hash(cp) : null, optionHash, launcher,
         control: registry.binding(launched.capability), done: launched.done.finally(() => argumentFile?.close()) };
     } catch (primary) { if (argumentFile) try { await argumentFile.close(); } catch (secondary) { primary.cleanupFailure ??= secondary; } throw primary; }
   }

@@ -1,5 +1,12 @@
 // Pure diagnostic classifications ONLY, never action capabilities. No spawn, OS inspection, signals or cleanup.
-export const PROCESS_RUNNERS_PAUSED = true; // P0: parent must obtain independent review before any real runner resumes.
+// Fixed source state coordinated after QA§16 + architect632–661. No env/CLI override.
+export const FIXTURE_PHASE = 'backend-default';
+export const PROCESS_RUNNERS_PAUSED = false; // Direct capabilities enabled for the first real backend layer; not acceptance.
+export const BROWSER_FIXTURES_PAUSED = true; // Angular/browser native validation remains in Parte2.
+export function requireRunnerPhase(command) {
+  if (!['backend', 'preflight', 'prepare', 'snapshot'].includes(command))
+    throw Object.assign(new Error('Layer held in backend-default fixture phase'), { code: 'FIXTURE_PHASE_HELD' });
+}
 export function parseCimObservation(output, capturedClock, status = 0) {
   const rows = [], gaps = [];
   if (status !== 0) gaps.push('CIM_QUERY_FAILED');

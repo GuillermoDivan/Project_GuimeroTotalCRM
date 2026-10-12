@@ -51,9 +51,12 @@ class QaBoundaryTest {
         assertDoesNotThrow(QaBoundary::finishControl);
     }
     @Test void fixtureHoldCannotBeBypassed() {
-        assertTrue(QaBoundary.PROCESS_SAFETY_REVIEW_REQUIRED);
-        assertThrows(IllegalStateException.class, QaBoundary::requireFixtureEffectsActive);
-        assertThrows(IllegalStateException.class, QaBoundary::bindControl);
+        assertEquals("backend-default", QaBoundary.FIXTURE_PHASE);
+        assertFalse(QaBoundary.PROCESS_SAFETY_REVIEW_REQUIRED);
+        assertDoesNotThrow(QaBoundary::requireFixtureEffectsActive);
+        for (String layer : new String[]{"default", "negative", "process"}) assertDoesNotThrow(() -> QaBoundary.requireFixtureLayer(layer));
+        for (String layer : new String[]{"browser-h2", "mysql-it", "all", "unknown"}) assertThrows(IllegalStateException.class, () -> QaBoundary.requireFixtureLayer(layer));
+        assertThrows(IllegalStateException.class, () -> QaBoundary.mysql("unused"));
     }
     @Test void remoteDockerInputsRejectedBeforeContainerAndJdbc() {
         for (String endpoint : new String[]{"npipe:////remote/pipe/docker_engine", "tcp://sentinel.example:2375", "unix:///var/run/docker.sock?extra"}) {
