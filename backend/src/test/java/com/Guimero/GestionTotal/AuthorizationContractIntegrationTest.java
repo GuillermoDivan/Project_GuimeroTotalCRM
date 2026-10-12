@@ -1,0 +1,320 @@
+package com.Guimero.GestionTotal;
+
+import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
+import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
+import com.Guimero.GestionTotal.Entities.*;
+import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Repositories.*;
+import com.Guimero.GestionTotal.Security.JwtService;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.ExpiredJwtException;
+import jakarta.persistence.EntityManager;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Instant;
+import java.util.*;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+/** Real services, MapStruct and H2 queries. Mock mail only; no ownership inferred from assignment. */
+@SpringBootTest(properties = {"spring.jpa.open-in-view=false", "server.forward-headers-strategy=none"})
+@AutoConfigureMockMvc(print = MockMvcPrint.NONE)
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
+@Transactional
+class AuthorizationContractIntegrationTest {
+    @Autowired MockMvc mvc;
+    @Autowired ObjectMapper json;
+    @Autowired EntityManager em;
+    @Autowired UserRepository users;
+    @Autowired ClientRepository clients;
+    @Autowired CompanyRepository companies;
+    @Autowired TaskRepository tasks;
+    @Autowired PasswordEncoder passwords;
+    @Autowired JwtService jwt;
+    @MockitoBean JavaMailSender mail;
+
+    private User a, b, admin, unconfirmed, disabled;
+    private static final String PASSWORD = "synthetic-password-123";
+    private static final java.util.concurrent.atomic.AtomicInteger PEER = new java.util.concurrent.atomic.AtomicInteger();
+    private String peer;
+    private String identitySuffix;
+
+    @BeforeEach void accounts() {
+        int fixtureId = PEER.incrementAndGet();
+        peer = "192.0.2." + fixtureId;
+        identitySuffix = "-" + fixtureId; // Per-method identity: buckets use the authenticated email, not the entity UUID.
+        a = account("matrixa", RoleEnum.USER, true, true);
+        b = account("matrixb", RoleEnum.USER, true, true);
+        admin = account("matrixadmin", RoleEnum.ADMIN, true, true);
+        unconfirmed = account("matrixpending", RoleEnum.USER, true, false);
+        disabled = account("matrixdisabled", RoleEnum.USER, false, true);
+        em.flush(); em.clear();
+        a = reload(a); b = reload(b); admin = reload(admin);
+        unconfirmed = reload(unconfirmed); disabled = reload(disabled);
+    }
+
+    @Test void ownAccountAllowedButForeignGetAndPutDeniedWithoutDatabaseChanges() throws Exception {
+        List<Object> before = accountRows();
+        for (User actor : List.of(a, b)) {
+            User other = actor == a ? b : a;
+            mvc.perform(bearer(get("/api/users/{id}", actor.getId()), actor))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(actor.getId().toString()));
+            denied(mvc.perform(bearer(get("/api/users/{id}", other.getId()), actor)), 403, "ACCESS_DENIED");
+            denied(mvc.perform(bearer(put("/api/users/{id}", other.getId()).contentType("application/json")
+                    .content(update(other, "Changed", "new-password-123", RoleEnum.ADMIN, false)), actor)), 403, "ACCESS_DENIED");
+        }
+        assertEquals(before, accountRows(), "Rejected requests must preserve every account field and version");
+    }
+
+    @Test void userAdministrativePayloadIgnoredByRealMapperAndPersistence() throws Exception {
+        for (User actor : List.of(a, b)) {
+            var password = actor.getPassword();
+            mvc.perform(bearer(put("/api/users/{id}", actor.getId()).contentType("application/json")
+                            .content(update(actor, "Changed", null, RoleEnum.ADMIN, false)), actor))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.role").value("USER"))
+                    .andExpect(jsonPath("$.enabled").value(true));
+            em.flush(); em.clear();
+            var stored = reload(actor);
+            assertEquals("Changed", stored.getName());
+            assertEquals(RoleEnum.USER, stored.getRole());
+            assertTrue(stored.getEnabled()); assertTrue(stored.getEmailVerified());
+            assertEquals(password, stored.getPassword());
+        }
+    }
+
+    @Test void userOptionsQueryIncludesOtherConfirmedUsersButExcludesPendingAndDisabled() throws Exception {
+        for (User actor : List.of(a, b)) {
+            var page = body(mvc.perform(bearer(get("/api/users").param("sort", "username,asc"), actor)).andExpect(status().isOk()));
+            assertEquals(Set.of(a.getId().toString(), b.getId().toString(), admin.getId().toString()), ids(page));
+            assertEquals(3, page.get("totalElements").asInt());
+            denied(mvc.perform(bearer(get("/api/users/search").param("query", "matrix"), actor)), 403, "ACCESS_DENIED");
+        }
+    }
+
+    @Test void adminUserSearchIncludesPendingAndDisabledWithRealPagination() throws Exception {
+        var extra = account("orchid", RoleEnum.USER, true, true);
+        var extraHidden = account("cedar", RoleEnum.USER, false, false);
+        em.flush(); em.clear();
+        var matching = Set.of(a.getId(), b.getId(), admin.getId(), unconfirmed.getId(), disabled.getId());
+        var listed = new HashSet<>(matching); listed.add(extra.getId()); listed.add(extraHidden.getId());
+        assertPages("/api/users", admin, "username", listed, matching, "matrixpending", Set.of(unconfirmed.getId()));
+    }
+
+    @Test void clientsReadListSearchAndPaginationAreGlobalWithEnabledVisibility() throws Exception { resourceReads("clients"); }
+    @Test void companiesReadListSearchAndPaginationAreGlobalWithEnabledVisibility() throws Exception { resourceReads("companies"); }
+    @Test void tasksReadListSearchAndPaginationAreGlobalWithEnabledVisibility() throws Exception { resourceReads("tasks"); }
+
+    @Test void responsibleUserFilterIsNotAnOwnershipGuard() throws Exception {
+        var company = company("matrixcompany", true);
+        var own = client("matrixown", a, company, true, "12345671");
+        var other = client("matrixother", b, company, true, "12345672");
+        var hidden = client("matrixhidden", b, company, false, "12345673");
+        em.flush(); em.clear();
+        for (User actor : List.of(a, b, admin)) {
+            var page = body(mvc.perform(bearer(get("/api/clients").param("responsibleUserId", b.getId().toString()), actor))
+                    .andExpect(status().isOk()));
+            assertEquals(actor == admin ? Set.of(other.getId().toString(), hidden.getId().toString()) : Set.of(other.getId().toString()), ids(page));
+            assertEquals(actor == admin ? 2 : 1, page.get("totalElements").asInt());
+            assertFalse(ids(page).contains(own.getId().toString()));
+        }
+    }
+
+    @Test void unconfirmedAndDisabledPrincipalsCannotUseAccessOrLogin() throws Exception {
+        var before = accountRows();
+        for (User actor : List.of(unconfirmed, disabled)) {
+            denied(mvc.perform(bearer(get("/api/users"), actor)), 401, "AUTHENTICATION_FAILED");
+            denied(mvc.perform(post("/api/auth/login").contentType("application/json")
+                    .content(json.writeValueAsString(Map.of("email", actor.getEmail(), "password", PASSWORD)))),
+                    actor == unconfirmed ? 403 : 401, actor == unconfirmed ? "EMAIL_NOT_VERIFIED" : "AUTHENTICATION_FAILED");
+        }
+        assertEquals(before, accountRows());
+    }
+
+    @Test void databaseRoleOverridesContradictorySignedRoleClaim() throws Exception {
+        var request = get("/api/users/search").param("query", "matrix");
+        denied(mvc.perform(request.header("Authorization", "Bearer " + signed(a, "ADMIN", "access", Instant.now().plusSeconds(600)))), 403, "ACCESS_DENIED");
+        mvc.perform(get("/api/users/search").param("query", "matrix")
+                        .header("Authorization", "Bearer " + signed(admin, "USER", "access", Instant.now().plusSeconds(600))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalElements").value(5));
+    }
+
+    @Test void genuinelyExpiredSignedAccessAndRefreshRejectedWithoutDatabaseChanges() throws Exception {
+        var before = accountRows();
+        Instant expired = Instant.now().minusSeconds(120); // Beyond decoder clock skew; no sleep/lifetime change.
+        String expiredRefresh = signed(a, "USER", "refresh", expired);
+        assertThrows(ExpiredJwtException.class, () -> jwt.extractRefreshClaims(expiredRefresh),
+                "The same signed refresh must fail expiration parsing before any inactive-ID lookup");
+        denied(mvc.perform(get("/api/users").header("Authorization", "Bearer " + signed(a, "USER", "access", expired))), 401, "AUTHENTICATION_FAILED");
+        denied(mvc.perform(post("/api/auth/refresh").contentType("application/json")
+                .content(json.writeValueAsString(Map.of("refresh", expiredRefresh)))), 401, "AUTHENTICATION_FAILED");
+        assertEquals(before, accountRows());
+    }
+
+    @Test void persistedPasswordChangeVersionsAndRejectsOldAccessAndRefresh() throws Exception { mutation("password"); }
+    @Test void persistedRoleChangeVersionsAndRejectsOldAccessAndRefresh() throws Exception { mutation("role"); }
+    @Test void persistedEnabledChangeVersionsAndRejectsOldAccessAndRefresh() throws Exception { mutation("enabled"); }
+
+    @Test void realRefreshRotationReplayAndLogoutDoNotRevokeCurrentAccess() throws Exception {
+        var tokens = login(a);
+        var before = accountRows();
+        var rotated = body(mvc.perform(post("/api/auth/refresh").contentType("application/json")
+                .content(json.writeValueAsString(Map.of("refresh", tokens.refresh())))).andExpect(status().isOk()));
+        String refresh = rotated.get("refresh").asText(), access = rotated.get("access").asText();
+        assertNotEquals(jwt.extractRefreshClaims(tokens.refresh()).getId(), jwt.extractRefreshClaims(refresh).getId());
+        denied(mvc.perform(post("/api/auth/refresh").contentType("application/json")
+                .content(json.writeValueAsString(Map.of("refresh", tokens.refresh())))), 401, "AUTHENTICATION_FAILED");
+        for (int i = 0; i < 2; i++) mvc.perform(post("/api/auth/logout").contentType("application/json")
+                .content(json.writeValueAsString(Map.of("refresh", refresh)))).andExpect(status().isNoContent());
+        denied(mvc.perform(post("/api/auth/refresh").contentType("application/json")
+                .content(json.writeValueAsString(Map.of("refresh", refresh)))), 401, "AUTHENTICATION_FAILED");
+        for (String valid : List.of(tokens.access(), access)) mvc.perform(get("/api/users/{id}", a.getId())
+                .header("Authorization", "Bearer " + valid)).andExpect(status().isOk());
+        assertEquals(before, accountRows());
+    }
+
+    private void mutation(String field) throws Exception {
+        var tokens = login(a);
+        var administrator = login(admin);
+        var before = reload(a).getUpdatedAt();
+        mvc.perform(put("/api/users/{id}", a.getId()).header("Authorization", "Bearer " + administrator.access())
+                        .contentType("application/json").content(update(a, a.getName(), field.equals("password") ? "changed-password-123" : null,
+                                field.equals("role") ? RoleEnum.ADMIN : null, field.equals("enabled") ? false : null)))
+                .andExpect(status().isOk());
+        em.flush(); em.clear();
+        var stored = reload(a);
+        assertNotEquals(before, stored.getUpdatedAt(), "Version must change on a persisted mutation");
+        if (field.equals("password")) assertTrue(passwords.matches("changed-password-123", stored.getPassword()));
+        if (field.equals("role")) assertEquals(RoleEnum.ADMIN, stored.getRole());
+        if (field.equals("enabled")) assertFalse(stored.getEnabled());
+        var after = accountRows();
+        denied(mvc.perform(get("/api/users/{id}", a.getId()).header("Authorization", "Bearer " + tokens.access())), 401, "AUTHENTICATION_FAILED");
+        denied(mvc.perform(post("/api/auth/refresh").contentType("application/json")
+                .content(json.writeValueAsString(Map.of("refresh", tokens.refresh())))), 401, "AUTHENTICATION_FAILED");
+        assertEquals(after, accountRows(), "Stale-token rejection must not undo or alter the stored mutation");
+    }
+
+    private void resourceReads(String resource) throws Exception {
+        Company ca = company("matrixalpha", true), cb = company("matrixbeta", true), ch = company("matrixhidden", false);
+        Client cla = client("matrixalpha", a, ca, true, "12345671"), clb = client("matrixbeta", b, cb, true, "12345672"),
+                clh = client("matrixhidden", b, ch, false, "12345673");
+        Task ta = task("matrixalpha", cla, a, true), tb = task("matrixbeta", clb, b, true), th = task("matrixhidden", clb, b, false);
+        // No MATRIX in the nonmatching graph, including assigned username and joined client/responsible names.
+        User unrelated = account("orchid", RoleEnum.USER, true, true);
+        Company ce = company("orchid", true), cd = company("cedar", false);
+        Client cle = client("orchid", unrelated, ce, true, "12345674"),
+                cld = client("cedar", unrelated, cd, false, "12345675");
+        Task te = task("orchid", cle, unrelated, true), td = task("cedar", cld, unrelated, false);
+        UUID first = resource.equals("companies") ? ca.getId() : resource.equals("clients") ? cla.getId() : ta.getId();
+        UUID other = resource.equals("companies") ? cb.getId() : resource.equals("clients") ? clb.getId() : tb.getId();
+        UUID hidden = resource.equals("companies") ? ch.getId() : resource.equals("clients") ? clh.getId() : th.getId();
+        UUID extra = resource.equals("companies") ? ce.getId() : resource.equals("clients") ? cle.getId() : te.getId();
+        UUID extraHidden = resource.equals("companies") ? cd.getId() : resource.equals("clients") ? cld.getId() : td.getId();
+        String path = "/api/" + resource, sort = resource.equals("tasks") ? "title" : "name";
+        em.flush(); em.clear();
+        denied(mvc.perform(get(path)), 401, "AUTHENTICATION_FAILED");
+        for (User actor : List.of(a, b, admin)) {
+            mvc.perform(bearer(get(path + "/{id}", actor == b ? first : other), actor)).andExpect(status().isOk());
+            if (actor == admin) mvc.perform(bearer(get(path + "/{id}", hidden), actor)).andExpect(status().isOk());
+            else denied(mvc.perform(bearer(get(path + "/{id}", hidden), actor)), 404, "RESOURCE_NOT_FOUND");
+            assertPages(path, actor, sort,
+                    actor == admin ? Set.of(first, other, hidden, extra, extraHidden) : Set.of(first, other, extra),
+                    actor == admin ? Set.of(first, other, hidden) : Set.of(first, other), "alpha", Set.of(first));
+        }
+    }
+
+    private void assertPages(String path, User actor, String sort, Set<UUID> listed, Set<UUID> matching,
+                             String partialQuery, Set<UUID> partial) throws Exception {
+        assertPageSet(path, actor, sort, null, listed);
+        assertPageSet(path + "/search", actor, sort, "  MATRIX  ", matching);
+        assertPageSet(path + "/search", actor, sort, partialQuery, partial);
+        assertPageSet(path + "/search", actor, sort, "no-such-record", Set.of());
+        assertPageSet(path + "/search", actor, sort, " ", Set.of());
+    }
+
+    private void assertPageSet(String endpoint, User actor, String sort, String query, Set<UUID> expected) throws Exception {
+        int total = expected.size();
+        Set<String> actual = new HashSet<>();
+        // One additional out-of-range page verifies an empty window without losing the matching total.
+        for (int page = 0; page <= total; page++) {
+            var request = get(endpoint).param("page", "" + page).param("size", "1").param("sort", sort + ",asc");
+            if (query != null) request.param("query", query);
+            var response = body(mvc.perform(bearer(request, actor)).andExpect(status().isOk()));
+            assertEquals(total, response.get("totalElements").asInt());
+            assertEquals(total, response.get("totalPages").asInt());
+            assertEquals(page, response.get("page").asInt()); assertEquals(1, response.get("size").asInt());
+            assertEquals(page < total ? 1 : 0, response.get("content").size());
+            if (page < total) assertTrue(actual.add(response.get("content").get(0).get("id").asText()), "Pages must not repeat records");
+        }
+        assertEquals(expected.stream().map(UUID::toString).collect(java.util.stream.Collectors.toSet()), actual);
+    }
+
+    private User account(String username, RoleEnum role, boolean enabled, boolean confirmed) {
+        username += identitySuffix; // Keep MATRIX/nonmatching prefixes while isolating identities across methods.
+        var value = TestFixtures.user(role, enabled); value.setId(null); value.setUsername(username);
+        value.setEmail(username + "@example.test"); value.setPassword(passwords.encode(PASSWORD)); value.setEmailVerified(confirmed);
+        return users.saveAndFlush(value);
+    }
+    private Company company(String name, boolean enabled) {
+        var value = TestFixtures.company(enabled); value.setId(null); value.setName(name); value.setCuit(name);
+        value.setEmail(name + "@example.test"); return companies.saveAndFlush(value);
+    }
+    private Client client(String name, User responsible, Company company, boolean enabled, String dni) {
+        var value = TestFixtures.client(responsible, company, enabled); value.setId(null); value.setName(name); value.setDni(dni);
+        value.setEmail(name + "@example.test"); return clients.saveAndFlush(value);
+    }
+    private Task task(String title, Client client, User assigned, boolean enabled) {
+        var value = TestFixtures.task(client, assigned, enabled); value.setId(null); value.setTitle(title); return tasks.saveAndFlush(value);
+    }
+    private User reload(User value) { return users.findById(value.getId()).orElseThrow(); }
+    private List<Object> accountRows() {
+        em.flush(); em.clear();
+        return users.findAll().stream().sorted(Comparator.comparing(User::getUsername)).map(value -> (Object) List.of(value.getId(),
+                value.getName(), value.getLastname(), value.getUsername(), value.getEmail(), value.getPassword(), value.getRole(),
+                value.getEnabled(), value.getEmailVerified(), value.getCreatedAt(), value.getUpdatedAt())).toList();
+    }
+    private String update(User value, String name, String password, RoleEnum role, Boolean enabled) throws Exception {
+        return json.writeValueAsString(new UpdateUserDTO(name, value.getLastname(), value.getUsername(), value.getEmail(), password, role, enabled));
+    }
+    private MockHttpServletRequestBuilder bearer(MockHttpServletRequestBuilder request, User actor) {
+        return request.with(value -> { value.setRemoteAddr(peer); return value; })
+                .header("Authorization", "Bearer " + jwt.issueTokens(reload(actor)).access());
+    }
+    private AuthTokenResponseDTO login(User actor) throws Exception {
+        return json.treeToValue(body(mvc.perform(post("/api/auth/login").contentType("application/json")
+                .content(json.writeValueAsString(Map.of("email", actor.getEmail(), "password", PASSWORD)))).andExpect(status().isOk())), AuthTokenResponseDTO.class);
+    }
+    private String signed(User actor, String role, String type, Instant expiry) {
+        return Jwts.builder().id(UUID.randomUUID().toString()).subject(actor.getEmail()).claim("userId", actor.getId().toString())
+                .claim("role", role).claim("type", type).claim("userUpdatedAt", reload(actor).getUpdatedAt().toString())
+                .issuedAt(Date.from(expiry.minusSeconds(600))).expiration(Date.from(expiry)).signWith(jwt.getSigningKey(), Jwts.SIG.HS256).compact();
+    }
+    private JsonNode body(ResultActions response) throws Exception { return json.readTree(response.andReturn().getResponse().getContentAsString()); }
+    private Set<String> ids(JsonNode page) {
+        Set<String> result = new HashSet<>(); page.get("content").forEach(row -> result.add(row.get("id").asText())); return result;
+    }
+    private void denied(ResultActions response, int status, String code) throws Exception {
+        response.andExpect(status().is(status)).andExpect(content().contentTypeCompatibleWith("application/json"))
+                .andExpect(jsonPath("$.status").value(status)).andExpect(jsonPath("$.code").value(code)).andExpect(jsonPath("$.errors").isEmpty());
+        var envelope = body(response);
+        Set<String> fields = new HashSet<>(); envelope.fieldNames().forEachRemaining(fields::add);
+        assertEquals(Set.of("status", "code", "message", "errors"), fields);
+        if (status == 403 && code.equals("ACCESS_DENIED")) assertEquals("No tenés permisos para realizar esta operación", envelope.get("message").asText());
+    }
+}
