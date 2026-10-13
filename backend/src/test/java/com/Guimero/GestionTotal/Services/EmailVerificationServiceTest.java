@@ -64,7 +64,21 @@ class EmailVerificationServiceTest {
         ArgumentCaptor<SimpleMailMessage> messageCaptor = ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mailSender).send(messageCaptor.capture());
         assertArrayEquals(new String[]{user.getEmail()}, messageCaptor.getValue().getTo());
-        assertTrue(messageCaptor.getValue().getText().contains("/verificar-email?token="));
+        assertTrue(messageCaptor.getValue().getText().contains("\nhttp://localhost:4200/verificar-email?token="),
+                "Confirmation link must keep the configured local base");
+    }
+
+    @Test
+    void confirmationLinkNormalizesTrailingSlashesOnLocalBase() {
+        ReflectionTestUtils.setField(service, "frontendUrl", "http://localhost:4300///");
+        when(tokenRepository.findByUser(user)).thenReturn(Optional.empty());
+
+        service.createAndSend(user);
+
+        ArgumentCaptor<SimpleMailMessage> messageCaptor = ArgumentCaptor.forClass(SimpleMailMessage.class);
+        verify(mailSender).send(messageCaptor.capture());
+        assertTrue(messageCaptor.getValue().getText().contains("\nhttp://localhost:4300/verificar-email?token="),
+                "Confirmation link must strip trailing slashes from the configured local base");
     }
 
     @Test

@@ -17,6 +17,7 @@ Public registration and administrator-initiated account creation both create USE
 
 ### Local development
 Requirements: Java 21, MySQL, Node.js 24.14.1 and npm 11.11.0. Configure `backend/.env` with DB_URL, DB_USERNAME, DB_PASSWORD, JWT_SECRET, MAIL_USERNAME, MAIL_PASSWORD and CONTACT_NOTIFICATION_TO. FRONTEND_URL defaults to `http://localhost:4200`.
+See the bilingual [environment catalog](docs/environment-contracts.md) for consumers, public/private data and test sources. The documentary [backend template](backend/.env.example) uses explicit placeholders; it is not automatically loaded or executable and is not test configuration.
 
 From `backend/`: `mvnw.cmd spring-boot:run` and `mvnw.cmd test` (or `sh ./mvnw` on Linux).
 From `frontend/`: `npm ci`, `npm start`, `npm run build` and `npm test -- --watch=false`.
@@ -44,16 +45,7 @@ Aplicación CRM compuesta por un frontend Angular y una API REST Spring Boot con
 
 Crear `backend/.env` localmente. No incluir secretos en Git.
 
-```dotenv
-DB_URL=jdbc:mysql://localhost:3306/gestion_total
-DB_USERNAME=...
-DB_PASSWORD=...
-JWT_SECRET=...
-FRONTEND_URL=http://localhost:4200
-MAIL_USERNAME=...
-MAIL_PASSWORD=...
-CONTACT_NOTIFICATION_TO=...
-```
+Consultar el [catálogo bilingüe de entorno](docs/environment-contracts.md) para consumidores, datos públicos/privados y fuentes test. La [plantilla backend](backend/.env.example) usa placeholders explícitos: es documental, no se carga ni ejecuta automáticamente y no es configuración test. Sustituir los placeholders con valores locales propios, sin copiar secretos al browser.
 
 `FRONTEND_URL` es opcional y por defecto vale `http://localhost:4200`.
 

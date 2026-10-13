@@ -118,8 +118,12 @@ class SecurityConfigTest {
         var source = config.corsConfigurationSource("http://frontend.test");
         var cors = source.getCorsConfiguration(new MockHttpServletRequest("GET", "/api/users"));
         assertNotNull(cors);
+        assertEquals("http://frontend.test", cors.checkOrigin("http://frontend.test"));
         assertEquals("http://localhost:4200", cors.checkOrigin("http://localhost:4200"));
+        assertEquals("http://127.0.0.1:4300", cors.checkOrigin("http://127.0.0.1:4300"));
+        assertNull(cors.checkOrigin("http://unrelated.test"));
         assertTrue(cors.getAllowedMethods().contains("DELETE"));
+        assertTrue(cors.getExposedHeaders().contains("Retry-After"));
         assertFalse(cors.getAllowCredentials());
     }
 
