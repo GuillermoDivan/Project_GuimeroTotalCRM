@@ -35,8 +35,8 @@ En las tablas, «—» significa **sin guarda adicional en esa capa**, no eviden
 de permiso universal. «Existente» identifica assertions en fuente; no afirma una
 ejecución reciente. «Nuevo» identifica regresiones añadidas; resultados, tiempos y
 hashes se concilian en evidencia de ejecución separada, no se deducen del inventario.
-Los resultados citados de rondas previas no recertifican la fuente después del
-aislamiento de identidades de fixtures; el estado corregido requiere evidencia fresca.
+Cada resultado citado queda ligado a su fuente y selector: las lecturas corregidas
+tienen evidencia histórica focal, no recertificación de la fuente actual completa.
 
 Tests bajo `backend/src/test/java/com/Guimero/GestionTotal/`:
 
@@ -46,8 +46,9 @@ Tests bajo `backend/src/test/java/com/Guimero/GestionTotal/`:
 | N-fields | `AuthorizationContractIntegrationTest#userAdministrativePayloadIgnoredByRealMapperAndPersistence` | Nuevo: ambos USER, PUT propio con role ADMIN/enabled false; mapper real preserva role/enabled/confirmación/password en DB |
 | N-options | `AuthorizationContractIntegrationTest#userOptionsQueryIncludesOtherConfirmedUsersButExcludesPendingAndDisabled` | Nuevo: query real A/B, conjunto/total; search USER 403 |
 | N-admin | `AuthorizationContractIntegrationTest#adminUserSearchIncludesPendingAndDisabledWithRealPagination` | Nuevo: list ADMIN incluye dos cuentas no coincidentes; search MATRIX las excluye, incluye pending/disabled; conjuntos/totales, páginas size 1, query parcial, no-match, blank y página fuera de rango. Assertions verificadas en ronda QA previa; no recertificadas tras aislamiento de identidad |
-| N-read | `AuthorizationContractIntegrationTest#clientsReadListSearchAndPaginationAreGlobalWithEnabledVisibility`, `#companiesReadListSearchAndPaginationAreGlobalWithEnabledVisibility`, `#tasksReadListSearchAndPaginationAreGlobalWithEnabledVisibility` | Nuevo: ANON list 401, A/B/ADMIN id ajeno, disabled; fixtures no coincidentes con relaciones que evitan MATRIX, expectativas list/search distintas, query parcial/no-match/blank/página vacía. **Ronda focal anterior fallida por 429; fixtures ahora con username/email distintos por método. Ejecución del estado corregido pendiente: no certifica estas assertions ni hereda PASS anterior** |
+| N-read | `AuthorizationContractIntegrationTest#clientsReadListSearchAndPaginationAreGlobalWithEnabledVisibility`, `#companiesReadListSearchAndPaginationAreGlobalWithEnabledVisibility`, `#tasksReadListSearchAndPaginationAreGlobalWithEnabledVisibility` | Nuevo: ANON list 401, A/B/ADMIN id ajeno, disabled; fixtures no coincidentes con relaciones que evitan MATRIX, expectativas list/search distintas, query parcial/no-match/blank/página vacía. **Tras el FAIL 429 y el aislamiento de username/email por método, la ronda QA del 2026-10-12 verificó sólo estos tres métodos: 3 PASS, exit 0, 68,491 s de proceso Maven, fuente histórica de 341 archivos / SHA256 `2e314124f62399e079a114f5a2881402e0059fc4391e828a8449faa609bd9bef`. No recertifica las lecturas en la fuente actual ni el resto de métodos** |
 | N-filter | `AuthorizationContractIntegrationTest#responsibleUserFilterIsNotAnOwnershipGuard` | Nuevo: A/B/ADMIN solicitan responsable B, conjunto/total y disabled |
+| N-task-hard | `AuthorizationContractIntegrationTest#taskHardDeleteThroughRealServiceProxyDeniesUsersAndPhysicallyDeletesForAdmin` | Nuevo: DELETE hard de tarea enabled asignada a B, bearer JWT real A/B/ADMIN; controller enlazado al proxy real de TaskService. USER 403 con envelope exacto y excepción de seguridad de método; tras cada rechazo, flush/clear y relectura de campos/versiones/FK de tareas, clientes, empresas y cuentas fixture. ADMIN 204 sin body y fila físicamente ausente; tarea testigo y padres intactos. **Ronda QA independiente del 2026-10-13: sólo este método, 1 PASS, exit 0, 49,493 s de proceso Maven, 2,204 s de testcase; fuente de 341 archivos / SHA256 `2dba0f0fc7571755cfc3f5961825970841679308f4e455348376a3428ec7b145` estable antes/después y en la copia. Revisión de arquitectura apta por inspección, sin blocker del delta; pendiente de evidencia focal satisfecha por QA y su check final**. No prueba de MySQL ni de todas las variantes de delete |
 | N-auth | `AuthorizationContractIntegrationTest#unconfirmedAndDisabledPrincipalsCannotUseAccessOrLogin`, `#databaseRoleOverridesContradictorySignedRoleClaim`, `#genuinelyExpiredSignedAccessAndRefreshRejectedWithoutDatabaseChanges` | Nuevo: JWT firmado real, estados/claim contradictorio/expiración más allá del skew; el mismo refresh expirado lanza `ExpiredJwtException` en `JwtService.extractRefreshClaims` y devuelve HTTP 401, sin activar JTI por reflection; DB sin cambios en rechazos de estado/expiración. No prueba expiración de una entrada previamente activa |
 | N-version | `AuthorizationContractIntegrationTest#persistedPasswordChangeVersionsAndRejectsOldAccessAndRefresh`, `#persistedRoleChangeVersionsAndRejectsOldAccessAndRefresh`, `#persistedEnabledChangeVersionsAndRejectsOldAccessAndRefresh` | Nuevo: PUT con bearer obtenido de login ADMIN real, flush/clear/relectura/versionado, rechazo de access/refresh antiguos; DB conserva mutación. Enabled puede rechazar por estado además de versión; no causa exclusiva atribuida |
 | N-session | `AuthorizationContractIntegrationTest#realRefreshRotationReplayAndLogoutDoNotRevokeCurrentAccess` | Nuevo: login/rotación/replay/logout idempotente reales, refresh revocado y ambos access vigentes; DB sin cambios |
@@ -103,15 +104,30 @@ ambos. Enabled ajeno sí es visible. Empresas no tienen dueño/asignado en su mo
 | T-search | GET `/tasks/search?query=…` | 401 | 200 global enabled | 200 todos | S → — → T `search` → `searchEnabled/searchAll`, joins, blank vacío | N-read |
 | T-update | PUT `/tasks/{id}` | 401 | 200 global enabled; disabled 404 | 200 incluso disabled | S → — → T `getTask/update`, relaciones enabled/dueDate → save | M método T anterior; `TaskServiceTest#updateValidatesStatusAndDueDate`; DB gap |
 | T-soft | DELETE `/tasks/{id}?hardDelete=false` | 401 | 204 enabled; disabled 404 | 204 | S → — → TaskService expresión permite soft, `getTask/delete` → enabled=false/save | M método T anterior; `TaskServiceTest#deleteSoftDisablesAndHardDeletes`; DB gap |
-| T-hard | DELETE `/tasks/{id}?hardDelete=true` | 401 | 403 ambos | 204 | S → **sin guarda controller** → **TaskService @PreAuthorize ADMIN para hard** → delete | Gap proxy real/HTTP: M mockea ITaskService y unitario directo no aplica proxy; no atribuirles prueba de esa guarda |
+| T-hard | DELETE `/tasks/{id}?hardDelete=true` | 401 | 403 ambos | 204 | S → **sin guarda controller** → **TaskService @PreAuthorize ADMIN para hard** → delete | N-task-hard añade proxy real/HTTP/DB para tarea enabled existente; M mockea ITaskService y unitario directo no aplica proxy. ANON delete, disabled/ausente y resto de variantes siguen gaps |
+
+N-task-hard usa MockMvc con filtros HTTP, decoder JWT, rol/estado/version DB y servicio
+Spring reales; no servidor TCP ni instancia directa para probar `@PreAuthorize`.
+Los bearer se emiten con `JwtService.issueTokens` sobre las cuentas persistidas;
+no se prueba login en este caso. El único mock del contexto es correo. La fixture
+tiene cinco cuentas, una empresa, un cliente y dos tareas; los snapshots proyectan
+todos sus campos persistidos y las FK, no tablas ajenas ni ausencia de llamadas save.
+La ejecución corresponde a una copia congelada y un único selector; no recertifica
+los otros métodos o sus resultados previos. La actualización posterior de esta
+metadata cambia el digest documental, sin modificar el test ejecutado ni constituir
+otra ronda. No se suman resultados históricos para afirmar 19/106 PASS actuales.
+Los seis warnings conocidos
+de Mockito/JDK-agent/CDS fueron no fatales; no se alteraron filtros ni budgets.
 
 Paginación compartida: índice base cero, tamaño default 10, máximo 1000; query
 requerida en search, trim y blank vacío. `M#pageableUsesZeroBasedIndexAndCapsRequestedSize`
 cubre cap/mapping; N-admin verifica conjuntos discriminantes y totalElements en DB.
-N-read contiene las assertions discriminantes, pero la ronda anterior recibió 429
-antes de completarlas. Se añadió un sufijo de identidad por método a username/email,
-sin modificar solicitudes, assertions, presupuestos ni consultas. La ejecución
-del estado corregido está pendiente: no se traslada el éxito de fuentes anteriores.
+La primera ronda reforzada de N-read recibió 429 antes de completar las assertions.
+Se añadió un sufijo de identidad por método a username/email, sin modificar
+solicitudes, assertions, presupuestos ni consultas. La ronda QA histórica del
+2026-10-12 completó los tres métodos corregidos en la fuente `2e314…` identificada
+arriba; ese resultado no certifica las lecturas en la fuente posterior `2dba0f…`
+ni tras esta actualización documental. No se traslada el éxito entre fuentes.
 Ninguno certifica todos los campos/joins/parámetros/sorts posibles. El presupuesto
 de búsqueda por usuario sigue activo y se comparte por identidad autenticada, no
 por UUID de fixture ni peer; no se modifica para validar estas lecturas.
@@ -189,5 +205,6 @@ dominio no atribuye resultados de negocio a recursos estáticos/documentación.
 
 Inventario, assertions existentes, ejecución nueva y gaps son categorías distintas.
 Las operaciones write/delete/relaciones y métricas detalle no quedan certificadas
-por el primer corte de lecturas. Ninguna cantidad de tests demuestra aislamiento
+por el primer corte de lecturas. N-task-hard acota sólo el hard delete de una tarea
+enabled existente; no certifica otros deletes, conflictos o toda la DB. Ninguna cantidad de tests demuestra aislamiento
 multiusuario inexistente ni sustituye una decisión de producto sobre ownership.

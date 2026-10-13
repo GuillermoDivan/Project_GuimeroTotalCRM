@@ -2,10 +2,13 @@ package com.Guimero.GestionTotal;
 
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
+import com.Guimero.GestionTotal.Controllers.TaskController;
 import com.Guimero.GestionTotal.Entities.*;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Repositories.*;
 import com.Guimero.GestionTotal.Security.JwtService;
+import com.Guimero.GestionTotal.Services.TaskService;
+import com.Guimero.GestionTotal.Services.Interfaces.ITaskService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Jwts;
@@ -14,16 +17,19 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
@@ -48,6 +54,8 @@ class AuthorizationContractIntegrationTest {
     @Autowired TaskRepository tasks;
     @Autowired PasswordEncoder passwords;
     @Autowired JwtService jwt;
+    @Autowired ITaskService taskService;
+    @Autowired TaskController taskController;
     @MockitoBean JavaMailSender mail;
 
     private User a, b, admin, unconfirmed, disabled;
@@ -120,6 +128,44 @@ class AuthorizationContractIntegrationTest {
     @Test void clientsReadListSearchAndPaginationAreGlobalWithEnabledVisibility() throws Exception { resourceReads("clients"); }
     @Test void companiesReadListSearchAndPaginationAreGlobalWithEnabledVisibility() throws Exception { resourceReads("companies"); }
     @Test void tasksReadListSearchAndPaginationAreGlobalWithEnabledVisibility() throws Exception { resourceReads("tasks"); }
+
+    @Test void taskHardDeleteThroughRealServiceProxyDeniesUsersAndPhysicallyDeletesForAdmin() throws Exception {
+        assertTrue(AopUtils.isAopProxy(taskService), "Method authorization requires the Spring service proxy");
+        assertEquals(TaskService.class, AopUtils.getTargetClass(taskService));
+        assertSame(taskService, ReflectionTestUtils.getField(taskController, "taskService"),
+                "HTTP must reach the same real proxy, not a mocked or directly instantiated service");
+
+        var company = company("matrixdelete", true);
+        var client = client("matrixdelete", b, company, true, "12345671");
+        var target = task("matrixdelete", client, b, true);
+        var survivor = task("matrixsurvivor", client, a, true);
+        var beforeAccounts = accountRows();
+        var beforeCompanies = companyRows();
+        var beforeClients = clientRows();
+        var beforeTasks = taskRows();
+        assertEquals(2, beforeTasks.size());
+
+        for (User actor : List.of(a, b)) {
+            var response = mvc.perform(bearer(delete("/api/tasks/{id}", target.getId()).param("hardDelete", "true"), actor));
+            denied(response, 403, "ACCESS_DENIED");
+            assertInstanceOf(AccessDeniedException.class, response.andReturn().getResolvedException(),
+                    "The denial must reach MVC from method security, not an early filter response");
+            assertEquals(beforeAccounts, accountRows());
+            assertEquals(beforeCompanies, companyRows());
+            assertEquals(beforeClients, clientRows());
+            assertEquals(beforeTasks, taskRows(), "Each denied DELETE must preserve fields, versions and foreign keys");
+        }
+
+        mvc.perform(bearer(delete("/api/tasks/{id}", target.getId()).param("hardDelete", "true"), admin))
+                .andExpect(status().isNoContent()).andExpect(content().string(""));
+        em.flush(); em.clear();
+        assertTrue(tasks.findById(target.getId()).isEmpty(), "Hard delete must remove the row, not only disable it");
+        assertTrue(tasks.findById(survivor.getId()).isPresent());
+        assertEquals(beforeTasks.stream().filter(row -> !row.get(0).equals(target.getId())).toList(), taskRows());
+        assertEquals(beforeAccounts, accountRows());
+        assertEquals(beforeCompanies, companyRows());
+        assertEquals(beforeClients, clientRows(), "Deleting a task must not cascade to its parent relations");
+    }
 
     @Test void responsibleUserFilterIsNotAnOwnershipGuard() throws Exception {
         var company = company("matrixcompany", true);
@@ -291,6 +337,21 @@ class AuthorizationContractIntegrationTest {
     }
     private String update(User value, String name, String password, RoleEnum role, Boolean enabled) throws Exception {
         return json.writeValueAsString(new UpdateUserDTO(name, value.getLastname(), value.getUsername(), value.getEmail(), password, role, enabled));
+    }
+    private List<List<Object>> taskRows() {
+        return rows("select t.id, t.title, t.description, t.dueDate, t.status, t.enabled, t.createdAt, t.updatedAt, "
+                + "t.client.id, t.assignedUser.id from Task t order by t.id");
+    }
+    private List<List<Object>> clientRows() {
+        return rows("select c.id, c.name, c.lastname, c.email, c.dni, c.dateOfBirth, c.phone, c.status, c.enabled, "
+                + "c.createdAt, c.updatedAt, c.company.id, c.responsibleUser.id from Client c order by c.id");
+    }
+    private List<List<Object>> companyRows() {
+        return rows("select c.id, c.name, c.cuit, c.email, c.phone, c.enabled, c.createdAt, c.updatedAt from Company c order by c.id");
+    }
+    private List<List<Object>> rows(String query) {
+        em.flush(); em.clear();
+        return em.createQuery(query, Object[].class).getResultList().stream().map(Arrays::asList).toList();
     }
     private MockHttpServletRequestBuilder bearer(MockHttpServletRequestBuilder request, User actor) {
         return request.with(value -> { value.setRemoteAddr(peer); return value; })
