@@ -23,6 +23,7 @@ The opt-in [local schema migration path](docs/local-schema-migrations.md) uses F
 From `backend/`: `mvnw.cmd spring-boot:run` and `mvnw.cmd test` (or `sh ./mvnw` on Linux).
 From `frontend/`: `npm ci`, `npm start`, `npm run build` and `npm test -- --watch=false`.
 For isolated validation (backend default/H2/process, MySQL IT, frontend coverage/build, nine browser mocks and two real H2 browser cases), see the bilingual [local validation runbook](docs/local-validation.md). Preparation is explicit; the runner never installs global tools or reuses unrelated servers.
+For read-only worktree/index and locally reachable history auditing, see the bilingual [local secret audit](docs/local-secret-audit.md): pinned portable Gitleaks, projected reports and explicit incomplete coverage, without automatic remediation.
 Frontend: `http://localhost:4200`; API: `http://localhost:8080/api`; Swagger: `/swagger-ui/index.html`; OpenAPI: `/v3/api-docs`.
 
 ---
@@ -84,6 +85,7 @@ URLs locales:
 ## Funcionalidad actual
 
 La [guía bilingüe de validación local](docs/local-validation.md) documenta preparación explícita y comandos por capa: default/H2/proceso, MySQL IT, cobertura/build frontend, 9 mocks y 2 browser reales H2. El runner conserva gates81%, informes privados y cleanup de recursos propios, sin instalar herramientas globales ni reutilizar servidores ajenos.
+La [auditoría local de secretos](docs/local-secret-audit.md) documenta lectura de worktree/índice e historia local alcanzable con Gitleaks portable fijado, reports proyectados y cobertura incompleta explícita, sin remediación automática.
 
 El frontend expone login, registro y un dashboard protegido con vistas de clientes, usuarios, empresas y tareas. El backend ofrece autenticación JWT y CRUD para esos cuatro recursos, además de búsquedas.
 

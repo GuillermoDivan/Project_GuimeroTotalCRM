@@ -1,0 +1,4 @@
+/config/secret-audit/pin.json text eol=lf
+/config/secret-audit/strict.toml text eol=lf
+/config/secret-audit/stdin.toml text eol=lf
+/config/secret-audit/LICENSE text eol=lf
