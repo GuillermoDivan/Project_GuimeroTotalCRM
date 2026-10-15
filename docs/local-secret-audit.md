@@ -18,6 +18,8 @@ Static checked-in configs preserve **222 upstream rules +3 JWT/SMTP rules**, wit
 
 ```text
 node --test scripts/secret-audit.test.mjs
+node --test scripts/secret-audit-operation.test.mjs
+node --test scripts/secret-audit-native.test.mjs
 node scripts/secret-audit.mjs audit
 node scripts/secret-audit.mjs worktree
 node scripts/secret-audit.mjs history
@@ -30,6 +32,14 @@ Public worktree inventory includes **all tracked files, even ignored/generated o
 Git objects are read with a direct binary-framed `cat-file --batch`, checking declared length, separator, type, count and SHA-1. Eligible blob and commit/tag text is scanned in memory; trees provide associations and path rules, without following links. Objects over the buffer bound are streamed for hash/framing verification without retaining a payload; their exact sizes, skipped types and FILE_TOO_LARGE reason remain accounted as incomplete, including trees whose associations cannot be reconstructed. No checkout, raw snapshot, extraction or raw temporary input file is created. Exact input bytes may reuse a verified engine result within one operation, while keeping source occurrences distinct.
 
 ### Results and privacy
+
+The coordinator deliberately runs **one engine at a time**. A streaming `cat-file` may coexist with it under the same operation owner, cancellation/deadline and shared quotas. There is no parallel-engine speedup claim. Admission stops irreversibly on fatal transport, parser, redaction, quota or closure failure; known unsupported coverage remains incomplete. Reads are bounded before allocation and check file identity/length/EOF before and after. Initial source anchors are immutable: a later worktree read cannot replace their expected digest.
+
+Transport bytes have a separate cumulative **256 MiB** budget; retained raw output is **16 MiB combined**, including closed results awaiting parsing. Coordinator memory has a conservative logical **256 MiB** quota covering buffers, inventories, parsed results, cache and serialization; this is not an OS/V8 RSS guarantee. All child processes, including ACL, version and Git controls, belong to the operation. Missing close or unfinished I/O remains uncertain; a late completion can release its own credit once without rewriting a sealed outcome. Cancellation waits at most five seconds jointly for owned closure observations, without claiming universal process reaping or interruptible filesystem I/O.
+
+Cache hits require complete byte equality in RAM and a closed, fully validated engine result. Every occurrence is reprojected for its consumer, retaining duplicates and distinct source/object associations. Cache capacity may decline an optional entry, never a scan. Projected findings keep the same public schema. Receipt production rejects an oversized JSON document before stringification, and the consumer applies combined read/parse quotas rather than one memory budget per file. The namespace activation cutoff below also applies to the coordinator timer and signal bridge.
+
+The operation tests distinguish mocks from owned Node controls. The native test is a finite synthetic corpus and four-source integration exercise, not an audit of project secrets. It uses no raw temporary input or Git commits. `node scripts/secret-audit-native.test.mjs --preflight` only checks the fixed asset hashes/sizes and source binding, without engine or version calls. Run each test command explicitly; do not retry a failed native campaign merely to improve timing.
 
 - **0**: no unresolved findings within the completed declared scope; not a universal guarantee.
 - **1**: findings require review; detection is not proof of a live credential or exposure.
@@ -50,6 +60,14 @@ Do not paste credentials or report source material into terminals, tickets or pu
 El runner local Node utiliza **Gitleaks 8.30.1 Windows x64, MIT**, con **Node 24.14.1**, **Git 2.56.0.windows.2** y repositorios Git SHA-1. No instala herramientas globales, modifica PATH/Git/credenciales/configuración de aplicación, hace fetch ni contacta proveedores. Preparar el portable oficial y conservar su licencia en la caché local indicada arriba; verificar ZIP, ejecutable y configuración con los digests fijados. El audit no descarga ni regenera configs.
 
 Las configs estáticas conservan **222 reglas oficiales +3 JWT/SMTP**, sin allowlist ni baseline. La variante stdin amplía cuatro restricciones de path de contenido; la regla sólo-path PKCS#12 se contrasta aparte sobre nombres originales sólo en RAM.
+
+El coordinador ejecuta deliberadamente **un engine por vez**. Puede coexistir un `cat-file` streaming bajo el mismo owner, cancelación, deadline y cuotas; no se promete aceleración por motores paralelos. Fallo fatal de transporte/parser/redacción/cuota/cierre detiene irreversiblemente la admisión. Las limitaciones de cobertura siguen INCOMPLETE. Las lecturas acotadas verifican identidad/tamaño/EOF antes y después; los anchors iniciales son inmutables y una lectura posterior del worktree no reemplaza el digest esperado.
+
+Además del contenido lógico por fuente, transporte tiene **256 MiB acumulados**, raw retenido **16 MiB combinados** —también resultados cerrados sin parsear— y memoria lógica del coordinador **256 MiB** para buffers/inventarios/resultados/cache/serialización. No garantiza RSS de OS/V8. ACL/VERSION/Git pertenecen al mismo owner. Cierre o I/O no observado conserva incertidumbre y crédito; una terminación tardía libera una vez sin reescribir el resultado sellado. La observación secundaria de cierres es conjunta, hasta cinco segundos; no promete reap universal ni interrupción de I/O de archivos.
+
+Cache exige igualdad exacta de bytes en RAM y resultado completo/cerrado/validado; reproyecta todas las ocurrencias por consumidor sin perder duplicados/procedencias. Falta de espacio puede omitir insertar cache, nunca omitir scan. El schema público de findings se conserva. Productor rechaza JSON sobredimensionado antes de stringify; lector limita memoria combinada de bytes/decodes/objetos/relecturas. El corte de activación descrito abajo también rige timer y señales del owner.
+
+Los tests de operación separan mocks de hijos Node propios; el test nativo es corpus sintético e integración de cuatro fuentes, no auditoría de secretos del proyecto. No crea inputs raw temporales ni commits Git. `node scripts/secret-audit-native.test.mjs --preflight` sólo contrasta hashes/tamaños de assets fijos y binding de fuente, sin ENGINE ni VERSION. Ejecutar explícitamente los tres comandos de tests de arriba; no repetir campañas fallidas para mejorar tiempos.
 
 Desde la raíz, ejecutar los mismos comandos de la sección inglesa:
 

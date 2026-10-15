@@ -22,7 +22,7 @@ const safeBytes = bytes => check(sentinels.every(value => !bytes.includes(value)
 const ids = session();
 const context = { source: 'SYNTHETIC', inputId: ids.id('test', 'input') };
 const rules = new Set(['crm-smtp-password-assignment', 'crm-jwt-secret-assignment', 'crm-jwt-compact', 'jwt', 'generic-api-key']);
-const rawFinding = extra => ({ RuleID: 'crm-smtp-password-assignment', Secret: 'REDACTED', StartLine: 1,
+const rawFinding = extra => ({ RuleID: 'crm-smtp-password-assignment', Secret: 'REDACTED', StartLine: 1, EndLine: 1, StartColumn: 1, EndColumn: 12,
   File: secret, SymlinkFile: email, Description: body, Fingerprint: secret, Message: email, Author: body,
   Match: `REDACTED ${secret}`, Line: email, Fragment: { Raw: body }, Tags: [secret], Link: email, ...extra });
 const report = rows => Buffer.from(JSON.stringify(rows));
@@ -510,9 +510,13 @@ safeTest('receipt consumer rejects corruption bindings incomplete sets and fixtu
     const realBranch = await readReceiptOutcome(run, 'audit'); check(realBranch.exit === 1 && realBranch.provenance === 'REAL_LOCAL_RUN');
     await rejects(() => readReceiptOutcome(run, 'audit', 'fixture'), 'RECEIPT_REJECTED');
   } finally { await restore(); }
-  const helper = path.join(root, 'openspec/changes/crm-052-secret-audit-log-privacy/evidence-helper.mjs');
+  // Versionable export exercised in a separate Node consumer. Its process exit
+  // means successful reading, not outcome.exit (which remains 1/2).
+  const helper = `import {readReceiptOutcome} from ${JSON.stringify(new URL('./secret-audit-core.mjs', import.meta.url).href)};
+    const a=process.argv.slice(1); try { if(a.length!==3) throw 0; const o=await readReceiptOutcome(...a);
+    console.log(JSON.stringify({code:'RUN_OUTCOME',...o})); } catch { console.error('EVIDENCE_HELPER_FAILED_SAFE'); process.exitCode=2; }`;
   for (const [args, success] of [[[run, 'audit', 'fixture'], true], [[run, 'audit'], false], [[run], false]]) {
-    const result = await capture(process.execPath, [helper, ...args]);
+    const result = await capture(process.execPath, ['--input-type=module', '-e', helper, ...args]);
     check(result.exit === (success ? 0 : 2)); safeBytes(result.stdout.toString()); safeBytes(result.stderr.toString());
     if (success) { const output = JSON.parse(result.stdout); check(output.code === 'RUN_OUTCOME' && output.exit === 1 && output.provenance === 'SYNTHETIC_FIXTURE'); }
     else check(!result.stdout.length && result.stderr.toString().trim() === 'EVIDENCE_HELPER_FAILED_SAFE');

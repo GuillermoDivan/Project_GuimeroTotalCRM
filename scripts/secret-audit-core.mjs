@@ -1,88 +1,34 @@
-import { spawn } from 'node:child_process';
-import { readFile, writeFile, rename, mkdir, readdir, lstat, realpath, open, unlink } from 'node:fs/promises';
+import { writeFile, rename, mkdir, opendir, lstat, realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { TextDecoder } from 'node:util';
+import { OperationOwner, AuditFault, safeCode, limits, codes as CODES, environment, cancelOwned, serialize, parseBytes } from './secret-audit-operation.mjs';
+export { OperationOwner, AuditFault, safeCode, limits, environment, cancelOwned } from './secret-audit-operation.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CONFIG = path.join(ROOT, 'config/secret-audit');
 const CACHE = path.join(ROOT, 'reports/tool-cache/gitleaks/8.30.1/windows-x64');
 const PIN_HASH = '714f94ad49b430c1ecf312b2fd43e76d41f765d47e6fad2a89aa1644db4afdd9';
-export const limits = Object.freeze({ commandMs: 30000, engineMs: 120000, totalMs: 600000,
-  outputBytes: 16 * 1024 * 1024, objectBytes: 16 * 1024 * 1024, inputBytes: 96000, totalBytes: 256 * 1024 * 1024 });
 const SOURCES = new Set(['PUBLIC', 'PRIVATE', 'INDEX', 'HISTORY', 'SYNTHETIC']);
-const CODES = new Set(['INVALID_MODE', 'UNSUPPORTED_RUNTIME', 'PIN_MISMATCH', 'CONFIG_MISMATCH', 'LICENSE_MISMATCH',
-  'PATH_REJECTED', 'LINK_REJECTED', 'FILE_CHANGED', 'FILE_NOT_REGULAR', 'FILE_MISSING', 'FILE_TOO_LARGE',
-  'DESTINATION_NOT_PRIVATE', 'DESTINATION_TRACKED', 'DESTINATION_NOT_IGNORED', 'REPORT_RESERVATION_FAILED', 'PERSIST_FAILED',
-  'SPAWN_FAILED', 'PROCESS_IO_FAILED', 'PROCESS_TIMEOUT', 'PROCESS_OUTPUT_LIMIT', 'PROCESS_EXIT', 'PROCESS_CLOSURE_UNVERIFIED',
-  'CANCELLED', 'TOTAL_BUDGET', 'TOTAL_BYTES_LIMIT', 'UTF8_INVALID', 'BINARY_CONTENT', 'ARCHIVE_CONTENT', 'ENCODED_LAYER_UNASSESSED',
-  'ENGINE_JSON_INVALID', 'ENGINE_REDACTION_FAILED', 'ENGINE_DIAGNOSTIC_UNCLASSIFIED', 'ENGINE_PARTIAL', 'UNKNOWN_RULE',
-  'ENGINE_EXIT_MISMATCH', 'ENGINE_COORDINATES_INVALID', 'PRIVACY_PROBE_FAILED', 'GIT_IDENTITY_FAILED', 'GIT_FORMAT_UNSUPPORTED',
-  'GIT_INVENTORY_INVALID', 'GIT_SHALLOW', 'GIT_PROMISOR', 'GIT_REPLACEMENTS', 'GIT_GRAFTS', 'GIT_ALTERNATES',
-  'GIT_SNAPSHOT_CHANGED', 'GIT_MISSING_OBJECT', 'GIT_BATCH_INVALID', 'GIT_OBJECT_HASH_MISMATCH', 'GIT_TREE_INVALID',
-  'GITLINK_NOT_SCANNED', 'INDEX_UNMERGED', 'SOURCE_UNSTABLE', 'RECEIPT_REJECTED', 'UNEXPECTED_FAILURE']);
-export class AuditFault extends Error { constructor(code) { super(CODES.has(code) ? code : 'UNEXPECTED_FAILURE'); this.code = this.message; } }
-export const safeCode = error => error instanceof AuditFault && CODES.has(error.code) ? error.code : 'UNEXPECTED_FAILURE';
 const fault = code => { throw new AuditFault(code); };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const oidOK = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
-const children = new Set();
-let cancelled = false;
-export function cancelOwned() { cancelled = true; for (const child of children) child.kill(); }
 const utf8 = bytes => { try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { fault('UTF8_INVALID'); } };
 export function session() {
   const key = randomBytes(32);
   return { id: (domain, bytes) => createHmac('sha256', key).update(`secret-audit/${domain}\0`).update(bytes).digest('hex'),
+    stream: domain => createHmac('sha256', key).update(`secret-audit/${domain}\0`),
     destroy: () => key.fill(0) };
 }
-export function environment() {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(SystemRoot|WINDIR|PATH|PATHEXT|OS)$/i.test(k)));
-  // Explicit process-local read-only settings; no inherited Git/provider/tool configuration.
-  Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
-    GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' });
-  return env;
-}
-
 // Raw buffers returned here are private transport only, never process records or diagnostics.
-export async function capture(executable, args, { cwd = ROOT, input, timeout = limits.commandMs,
-  cap = limits.outputBytes, env = environment(), onRecord = () => {}, label = 'PROBE' } = {}) {
-  const started = Date.now();
-  let child;
-  try { child = spawn(executable, args, { cwd, env, shell: false, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }); }
-  catch { fault('SPAWN_FAILED'); }
-  children.add(child);
-  const chunks = [], errors = [];
-  let outSize = 0, errSize = 0, code, closed = false, exit = null;
-  const fail = reason => { code ??= reason; child.kill(); };
-  const append = (list, bytes, stderr) => {
-    if (stderr) errSize += bytes.length; else outSize += bytes.length;
-    if (outSize + errSize > cap) { fail('PROCESS_OUTPUT_LIMIT'); return; }
-    list.push(Buffer.from(bytes));
-  };
-  let fallback;
-  const done = new Promise(resolve => {
-    child.on('error', () => fail('SPAWN_FAILED'));
-    child.stdout.on('data', bytes => append(chunks, bytes, false));
-    child.stderr.on('data', bytes => append(errors, bytes, true));
-    child.stdout.on('error', () => fail('PROCESS_IO_FAILED'));
-    child.stderr.on('error', () => fail('PROCESS_IO_FAILED'));
-    child.stdin.on('error', () => fail('PROCESS_IO_FAILED'));
-    child.on('close', status => { closed = true; exit = status; resolve(); });
-    fallback = setTimeout(() => { fail('PROCESS_TIMEOUT'); fallback = setTimeout(resolve, 5000); }, timeout);
-  });
-  try { child.stdin.end(input); } catch { fail('PROCESS_IO_FAILED'); }
-  await done; clearTimeout(fallback);
-  if (closed) children.delete(child); else code = 'PROCESS_CLOSURE_UNVERIFIED';
-  if (cancelled) code = 'CANCELLED';
-  const record = { label: ['GIT', 'ENGINE', 'ACL', 'VERSION', 'PROBE'].includes(label) ? label : 'PROBE',
-    durationMs: Date.now() - started, exit: Number.isInteger(exit) && exit >= 0 && exit <= 255 ? exit : null,
-    stdoutBytes: outSize, stderrBytes: errSize, closed, errorCode: code ?? null };
-  onRecord(record);
-  const stdout = Buffer.concat(chunks), stderr = Buffer.concat(errors);
-  for (const chunk of [...chunks, ...errors]) chunk.fill(0);
-  if (code) { stdout.fill(0); stderr.fill(0); fault(code); }
-  return { stdout, stderr, exit, closed, record };
+export async function capture(executable, args, { owner, cwd = ROOT, ...options } = {}) {
+  const local = owner ?? new OperationOwner();
+  try {
+    const result = await local.capture(executable, args, { cwd, ...options });
+    if (!owner) { local.dispose(); const dispose = result.dispose; result.dispose = () => { dispose(); }; }
+    return result;
+  } catch (e) { if (!owner) local.dispose(); throw e; }
 }
 
 function relativeOK(relative) {
@@ -110,47 +56,49 @@ async function present(relative) {
   try { await lstat(path.join(ROOT, relative)); return true; }
   catch (error) { if (error.code === 'ENOENT') return false; fault('PATH_REJECTED'); }
 }
-async function sourceBytes(relative) {
-  let handle;
-  try {
-    const file = await owned(relative);
-    const before = await lstat(file);
-    if (!before.isFile()) fault('FILE_NOT_REGULAR');
-    if (before.size > limits.objectBytes) fault('FILE_TOO_LARGE');
-    handle = await open(file, 'r');
-    const bytes = await handle.readFile(), stat = await handle.stat(), after = await lstat(await owned(relative));
-    if (stat.ino !== before.ino || stat.size !== before.size || after.ino !== before.ino || after.size !== before.size ||
-        after.mtimeMs !== before.mtimeMs || bytes.length !== before.size) { bytes.fill(0); fault('FILE_CHANGED'); }
-    return bytes;
-  } catch (error) { if (error instanceof AuditFault) throw error; fault(error.code === 'ENOENT' ? 'FILE_MISSING' : 'PATH_REJECTED'); }
-  finally { if (handle) try { await handle.close(); } catch { fault('PROCESS_CLOSURE_UNVERIFIED'); } }
+export async function sourceBytes(relative, owner) {
+  const local = owner ?? new OperationOwner();
+  try { return (await local.read(await owned(relative), { resolvePath: () => owned(relative) })).bytes; }
+  finally { if (!owner) local.dispose(); }
+}
+
+export function parsePin(owner, bytes, parse = JSON.parse) {
+  if (sha(bytes) !== PIN_HASH) fault('PIN_MISMATCH');
+  owner.retain(8 * bytes.length + 32768); // decode + parsed pin/rules coexist with bytes
+  return parse(utf8(bytes));
 }
 
 export async function verifyAssets(onRecord = () => {}) {
+  const owner = onRecord.owner ?? new OperationOwner(), standalone = !onRecord.owner;
+  try {
   if (process.platform !== 'win32' || process.arch !== 'x64' || process.version !== 'v24.14.1') fault('UNSUPPORTED_RUNTIME');
-  const pinBytes = await sourceBytes('config/secret-audit/pin.json');
-  if (sha(pinBytes) !== PIN_HASH) fault('PIN_MISMATCH');
-  const pin = JSON.parse(utf8(pinBytes)); pinBytes.fill(0);
-  for (const [relative, expected] of [
+  const pinBytes = await sourceBytes('config/secret-audit/pin.json', owner);
+  let pin;
+  try { pin = parsePin(owner, pinBytes); } finally { owner.release(pinBytes); }
+  const spec = [['config/secret-audit/pin.json', PIN_HASH],
     ['config/secret-audit/strict.toml', pin.strictSha256], ['config/secret-audit/stdin.toml', pin.stdinSha256],
     ['config/secret-audit/LICENSE', pin.licenseSha256], ['reports/tool-cache/gitleaks/8.30.1/windows-x64/LICENSE', pin.licenseSha256],
     ['reports/tool-cache/gitleaks/8.30.1/windows-x64/official.toml', pin.officialSha256],
-    ['reports/tool-cache/gitleaks/8.30.1/windows-x64/gitleaks_8.30.1_windows_x64.zip', pin.zipSha256]]) {
-    const bytes = await sourceBytes(relative); const matches = sha(bytes) === expected; bytes.fill(0);
-    if (!matches) fault('CONFIG_MISMATCH');
-  }
-  // The executable exceeds the source-buffer cap; stream its digest through the file handle.
+    ['reports/tool-cache/gitleaks/8.30.1/windows-x64/gitleaks_8.30.1_windows_x64.zip', pin.zipSha256],
+    ['reports/tool-cache/gitleaks/8.30.1/windows-x64/gitleaks.exe', pin.exeSha256]];
+  const readSet = async () => {
+    const proofs = [];
+    for (const [relative, expected] of spec) {
+      const p = await owner.read(await owned(relative), { digestOnly: true, resolvePath: () => owned(relative) });
+      if (p.sha256 !== expected) fault('PIN_MISMATCH'); proofs.push({ size: p.size, sha256: p.sha256, metadata: p.metadata });
+    }
+    return proofs;
+  };
+  const before = await readSet();
   const exe = await owned('reports/tool-cache/gitleaks/8.30.1/windows-x64/gitleaks.exe');
-  const exeHash = createHash('sha256');
-  const handle = await open(exe, 'r');
-  try { for await (const bytes of handle.createReadStream({ autoClose: false })) { exeHash.update(bytes); bytes.fill(0); } }
-  finally { await handle.close(); }
-  if (exeHash.digest('hex') !== pin.exeSha256) fault('PIN_MISMATCH');
-  const version = await capture(exe, ['--version'], { onRecord, label: 'VERSION' });
+  const version = await capture(exe, ['--version'], { owner, onRecord, label: 'VERSION' });
   const good = version.exit === 0 && utf8(version.stdout).trim() === 'gitleaks version 8.30.1' && !version.stderr.length;
-  version.stdout.fill(0); version.stderr.fill(0);
+  version.dispose();
   if (!good) fault('PIN_MISMATCH');
-  return { pin, exe, rules: new Set(pin.ruleIds) };
+  const after = await readSet();
+  if (JSON.stringify(before) !== JSON.stringify(after)) fault('FILE_CHANGED');
+  return { pin, exe, rules: new Set(pin.ruleIds), proofs: before };
+  } finally { if (standalone) owner.dispose(); }
 }
 
 // Content recognition is a transport guard, NOT a replacement secret detector.
@@ -197,7 +145,7 @@ export function projectReport(bytes, context, rules, ids) {
   let findings;
   try { findings = JSON.parse(utf8(bytes)); } catch { fault('ENGINE_JSON_INVALID'); }
   if (!Array.isArray(findings) || findings.length > 10000) fault('ENGINE_JSON_INVALID');
-  const projected = [], issues = new Set();
+  const projected = [], template = [], issues = new Set();
   for (let ordinal = 0; ordinal < findings.length; ordinal++) {
     const finding = findings[ordinal];
     if (!finding || typeof finding !== 'object' || Array.isArray(finding)) fault('ENGINE_JSON_INVALID');
@@ -207,6 +155,9 @@ export function projectReport(bytes, context, rules, ids) {
     if (finding.Secret !== 'REDACTED' && !(rule === 'pkcs12-file' && finding.Secret === '')) fault('ENGINE_REDACTION_FAILED');
     const line = Number.isInteger(finding.StartLine) && finding.StartLine >= 0 && finding.StartLine <= 1000000 ? finding.StartLine : null;
     if (line === null) issues.add('ENGINE_COORDINATES_INVALID');
+    const coords = [finding.StartLine, finding.EndLine, finding.StartColumn, finding.EndColumn];
+    if (!coords.every(n => Number.isSafeInteger(n) && n >= 0 && n <= 1000000) || coords[0] > coords[1] || (coords[0] === coords[1] && coords[2] > coords[3])) issues.add('ENGINE_COORDINATES_INVALID');
+    template.push({ ruleId: rule, coords: coords.map(n => Number.isSafeInteger(n) && n >= 0 && n <= 1000000 ? n : null) });
     // No spreads, raw metadata, secret/match/fragment, paths, refs or engine error strings.
     projected.push({ source: context.source, inputId: context.inputId,
       detectionId: ids.id('detection', `${context.source}\0${context.inputId}\0${ordinal}\0${rule}\0${line}`),
@@ -215,22 +166,39 @@ export function projectReport(bytes, context, rules, ids) {
       classification: 'UNKNOWN', reason: context.source === 'PRIVATE' ? 'PRIVATE_CONFIGURATION_PRESENCE_NOT_EXPOSURE' : 'REVIEW_REQUIRED', secretFingerprint: null,
       materialFingerprint: null, correlationReason: 'REDACTED_MATERIAL_NOT_AVAILABLE' });
   }
-  return { findings: projected, issues: [...issues] };
+  return { findings: projected, issues: [...issues], template };
 }
-export async function scanText(bytes, context, assets, ids, { cwd, onRecord = () => {}, run = capture, variant = 'stdin' } = {}) {
-  const reason = contentReason(bytes);
-  if (reason) return { findings: [], issues: [reason], completed: false, engineStarted: false };
+export function replayTemplate(template, context, ids) {
+  return template.map((f, ordinal) => ({ source: context.source, inputId: context.inputId,
+    detectionId: ids.id('detection', `${context.source}\0${context.inputId}\0${ordinal}\0${f.ruleId}\0${f.coords[0]}`),
+    ruleId: f.ruleId, unknownRuleId: null, objectOid: oidOK(context.objectOid) ? context.objectOid : null, line: f.coords[0],
+    classification: 'UNKNOWN', reason: context.source === 'PRIVATE' ? 'PRIVATE_CONFIGURATION_PRESENCE_NOT_EXPOSURE' : 'REVIEW_REQUIRED',
+    secretFingerprint: null, materialFingerprint: null, correlationReason: 'REDACTED_MATERIAL_NOT_AVAILABLE' }));
+}
+export async function scanText(bytes, context, assets, ids, { cwd, onRecord = () => {}, run = capture, variant = 'stdin', owner = onRecord.owner, chunkBytes } = {}) {
   if (!['stdin', 'strict'].includes(variant)) fault('CONFIG_MISMATCH');
-  const result = await run(assets.exe, engineArgs(path.join(CONFIG, `${variant}.toml`)),
-    { cwd, input: bytes, timeout: limits.engineMs, label: 'ENGINE', onRecord });
+  const standalone = !owner; owner ??= new OperationOwner();
+  let result, parseRelease, parsing = false;
   try {
+    if (bytes.length > limits.inputBytes) return { findings: [], issues: ['FILE_TOO_LARGE'], completed: false, engineStarted: false };
+    const contentLease = owner.lease(4 * bytes.length + 8192); let reason;
+    try { reason = contentReason(bytes); } finally { contentLease(); }
+    if (reason) return { findings: [], issues: [reason], completed: false, engineStarted: false };
+    result = await run(assets.exe, engineArgs(path.join(CONFIG, `${variant}.toml`)),
+      { cwd, input: bytes, timeout: limits.engineMs, label: 'ENGINE', onRecord, owner, chunkBytes });
+    if (!result.closed) fault('PROCESS_CLOSURE_UNVERIFIED');
+    if (result.record && (result.record.sentBytes !== bytes.length || !result.record.eof)) fault('ENGINE_PARTIAL');
     if (![0, 10].includes(result.exit)) fault('PROCESS_EXIT');
+    if (owner) { owner.guard(); if (owner.parseHeld) owner.fail('ENGINE_JSON_INVALID'); owner.parseHeld++; parsing = true;
+      parseRelease = owner.lease(8 * (result.stdout.length + result.stderr.length) + 32 * 1024 * 1024); }
     const projected = projectReport(result.stdout, context, assets.rules, ids);
     const diagnostic = diagnosticReason(result.stderr, result.exit, projected.findings.length, bytes.length);
     if (diagnostic) projected.issues.push(diagnostic);
     if ((result.exit === 10) !== (projected.findings.length > 0)) projected.issues.push('ENGINE_EXIT_MISMATCH');
-    return { findings: projected.findings, issues: projected.issues, completed: projected.issues.length === 0, engineStarted: true };
-  } finally { result.stdout.fill(0); result.stderr.fill(0); }
+    const rowsRelease = owner.lease(projected.findings.length * 2048 + 1024);
+    return { findings: projected.findings, template: projected.template, issues: projected.issues, completed: projected.issues.length === 0, engineStarted: true, dispose: rowsRelease };
+  } catch (e) { owner?.stop(safeCode(e)); throw e; }
+  finally { if (parsing) owner.parseHeld--; parseRelease?.(); if (result) { result.stdout.fill(0); result.stderr.fill(0); result.dispose?.(); } if (standalone) owner.dispose(); }
 }
 
 // Only synthetic fixtures with exact input AND provenance may be classified here.
@@ -246,43 +214,47 @@ export function classifySynthetic(result, bytes, registered, inputId, classifica
 }
 
 class BytesReader {
-  constructor(stream) { this.iterator = stream[Symbol.asyncIterator](); this.buffer = Buffer.alloc(0); }
+  constructor(stream, owner, onBytes) { this.iterator = stream[Symbol.asyncIterator](); this.buffer = Buffer.alloc(0); this.owner = owner; this.onBytes = onBytes; }
+  async next() {
+    const next = await this.owner.wait(this.iterator.next()); this.owner.guard();
+    this.release?.(); this.release = null;
+    if (!next.done) { this.owner.account(next.value.length); this.release = this.owner.lease(next.value.length, true); this.buffer = next.value; this.onBytes(next.value.length); }
+    return next;
+  }
   async take(n) {
-    const parts = [];
-    let remaining = n;
-    while (remaining) {
+    const bytes = this.owner.buffer(n, true); let remaining = n;
+    try { while (remaining) {
       if (!this.buffer.length) {
-        let timer;
-        const next = await Promise.race([this.iterator.next(), new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new AuditFault('PROCESS_TIMEOUT')), limits.commandMs); timer.unref();
-        })]).finally(() => clearTimeout(timer));
+        const next = await this.next();
         if (next.done) fault('GIT_BATCH_INVALID');
-        this.buffer = next.value;
       }
       const size = Math.min(remaining, this.buffer.length);
-      parts.push(Buffer.from(this.buffer.subarray(0, size)));
+      this.owner.guard(); this.buffer.copy(bytes, n - remaining, 0, size);
       this.buffer = this.buffer.subarray(size); remaining -= size;
     }
-    const bytes = Buffer.concat(parts); for (const part of parts) part.fill(0); return bytes;
+    return bytes; } catch (e) { this.owner.release(bytes); throw e; }
   }
   async line() {
     const bytes = [];
     while (bytes.length <= 128) {
       const one = await this.take(1);
-      if (one[0] === 10) return Buffer.from(bytes).toString('ascii');
-      bytes.push(one[0]);
+      const c = one[0]; this.owner.release(one);
+      if (c === 10) return String.fromCharCode(...bytes);
+      bytes.push(c);
     }
     fault('GIT_BATCH_INVALID');
   }
   async eof() {
     if (this.buffer.length) return false;
-    return (await this.iterator.next()).done === true;
+    return (await this.next()).done === true;
   }
+  dispose() { this.release?.(); this.release = null; this.buffer = Buffer.alloc(0); }
 }
 // Exported parser is exercised with binary/chunked mock transports before real history.
-export async function parseBatch(stream, requested, onObject, request = async () => {}) {
-  const reader = new BytesReader(stream);
+export async function parseBatch(stream, requested, onObject, request = async () => {}, owner, onBytes = () => {}) {
+  const local = owner ?? new OperationOwner(), reader = new BytesReader(stream, local, onBytes);
   const counts = { objects: 0, bytes: 0, blob: 0, tree: 0, commit: 0, tag: 0 };
+  try {
   for (const expected of requested) {
     if (!oidOK(expected)) fault('GIT_INVENTORY_INVALID');
     await request(expected);
@@ -292,25 +264,29 @@ export async function parseBatch(stream, requested, onObject, request = async ()
     if (!match || match[1] !== expected) fault('GIT_BATCH_INVALID');
     const type = match[2], size = Number(match[3]);
     if (!Number.isSafeInteger(size) || size > limits.totalBytes || counts.bytes + size > limits.totalBytes) fault('TOTAL_BYTES_LIMIT');
-    const hash = createHash('sha1').update(`${type} ${size}\0`), pieces = [];
+    const hash = createHash('sha1').update(`${type} ${size}\0`);
+    const payload = size <= limits.objectBytes ? local.buffer(size, true) : null;
+    try {
     for (let remaining = size; remaining > 0;) {
       const bytes = await reader.take(Math.min(65536, remaining)); hash.update(bytes);
-      if (size <= limits.objectBytes) pieces.push(bytes); else bytes.fill(0);
+      if (payload) bytes.copy(payload, size - remaining);
       remaining -= bytes.length;
+      local.release(bytes);
     }
     const separator = await reader.take(1);
-    if (separator[0] !== 10) fault('GIT_BATCH_INVALID');
+    const validSeparator = separator[0] === 10; local.release(separator);
+    if (!validSeparator) fault('GIT_BATCH_INVALID');
     if (hash.digest('hex') !== expected) fault('GIT_OBJECT_HASH_MISMATCH');
     counts.objects++; counts.bytes += size; counts[type]++;
-    const payload = size <= limits.objectBytes ? Buffer.concat(pieces) : null;
-    for (const bytes of pieces) bytes.fill(0);
-    try { await onObject({ oid: expected, type, size, bytes: payload }); }
-    finally { payload?.fill(0); }
+    await onObject({ oid: expected, type, size, bytes: payload }); local.guard();
+    } finally { local.release(payload); }
   }
   if (!(await reader.eof())) fault('GIT_BATCH_INVALID');
   return counts;
+  } finally { reader.dispose(); if (!owner) local.dispose(); }
 }
-export function parseTree(bytes) {
+export function parseTree(bytes, owner) {
+  owner?.retain(16 * bytes.length + 1024);
   const entries = [];
   let offset = 0;
   while (offset < bytes.length) {
@@ -327,15 +303,16 @@ export function parseTree(bytes) {
 
 const gitArgs = args => ['--no-optional-locks', '-c', 'core.fsmonitor=false', '-c', 'gc.auto=0', ...args];
 async function git(args, onRecord, allowed = [0], input) {
-  const result = await capture('git', gitArgs(args), { input, onRecord, label: 'GIT' });
+  const result = await capture('git', gitArgs(args), { input, onRecord, label: 'GIT', owner: onRecord?.owner });
   if (!allowed.includes(result.exit) || result.stderr.length) {
     result.stdout.fill(0); result.stderr.fill(0); fault('PROCESS_EXIT');
   }
-  result.stderr.fill(0); return { bytes: result.stdout, exit: result.exit };
+  result.stderr.fill(0); return { bytes: result.stdout, exit: result.exit, dispose: result.dispose };
 }
 async function queryText(args, onRecord, allowed) {
   const result = await git(args, onRecord, allowed);
-  try { return { text: utf8(result.bytes), exit: result.exit }; } finally { result.bytes.fill(0); }
+  try { onRecord?.owner?.retain(128 * result.bytes.length + 1024); return { text: utf8(result.bytes), exit: result.exit }; }
+  finally { result.dispose(); }
 }
 export async function inventory(onRecord, ids, query = queryText) {
   const gitVersion = (await query(['--version'], onRecord)).text.trim();
@@ -373,7 +350,10 @@ export async function inventory(onRecord, ids, query = queryText) {
   const privateFiles = [], privateExcluded = { nonTargetEntries: 0, generatedRoots: 0 };
   for (const relative of ['', 'backend', 'frontend', 'backend/src/main/resources']) {
     const dir = relative ? await owned(relative) : ROOT;
-    for (const entry of await readdir(dir, { withFileTypes: true })) {
+    onRecord?.owner?.retain(65536); // one bounded native directory buffer before opening
+    const directory = await opendir(dir, { bufferSize: 1 });
+    for await (const entry of directory) {
+      onRecord?.owner?.guard(); onRecord?.owner?.retain(512 + 4 * entry.name.length);
       const target = relative === 'backend/src/main/resources' ? /^application-(?:local|dev|prod)\.(?:properties|ya?ml)$/.test(entry.name) : /^\.env(?:\..*)?$/.test(entry.name);
       if (!target) { privateExcluded.nonTargetEntries++; if (entry.isDirectory() && ['reports', 'target', 'node_modules', '.opencode', 'openspec', '.git', 'dist'].includes(entry.name)) privateExcluded.generatedRoots++; continue; }
       const file = path.posix.join(relative.replaceAll('\\', '/'), entry.name);
@@ -389,9 +369,9 @@ const ACL_CREATE = "$acl=New-Object System.Security.AccessControl.DirectorySecur
 const ACL_CHECK = "$actual=Get-Acl -LiteralPath '.'; $allowed=@($sid.Value,'S-1-5-18','S-1-5-32-544'); if(!$actual.AreAccessRulesProtected -or $actual.Owner -ne [System.Security.Principal.WindowsIdentity]::GetCurrent().Name) { exit 2 }; $own=$false; foreach($r in $actual.Access) { $rSid=$r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value; if($r.AccessControlType -ne 'Allow' -or $allowed -notcontains $rSid) { exit 2 }; if($rSid -eq $sid.Value -and ($r.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -eq [System.Security.AccessControl.FileSystemRights]::FullControl) {$own=$true} }; if(!$own) {exit 2}; 'PRIVATE_OK'";
 async function privateAcl(dir, onRecord, create) {
   const script = "$ErrorActionPreference='Stop'; try { $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; " + (create ? ACL_CREATE : '') + ACL_CHECK + " } catch { exit 2 }";
-  const result = await capture('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { cwd: dir, onRecord, label: 'ACL' });
+   const result = await capture('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { cwd: dir, onRecord, label: 'ACL', owner: onRecord?.owner });
   const ok = result.exit === 0 && !result.stderr.length && utf8(result.stdout).trim() === 'PRIVATE_OK';
-  result.stdout.fill(0); result.stderr.fill(0);
+  result.dispose();
   if (!ok) fault('DESTINATION_NOT_PRIVATE');
 }
 export async function reserveReport(run, onRecord) {
@@ -410,43 +390,46 @@ export async function reserveReport(run, onRecord) {
   if (check.exit !== 0) fault('DESTINATION_NOT_IGNORED');
   return { relative, dir: await owned(relative) };
 }
-export async function persist(relative, name, value) {
+export async function persist(relative, name, value, owner) {
   if (!['evidence.json', 'findings.json', 'summary.json', 'terminal.json', 'pending.json'].includes(name)) fault('PERSIST_FAILED');
-  let temporary;
+  let temporary, encoded; const local = owner ?? new OperationOwner();
   try {
+    encoded = serialize(local, value);
     const dir = await owned(relative), target = path.join(dir, name);
     // Exclusive, operation-owned staging; failed staging never becomes a canonical receipt.
     const staging = `.${name}.${randomUUID()}.tmp`;
     temporary = `${relative}/${staging}`;
     if (await present(`${relative}/${name}`)) await owned(`${relative}/${name}`);
-    await writeFile(path.join(dir, staging), receiptBytes(value), { flag: 'wx' });
+    local.account(encoded.bytes.length, true);
+    await writeFile(path.join(dir, staging), encoded.bytes, { flag: 'wx' });
     await rename(await owned(temporary), target);
     temporary = undefined;
+    return { sha256: encoded.sha256 };
   } catch { fault('PERSIST_FAILED'); }
   finally {
+    encoded?.dispose(); if (!owner) local.dispose();
     if (temporary) try { await unlink(await owned(temporary)); } catch { /* Storage may also prevent removal; never read raw or publish staging. */ }
   }
 }
-const receiptBytes = value => JSON.stringify(value, null, 2) + '\n';
 // Fixed local consumer; hashes bind a projected set, not authenticity or scan acceptance.
 // No schema-1 conversion, raw fallback, arbitrary destination or fixture-as-real mode.
-export async function readReceiptOutcome(run, mode, purpose = 'real') {
+export async function readReceiptOutcome(run, mode, purpose = 'real', options = {}) {
+  const owner = options.owner ?? new OperationOwner(), held = [];
   try {
     if (!/^crm052-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(run) ||
         !['audit', 'worktree', 'history'].includes(mode) || !['real', 'fixture'].includes(purpose)) throw 0;
     const relative = `reports/secret-audit/${run}`;
     if (await present(`${relative}/pending.json`)) throw 0;
     const read = async name => {
-      const file = await owned(`${relative}/${name}`), stat = await lstat(file);
-      if (!stat.isFile() || stat.size > limits.outputBytes) throw 0;
-      const bytes = await readFile(file);
-      if (bytes.length !== stat.size || bytes.length > limits.outputBytes) throw 0;
-      return bytes;
+      const file = await owned(`${relative}/${name}`);
+      const value = await owner.read(file, { cap: limits.outputBytes, resolvePath: () => owned(`${relative}/${name}`) });
+      held.push(value.bytes); return value.bytes;
     };
+    const parse = bytes => parseBytes(owner, bytes);
     const terminalBytes = await read('terminal.json');
     const evidenceBytes = await read('evidence.json'), summaryBytes = await read('summary.json'), findingsBytes = await read('findings.json');
-    const terminal = JSON.parse(utf8(terminalBytes)), evidence = JSON.parse(utf8(evidenceBytes));
-    const summary = JSON.parse(utf8(summaryBytes)), findings = JSON.parse(utf8(findingsBytes));
+    const terminal = parse(terminalBytes), evidence = parse(evidenceBytes);
+    const summary = parse(summaryBytes), findings = parse(findingsBytes);
     const require = ok => { if (!ok) throw 0; };
     const numeric = n => Number.isSafeInteger(n) && n >= 0;
     const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
@@ -465,9 +448,10 @@ export async function readReceiptOutcome(run, mode, purpose = 'real') {
     require(exactKeys(terminal.counts, ['findings', 'unresolved', 'issues']) && Object.values(terminal.counts).every(numeric) &&
       same(terminal.counts, summary.counts) && evidence.findings === terminal.counts.findings && terminal.counts.issues === terminal.issues.length);
     require(Array.isArray(findings) && findings.length === terminal.counts.findings);
-    const pinBytes = await sourceBytes('config/secret-audit/pin.json');
-    require(sha(pinBytes) === PIN_HASH);
-    const rules = new Set(JSON.parse(utf8(pinBytes)).ruleIds); pinBytes.fill(0);
+    const pinBytes = await sourceBytes('config/secret-audit/pin.json', owner);
+    let pin;
+    try { pin = parsePin(owner, pinBytes); } finally { owner.release(pinBytes); }
+    const rules = new Set(pin.ruleIds);
     const detectionIds = new Set(), findingCounts = { PUBLIC: 0, PRIVATE: 0, INDEX: 0, HISTORY: 0 };
     for (const f of findings) {
       require(exactKeys(f, ['source', 'inputId', 'detectionId', 'ruleId', 'unknownRuleId', 'objectOid', 'line',
@@ -501,6 +485,7 @@ export async function readReceiptOutcome(run, mode, purpose = 'real') {
       result: terminal.result, exit, durationMs: terminal.durationMs, findings: findings.length,
       unresolved: terminal.counts.unresolved, issueCount: terminal.issues.length };
   } catch { fault('RECEIPT_REJECTED'); }
+  finally { for (const b of held) owner.release(b); if (!options.owner) owner.dispose(); }
 }
 export function tally() { return { attempted: 0, completed: 0, skipped: 0, failed: 0, bytes: 0, findings: 0,
   engineRuns: 0, reusedVerifiedInputs: 0, skippedObjectTypes: { blob: 0, tree: 0, commit: 0, tag: 0 }, reasons: {} }; }
@@ -527,13 +512,13 @@ export function objectCountIssue(expectedObjects, actualObjects, expectedCommits
 // receipts remain explicitly nonterminal/INCOMPLETE, even during successful staging.
 // Inputs here are the producer's projected state, never engine output or Error objects.
 export async function finalizeReceipts(destination, evidence, findings, issues, issue,
-  { began, now = Date.now, guard, write = persist, remove = unlink }) {
+  { began, now = Date.now, guard, write = persist, remove = unlink, owner }) {
   const count = findings.length;
   const unresolved = findings.filter(f => !['FIXTURE', 'FALSE_POSITIVE'].includes(f.classification)).length;
   let findingsPersisted = false;
   const check = () => { try { guard(); } catch (error) { issue(safeCode(error)); } };
   const update = () => {
-    check(); evidence.durationMs = Math.max(0, now() - began);
+    check(); evidence.durationMs = Math.max(0, Math.floor(now() - began));
     evidence.issues = [...issues]; evidence.findings = count; evidence.findingsPersisted = findingsPersisted;
     evidence.result = 'INCOMPLETE'; evidence.terminal = false; evidence.receiptState = 'PENDING';
     return { schema: 2, run: evidence.run, mode: evidence.mode, result: 'INCOMPLETE', exit: 2,
@@ -545,7 +530,7 @@ export async function finalizeReceipts(destination, evidence, findings, issues, 
     const exit = state === 'FAILED' ? 2 : resultExit([...issues], findings);
     return { schema: 2, run: evidence.run, mode: evidence.mode, terminal: true, receiptState: state,
       result: exit === 2 ? 'INCOMPLETE' : exit === 1 ? 'FINDINGS_UNRESOLVED' : 'COMPLETE_NO_UNRESOLVED_FINDINGS',
-      exit, durationMs: Math.max(0, now() - began), syntheticFixture: evidence.syntheticFixture,
+      exit, durationMs: Math.max(0, Math.floor(now() - began)), syntheticFixture: evidence.syntheticFixture,
       counts: { findings: count, unresolved, issues: issues.size }, issues: [...issues], dependencies,
       sourceStable: evidence.sourceStable, gitStable: evidence.gitStable, closed: evidence.closed };
   };
@@ -554,16 +539,21 @@ export async function finalizeReceipts(destination, evidence, findings, issues, 
     if (!destination) fault('PERSIST_FAILED');
     await write(destination.relative, 'pending.json', { schema: 2, run: evidence.run, mode: evidence.mode,
       terminal: false, receiptState: 'PENDING', result: 'INCOMPLETE', exit: 2 }); check();
-    await write(destination.relative, 'findings.json', findings); findingsPersisted = true; check();
+    const findingWrite = await write(destination.relative, 'findings.json', findings); findingsPersisted = true; check();
     summary = update();
     // One shared issue snapshot for all dependencies. A newly observed issue
     // during publication fails preparation; no unbounded check/rewrite chain.
     const preparedIssues = [...issues];
     await write(destination.relative, 'evidence.json', evidence); check();
     await write(destination.relative, 'summary.json', summary); check();
-    const dependencies = { findingsSha256: sha(receiptBytes(findings)),
-      evidenceSha256: sha(await readFile(await owned(`${destination.relative}/evidence.json`))),
-      summarySha256: sha(await readFile(await owned(`${destination.relative}/summary.json`))) };
+    const digest = async name => {
+      const local = owner ?? new OperationOwner();
+      try { return (await local.read(await owned(`${destination.relative}/${name}`), { digestOnly: true, recovery: true,
+        resolvePath: () => owned(`${destination.relative}/${name}`) })).sha256; }
+      finally { if (!owner) local.dispose(); }
+    };
+    const dependencies = { findingsSha256: findingWrite?.sha256 ?? await digest('findings.json'),
+      evidenceSha256: await digest('evidence.json'), summarySha256: await digest('summary.json') };
     check();
     committed = terminal('COMMITTED', dependencies);
     await write(destination.relative, 'terminal.json', committed);
@@ -575,7 +565,9 @@ export async function finalizeReceipts(destination, evidence, findings, issues, 
       // Single namespace commit point. The preceding synchronous observation
       // is the cancel/budget cutoff. No guard/recovery may revoke after success:
       // a late signal or slow unlink cannot make return contradict authority.
-      await remove(marker);
+      owner?.beginActivation();
+      try { await remove(marker); owner?.endActivation(true); }
+      catch (e) { owner?.endActivation(false); throw e; }
     }
   } catch { issue('PERSIST_FAILED'); failed = true; }
   if (failed) {
@@ -603,32 +595,22 @@ export async function finalizeReceipts(destination, evidence, findings, issues, 
     findings: count, unresolved, durationMs };
 }
 
-async function batchObjects(oids, onObject, onRecord, budget) {
+export async function batchObjects(oids, onObject, onRecord, budget, fixture) {
   if (!oids.length) return { objects: 0, bytes: 0, blob: 0, tree: 0, commit: 0, tag: 0 };
-  const child = spawn('git', gitArgs(['cat-file', '--batch']), { cwd: ROOT, env: environment(), shell: false,
-    windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-  children.add(child);
-  const began = Date.now();
-  let stderrBytes = 0, errorCode, closed = false, exit = null;
-  child.stderr.on('data', bytes => { stderrBytes += bytes.length; if (stderrBytes) errorCode = 'PROCESS_IO_FAILED'; });
-  child.on('error', () => { errorCode = 'SPAWN_FAILED'; });
-  child.stdin.on('error', () => { errorCode = 'PROCESS_IO_FAILED'; });
-  const closing = new Promise(resolve => child.on('close', code => { exit = code; closed = true; resolve(); }));
-  const timer = setTimeout(() => { errorCode = 'PROCESS_TIMEOUT'; child.kill(); }, budget);
-  let counts;
+  const owner = onRecord.owner ?? new OperationOwner();
+  // Fixture executable is a test seam only; CLI never supplies it.
+  const entry = owner.openChild(fixture?.exe ?? 'git', fixture?.args ?? gitArgs(['cat-file', '--batch']),
+    { cwd: ROOT, label: 'GIT', streaming: true, timeout: budget, onRecord });
   try {
-    counts = await parseBatch(child.stdout, oids, onObject, async oid => {
-      if (cancelled) fault('CANCELLED'); if (errorCode) fault(errorCode);
-      child.stdin.write(oid + '\n'); if (oid === oids.at(-1)) child.stdin.end();
-    });
-  } catch (error) { errorCode ??= safeCode(error); child.kill(); }
-  await Promise.race([closing, new Promise(resolve => { const t = setTimeout(resolve, 5000); t.unref(); })]);
-  clearTimeout(timer);
-  if (closed) children.delete(child); else errorCode = 'PROCESS_CLOSURE_UNVERIFIED';
-  onRecord({ label: 'GIT', durationMs: Date.now() - began, exit: Number.isInteger(exit) ? exit : null,
-    stdoutBytes: counts?.bytes ?? null, stderrBytes, closed, errorCode: errorCode ?? null });
-  if (errorCode) fault(errorCode); if (exit !== 0) fault('PROCESS_EXIT');
-  return counts;
+    await fixture?.setup?.(entry, owner);
+    const counts = await parseBatch(entry.child.stdout, oids, onObject, async oid => {
+      owner.guard(); await owner.send(entry, Buffer.from(oid + '\n'), oid === oids.at(-1));
+    }, owner, n => { entry.record.stdoutBytes += n; });
+    await owner.wait(entry.closedPromise, { ms: Math.max(1, Math.min(budget, limits.totalMs)) });
+    if (entry.record.exit !== 0) owner.fail('PROCESS_EXIT');
+    return counts;
+  } catch (e) { owner.stop(safeCode(e)); await owner.observeAll(); fault(owner.error); }
+  finally { entry.seal(); entry.dispose(); if (!onRecord.owner) owner.dispose(); }
 }
 
 async function privacyProbe(assets, ids, dir, onRecord) {
@@ -644,11 +626,18 @@ async function privacyProbe(assets, ids, dir, onRecord) {
   } finally { positive.fill(0); negative.fill(0); }
 }
 
+export const anchors = Object.freeze(['README.md', 'docs/local-secret-audit.md', 'scripts/secret-audit.mjs', 'scripts/secret-audit-core.mjs',
+  'scripts/secret-audit.test.mjs', 'config/secret-audit/pin.json', 'config/secret-audit/strict.toml', 'config/secret-audit/stdin.toml',
+  'config/secret-audit/LICENSE', '.gitattributes', 'scripts/secret-audit-operation.mjs', 'scripts/secret-audit-operation.test.mjs', 'scripts/secret-audit-native.test.mjs']);
+const coverageCodes = new Set(['FILE_MISSING', 'FILE_NOT_REGULAR', 'PATH_REJECTED', 'LINK_REJECTED', 'FILE_TOO_LARGE',
+  'UTF8_INVALID', 'BINARY_CONTENT', 'ARCHIVE_CONTENT', 'ENCODED_LAYER_UNASSESSED', 'UNKNOWN_RULE']);
 export async function audit(mode, notify = line => process.stderr.write(line + '\n'), services = {}) {
+  const owner = services.owner ?? new OperationOwner(services.now ? { now: services.now } : {});
   // Internal function seams for bounded synthetic full-flow tests, not CLI flags.
-  const io = { now: Date.now, isCancelled: () => cancelled, verifyAssets, reserveReport, privacyProbe,
-    inventory, sourceBytes, batchObjects, scanText, persist, remove: unlink, ...services };
-  const ids = session(), run = `crm052-${randomUUID()}`, began = io.now();
+  const io = { now: owner.now, isCancelled: () => owner.error === 'CANCELLED', verifyAssets, reserveReport, privacyProbe,
+    inventory, sourceBytes: r => sourceBytes(r, owner), batchObjects, scanText,
+    persist: (r, n, v) => persist(r, n, v, owner), remove: unlink, ...services };
+    const ids = session(), run = `crm052-${randomUUID()}`, began = owner.began;
   const findings = [], issues = new Set(), records = [], beforeFiles = new Map(), trees = new Map(), commitTrees = new Map(), engineCache = new Map();
   const scopes = { PUBLIC: tally(), PRIVATE: tally(), INDEX: tally(), HISTORY: tally() };
   const evidence = { schema: 2, run, mode: ['audit', 'worktree', 'history'].includes(mode) ? mode : 'INVALID',
@@ -657,48 +646,72 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
     findingsPersisted: false, syntheticFixture: Object.keys(services).length > 0 };
   let destination, assets, before, historyCounts, indexCounts, privacy;
   let expectedSourceCount = 0;
-  const onRecord = record => { records.push(record); if (record.errorCode) notify(`SECRET_AUDIT code=${record.errorCode} impact=INCOMPLETE alternative=TECHNICAL_REVIEW_NO_RAW`); };
+  const onRecord = record => { if (owner.activation !== 'PREPARING') return; records.push(record); if (record.errorCode) notify(`SECRET_AUDIT code=${record.errorCode} impact=INCOMPLETE alternative=TECHNICAL_REVIEW_NO_RAW`); };
+  onRecord.owner = owner;
   const issue = reason => { const code = CODES.has(reason) ? reason : 'UNEXPECTED_FAILURE';
+    if (owner.activation !== 'PREPARING') return;
     if (!issues.has(code)) notify(`SECRET_AUDIT code=${code} impact=INCOMPLETE alternative=TECHNICAL_REVIEW_NO_RAW`); issues.add(code); };
-  const guard = () => { if (io.isCancelled()) fault('CANCELLED'); if (io.now() - began > limits.totalMs) fault('TOTAL_BUDGET'); };
+  const guard = () => {
+    if (io.isCancelled()) { owner.stop('CANCELLED'); fault('CANCELLED'); }
+    // Preserve the first fatal in the owner, but also record a subsequently
+    // observed operation deadline. Neither observation can erase the other.
+    if (io.now() - began > limits.totalMs) { owner.stop('TOTAL_BUDGET'); fault('TOTAL_BUDGET'); }
+    owner.guard();
+  };
+  let sourceDrift = false, pathOrdinal = 0;
+  const remember = (file, bytes) => {
+    const content = ids.id('source-content', bytes);
+    if (beforeFiles.has(file)) { if (beforeFiles.get(file) !== content) { sourceDrift = true; owner.fail('SOURCE_UNSTABLE'); } }
+    else { owner.retain(512 + 4 * file.length); beforeFiles.set(file, content); }
+  };
   const skipObject = (source, object) => {
+    owner.content(object.size);
     accountSkippedObject(scopes[source], object); issue('FILE_TOO_LARGE');
     if (Object.values(scopes).reduce((sum, stats) => sum + stats.bytes, 0) > limits.totalBytes) fault('TOTAL_BYTES_LIMIT');
   };
   const announced = new Set();
   const consume = async (source, input, label, oid) => {
     guard(); const stats = scopes[source]; stats.attempted++; stats.bytes += input.length;
-    if (Object.values(scopes).reduce((n, s) => n + s.bytes, 0) > limits.totalBytes) fault('TOTAL_BYTES_LIMIT');
-    const context = { source, inputId: ids.id('input', `${source}\0${label}`), objectOid: oid };
     try {
+      owner.content(input.length);
+      const context = { source, inputId: ids.id('input', `${source}\0${label}`), objectOid: oid };
       // Exact byte-content reuse within this operation, not secret correlation.
       // Rebuild occurrence IDs for each source/oid/path, retaining all associations.
       const cacheId = ids.id('engine-input', input);
       let result;
-      if (engineCache.has(cacheId)) {
-        const cached = engineCache.get(cacheId); stats.reusedVerifiedInputs++;
-        result = { completed: true, issues: [], findings: cached.map((f, ordinal) => ({ source, inputId: context.inputId,
-          detectionId: ids.id('detection', `${source}\0${context.inputId}\0${ordinal}\0${f.ruleId}\0${f.line}`),
-          ruleId: f.ruleId, unknownRuleId: null, objectOid: oidOK(oid) ? oid : null, line: f.line, classification: 'UNKNOWN',
-          reason: source === 'PRIVATE' ? 'PRIVATE_CONFIGURATION_PRESENCE_NOT_EXPOSURE' : 'REVIEW_REQUIRED',
-          secretFingerprint: null, materialFingerprint: null, correlationReason: 'REDACTED_MATERIAL_NOT_AVAILABLE' })) };
+      const cached = engineCache.get(cacheId);
+      if (cached && cached.bytes.length === input.length && cached.bytes.equals(input)) {
+        stats.reusedVerifiedInputs++;
+        owner.retain(cached.template.length * 2048 + 1024);
+        result = { completed: true, issues: [], template: cached.template, findings: replayTemplate(cached.template, context, ids) };
       } else {
-        result = await io.scanText(input, context, assets, ids, { cwd: destination.dir, onRecord });
+        const beforeRecords = owner.records.length;
+        try { result = await io.scanText(input, context, assets, ids, { cwd: destination.dir, onRecord, owner }); }
+        catch (e) { for (let n = beforeRecords; n < owner.records.length; n++) if (owner.records[n].label === 'ENGINE') stats.engineRuns++; throw e; }
         if (result.engineStarted) stats.engineRuns++;
-        if (result.completed) engineCache.set(cacheId, result.findings.map(f => ({ ruleId: f.ruleId, line: f.line })));
+        owner.retain(result.findings.length * 2048 + 1024);
+        result.dispose?.(); // transfer retained rows before dropping the response credit
+        if (result.completed && services.cache !== false && Array.isArray(result.template) &&
+            owner.canLease(input.length + result.template.length * 256 + 64 * 1024 * 1024)) {
+          const copy = owner.buffer(input.length); input.copy(copy); owner.retain(result.template.length * 256 + 1024);
+          engineCache.set(cacheId, { bytes: copy, template: result.template });
+        }
       }
-      if (result.completed) stats.completed++; else stats.skipped++;
       for (const reason of result.issues) { addReason(stats, reason); issue(reason); }
       stats.findings += result.findings.length; findings.push(...result.findings);
+      services.onConsume?.({ source, template: result.template, findings: result.findings, bytes: input.length, completed: result.completed });
+      for (const code of result.issues) if (!coverageCodes.has(code)) owner.fail(code);
+      if (result.completed) stats.completed++; else stats.skipped++;
       if (result.findings.length && !announced.has(source)) {
         announced.add(source); notify(`SECRET_AUDIT code=${source === 'PRIVATE' ? 'PRIVATE_CONFIGURATION_REVIEW' : 'POTENTIAL_EXPOSURE_REVIEW'} scope=${source} classification=UNKNOWN cause=DETECTOR_MATCH impact=${source === 'PRIVATE' ? 'PRIVATE_PRESENCE_NOT_EXPOSURE_PROOF' : 'POTENTIAL_PUBLIC_CONTENT_NOT_CONFIRMED'} alternative=REVIEW_WITHOUT_REMEDIATION`);
       }
-    } catch (error) { stats.failed++; const code = safeCode(error); addReason(stats, code); issue(code); }
+    } catch (error) { stats.failed++; const code = safeCode(error); addReason(stats, code); issue(code); owner.stop(code); throw error; }
   };
   const pathFinding = (source, file, oid) => {
     if (!/\.(?:p12|pfx)$/i.test(file)) return;
     const inputId = ids.id('path', `${source}\0${file}`);
-    findings.push({ source, inputId, detectionId: ids.id('path-detection', `${source}\0${file}\0${oid ?? ''}`),
+    owner.retain(2048);
+    findings.push({ source, inputId, detectionId: ids.id('path-detection', `${source}\0${file}\0${oid ?? ''}\0${pathOrdinal++}`),
       ruleId: 'pkcs12-file', unknownRuleId: null, objectOid: oidOK(oid) ? oid : null, line: null,
       classification: 'UNKNOWN', reason: 'PATH_RULE_REVIEW_REQUIRED', materialFingerprint: null, secretFingerprint: null,
       correlationReason: 'PATH_ONLY_NO_SECRET_MATERIAL' });
@@ -714,12 +727,9 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
     before = await io.inventory(onRecord, ids);
     evidence.head = before.head;
     evidence.runtime = { node: '24.14.1', git: '2.56.0.windows.2', platform: 'win32', arch: 'x64' };
-    const anchors = ['README.md', 'docs/local-secret-audit.md', 'scripts/secret-audit.mjs', 'scripts/secret-audit-core.mjs',
-      'scripts/secret-audit.test.mjs', 'config/secret-audit/pin.json', 'config/secret-audit/strict.toml',
-      'config/secret-audit/stdin.toml', 'config/secret-audit/LICENSE'];
     expectedSourceCount = new Set([...anchors, ...(mode !== 'history' ? [...before.files, ...before.privateFiles] : [])]).size;
     for (const file of anchors) {
-      const bytes = await io.sourceBytes(file); beforeFiles.set(file, ids.id('source-content', bytes)); bytes.fill(0);
+      const bytes = await io.sourceBytes(file); try { remember(file, bytes); } finally { owner.release(bytes); }
     }
     evidence.inventory = { publicFiles: before.files.length, versionableUntracked: before.others.length,
       privateTargetFiles: before.privateFiles.length, refs: before.refs.length, commits: before.commits.length,
@@ -729,11 +739,14 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
       for (const [source, files] of [['PUBLIC', before.files], ['PRIVATE', before.privateFiles]]) {
         for (const file of files) {
           guard(); pathFinding(source, file);
-          try {
-            const bytes = await io.sourceBytes(file);
-            beforeFiles.set(file, ids.id('source-content', bytes));
-            try { await consume(source, bytes, file); } finally { bytes.fill(0); }
-          } catch (error) { scopes[source].attempted++; scopes[source].failed++; const code = safeCode(error); addReason(scopes[source], code); issue(code); }
+          let bytes;
+          try { bytes = await io.sourceBytes(file); remember(file, bytes); }
+          catch (error) {
+            scopes[source].attempted++; scopes[source].failed++; const code = safeCode(error); addReason(scopes[source], code); issue(code); owner.release(bytes);
+            if (!coverageCodes.has(code)) { owner.stop(code); throw error; } continue;
+          }
+          // consume owns admission/termination. Never count its errors a second time.
+          try { await consume(source, bytes, file); } finally { owner.release(bytes); }
         }
       }
       if (before.indexed.some(entry => entry.stage !== 0)) issue('INDEX_UNMERGED');
@@ -744,29 +757,30 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
         if (object.type !== 'blob') fault('GIT_BATCH_INVALID');
         if (!object.bytes) { skipObject('INDEX', object); return; }
         await consume('INDEX', object.bytes, object.oid, object.oid);
-      }, onRecord, Math.max(1, limits.totalMs - (io.now() - began)));
+      }, onRecord, Math.max(1, Math.floor(limits.totalMs - (io.now() - began))));
       for (const entry of before.indexed) pathFinding('INDEX', entry.file, entry.oid);
     }
     if (mode !== 'worktree') {
       historyCounts = await io.batchObjects(before.objects, async object => {
         guard();
         if (!object.bytes) { skipObject('HISTORY', object); return; }
-        if (object.type === 'tree') { trees.set(object.oid, parseTree(object.bytes)); return; }
+        if (object.type === 'tree') { trees.set(object.oid, parseTree(object.bytes, owner)); return; }
         if (object.type === 'commit') {
           const match = /^tree ([a-f0-9]{40})\n/.exec(object.bytes.toString('utf8', 0, 46));
-          if (!match) fault('GIT_INVENTORY_INVALID'); commitTrees.set(object.oid, match[1]);
+          if (!match) fault('GIT_INVENTORY_INVALID'); owner.retain(256); commitTrees.set(object.oid, match[1]);
         }
         await consume('HISTORY', object.bytes, object.oid, object.oid);
-      }, onRecord, Math.max(1, limits.totalMs - (io.now() - began)));
+      }, onRecord, Math.max(1, Math.floor(limits.totalMs - (io.now() - began))));
       if (objectCountIssue(before.objects.length, historyCounts.objects, before.commits.length, historyCounts.commit)) fault('GIT_INVENTORY_INVALID');
       let associations = 0;
-      const associationParts = [];
+      // session exposes streaming HMAC with the same domain framing as id().
+      const associationsId = ids.stream('associations');
       const walk = (treeOid, prefix, visiting = new Set()) => {
         if (visiting.has(treeOid) || !trees.has(treeOid)) fault('GIT_TREE_INVALID');
         visiting.add(treeOid);
         for (const entry of trees.get(treeOid)) {
           const file = prefix ? `${prefix}/${entry.name}` : entry.name;
-          associationParts.push(ids.id('association', `${file}\0${entry.oid}`)); associations++;
+          guard(); if (associations) associationsId.update('\n'); associationsId.update(ids.id('association', `${file}\0${entry.oid}`)); associations++;
           if (associations > 100000) fault('TOTAL_BYTES_LIMIT');
           if (entry.mode === '40000') walk(entry.oid, file, visiting);
           else if (entry.mode === '160000') issue('GITLINK_NOT_SCANNED');
@@ -775,19 +789,20 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
         visiting.delete(treeOid);
       };
       for (const commit of before.commits) walk(commitTrees.get(commit), '');
-      evidence.historyAssociations = { count: associations, id: ids.id('associations', associationParts.join('\n')) };
+      evidence.historyAssociations = { count: associations, id: associationsId.digest('hex') };
     }
-    guard();
+    for (const cached of engineCache.values()) owner.release(cached.bytes); engineCache.clear();
+    guard(); if (owner.children.size || owner.pending.size || owner.fileHandles.size || owner.parseHeld || owner.R) owner.fail('PROCESS_CLOSURE_UNVERIFIED');
     const after = await io.inventory(onRecord, ids);
     const changed = snapshotIssue(before.signature, after.signature);
     evidence.gitStable = !changed;
     if (changed) issue(changed);
     let stable = true;
     for (const [file, expected] of beforeFiles) {
-      try { const bytes = await io.sourceBytes(file); if (ids.id('source-content', bytes) !== expected) stable = false; bytes.fill(0); }
+      try { const bytes = await io.sourceBytes(file); if (ids.id('source-content', bytes) !== expected) stable = false; owner.release(bytes); }
       catch { stable = false; }
     }
-    evidence.sourceStable = stable && beforeFiles.size === expectedSourceCount;
+    evidence.sourceStable = !sourceDrift && stable && beforeFiles.size === expectedSourceCount;
     if (!evidence.sourceStable) issue('SOURCE_UNSTABLE');
     evidence.byteInventory = { expected: expectedSourceCount, observed: beforeFiles.size,
       files: [...beforeFiles].map(([file, contentId]) => ({ fileId: ids.id('file', file), contentId,
@@ -796,10 +811,11 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
     // Reverify tool/config bytes and version after the same source snapshot.
     await io.verifyAssets(onRecord);
     guard();
-  } catch (error) { issue(safeCode(error)); }
+  } catch (error) { issue(safeCode(error)); owner.stop(safeCode(error)); }
   finally {
-    for (const child of children) child.kill();
-    evidence.closed = children.size === 0;
+    for (const cached of engineCache.values()) owner.release(cached.bytes); engineCache.clear();
+    if (owner.error) { owner.stop(owner.error); await owner.observeAll(); }
+    evidence.closed = owner.children.size === 0 && owner.pending.size === 0 && owner.fileHandles.size === 0 && !owner.uncertain;
     if (!evidence.closed) issue('PROCESS_CLOSURE_UNVERIFIED');
     evidence.pin = assets ? { version: '8.30.1', manifestSha256: PIN_HASH, configSha256: assets.pin.stdinSha256,
       strictSha256: assets.pin.strictSha256, exeSha256: assets.pin.exeSha256, licenseSha256: assets.pin.licenseSha256,
@@ -808,13 +824,14 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
     evidence.scope = { publicWorktree: mode !== 'history', index: mode !== 'history', localReachableHistory: mode !== 'worktree',
       privateTargetedInputs: mode !== 'history', remote: false, reflogOrUnreachable: false, decodedLayers: false, archives: false,
       allSecretFormats: false, authenticationOrMailRuntimePrivacy: false };
+    evidence.operation = owner.snapshot();
     const outcome = await finalizeReceipts(destination, evidence, findings, issues, issue,
-      { began, now: io.now, guard, write: io.persist, remove: io.remove });
+      { began, now: io.now, guard, write: io.persist, remove: io.remove, owner });
     // Notification is not another commit gate; a throwing observer must not
     // change the activated result or prevent RAM key destruction.
     try { notify(`SECRET_AUDIT run=${run} result=${outcome.result} findings=${outcome.findings} issues=${issues.size} exit=${outcome.exit}`); }
     catch { /* Receipt authority/return remain frozen; no raw diagnostic fallback. */ }
-    finally { ids.destroy(); }
+    finally { ids.destroy(); owner.dispose(); }
     return outcome.exit;
   }
 }
