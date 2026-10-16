@@ -1,0 +1,76 @@
+package com.Guimero.GestionTotal;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.mockito.Mockito;
+import org.mockito.MockitoSession;
+import org.mockito.quality.Strictness;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.context.request.RequestContextHolder;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import static com.Guimero.GestionTotal.PrivacyCanaries.*;
+
+/** Per-case original diagnostics, strict mocks and restoration, all within the outer JUnit boundary. */
+public final class PrivacyCase implements AutoCloseable {
+    public final PrivacyCanaries registry = new PrivacyCanaries();
+    public final String email, password, body, username;
+    private final Capture streams = new Capture(Set.of());
+    private final Capture diagnostics = new Capture(Set.of());
+    private final org.springframework.security.core.context.SecurityContext security = SecurityContextHolder.getContext();
+    private final org.springframework.web.context.request.RequestAttributes request = RequestContextHolder.getRequestAttributes();
+    private final Map<String, String> mdc = org.slf4j.MDC.getCopyOfContextMap();
+    private final MockitoSession mocks;
+    private final PrivacyLogCapture logs;
+    private boolean closed;
+    public PrivacyCase() {
+        streams.installSystemStreams();
+        logs = new PrivacyLogCapture();
+        mocks = Mockito.mockitoSession().strictness(Strictness.STRICT_STUBS).startMocking();
+        SecurityContextHolder.setContext(SecurityContextHolder.createEmptyContext()); RequestContextHolder.resetRequestAttributes();
+        String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        email = "p" + id + "@example.invalid"; password = "Pw-" + id + "!"; body = "body-" + id; username = "u" + id;
+        registry.register(Kind.EMAIL, email); registry.register(Kind.PASSWORD, password);
+        registry.register(Kind.BODY, body); registry.register(Kind.BODY, username);
+    }
+    public void diagnostic(Object value) throws Exception {
+        diagnostics.stream(Sink.DIAGNOSTIC).write(new ObjectMapper().writeValueAsBytes(value));
+        diagnostics.stream(Sink.DIAGNOSTIC).write('\n');
+    }
+    public void diagnosticText(String value) throws Exception { diagnostics.stream(Sink.DIAGNOSTIC).write(value.getBytes(StandardCharsets.UTF_8)); }
+    public enum Code { CONTRACT, MOCK_CLEANUP, CLEANUP, LOGBACK_LEAK, LOGBACK_INCOMPLETE, STREAM_REJECTED, DIAGNOSTIC_LEAK, DIAGNOSTIC_INCOMPLETE }
+    public static final class Rejection extends AssertionError {
+        public final Code code;
+        Rejection(Code code) { super(code.name()); this.code = code; }
+    }
+    public static void require(boolean condition) { if (!condition) throw new Rejection(Code.CONTRACT); }
+    public static com.Guimero.GestionTotal.Services.BusinessTransactions transactions() {
+        return new com.Guimero.GestionTotal.Services.BusinessTransactions(new org.springframework.transaction.support.AbstractPlatformTransactionManager() {
+            @Override protected Object doGetTransaction() { return new Object(); }
+            @Override protected void doBegin(Object transaction, org.springframework.transaction.TransactionDefinition definition) { }
+            @Override protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus status) { }
+            @Override protected void doRollback(org.springframework.transaction.support.DefaultTransactionStatus status) { }
+        });
+    }
+    public static <E extends Throwable> E expect(Class<E> type, org.junit.jupiter.api.function.Executable action) {
+        try { action.execute(); } catch (Throwable failure) { require(type.isInstance(failure)); return type.cast(failure); }
+        throw new AssertionError("EXPECTED_CONTRACT_REJECTION_MISSING");
+    }
+    @Override public void close() {
+        if (closed) return;
+        boolean complete = true, mocking = true;
+        try { mocks.finishMocking(); } catch (Throwable failure) { mocking = false; }
+        try {
+            SecurityContextHolder.setContext(security); RequestContextHolder.setRequestAttributes(request);
+            if (mdc == null) org.slf4j.MDC.clear(); else org.slf4j.MDC.setContextMap(mdc);
+        } catch (Throwable failure) { complete = false; }
+        try { logs.close(); } catch (Throwable failure) { complete = false; }
+        try { streams.close(); diagnostics.close(); } catch (Throwable failure) { complete = false; }
+        closed = true;
+        if (!complete) throw new Rejection(Code.CLEANUP);
+        if (!mocking) throw new Rejection(Code.MOCK_CLEANUP);
+        var logState = logs.evaluateOperation(registry).state(); var diagnosticState = diagnostics.evaluateOperation(registry).state();
+        if (logState != State.CLEAN) throw new Rejection(logState == State.LEAK ? Code.LOGBACK_LEAK : Code.LOGBACK_INCOMPLETE);
+        if (streams.evaluateOperation(registry).state() != State.CLEAN) throw new Rejection(Code.STREAM_REJECTED);
+        if (diagnosticState != State.CLEAN) throw new Rejection(diagnosticState == State.LEAK ? Code.DIAGNOSTIC_LEAK : Code.DIAGNOSTIC_INCOMPLETE);
+    }
+}

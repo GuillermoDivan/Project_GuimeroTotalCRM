@@ -1,0 +1,243 @@
+package com.Guimero.GestionTotal.Services;
+
+import com.Guimero.GestionTotal.*;
+import com.Guimero.GestionTotal.Controllers.*;
+import com.Guimero.GestionTotal.Dtos.Auth.*;
+import com.Guimero.GestionTotal.Dtos.User.*;
+import com.Guimero.GestionTotal.Dtos.Contact.*;
+import com.Guimero.GestionTotal.Entities.*;
+import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Exceptions.*;
+import com.Guimero.GestionTotal.Mappers.*;
+import com.Guimero.GestionTotal.Repositories.*;
+import com.Guimero.GestionTotal.Security.JwtService;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.*;
+import org.springframework.mail.*;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mock.web.*;
+import org.springframework.security.authentication.*;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.security.web.access.AccessDeniedHandler;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.validation.*;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.*;
+import java.util.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.*;
+import static com.Guimero.GestionTotal.PrivacyCase.*;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Kind.*;
+
+/** A01-A16 + M01-M06: real services/writers, mocks at I/O boundaries; never Spring/SMTP/DB. */
+public class DiagnosticPrivacyTest {
+    private PrivacyCase c;
+    private GlobalExceptionHandler advice;
+    @BeforeEach void setup() { c = new PrivacyCase(); advice = new GlobalExceptionHandler(); }
+    @AfterEach void cleanup() { if (c != null) c.close(); }
+    private User user() {
+        var user = new User(); user.setId(UUID.randomUUID()); user.setName("Prueba"); user.setLastname("Local");
+        user.setUsername(c.username); user.setEmail(c.email); user.setPassword("encoded-fixture");
+        user.setRole(RoleEnum.USER); user.setEnabled(true); user.setEmailVerified(true);
+        user.setCreatedAt(LocalDateTime.of(2026, 1, 1, 0, 0)); user.setUpdatedAt(user.getCreatedAt()); return user;
+    }
+    private record Auth(User user, UserRepository repo, AuthenticationManager manager, JwtService jwt, AuthService service) { }
+    private Auth auth() {
+        var repo = mock(UserRepository.class); var manager = mock(AuthenticationManager.class);
+        var jwt = new JwtService(UUID.randomUUID().toString().repeat(2), 60000, 120000);
+        return new Auth(user(), repo, manager, jwt, new AuthService(manager, repo, jwt, mock(RateLimitService.class)));
+    }
+    private AuthTokenResponseDTO login(Auth fixture) {
+        when(fixture.repo().findByEmail(c.email)).thenReturn(Optional.of(fixture.user()));
+        var response = fixture.service().login(new LoginRequestDTO(c.email, c.password)); register(response); return response;
+    }
+    private void register(AuthTokenResponseDTO response) {
+        c.registry.register(ACCESS, response.access()); c.registry.register(REFRESH, response.refresh());
+        require(response.role().equals("USER") && !response.access().equals(response.refresh()));
+    }
+    private void authError(org.junit.jupiter.api.function.Executable action) throws Exception {
+        expect(AuthenticationException.class, action);
+        var error = advice.handleAuthenticationFailure(); require(error.status() == 401 && error.code().equals("AUTHENTICATION_FAILED")); c.diagnostic(error);
+    }
+    @Test void a01LoginValid() {
+        var f = auth(); var response = login(f);
+        require(f.jwt().extractRefreshClaims(response.refresh()).getSubject().equals(c.email));
+        verify(f.manager()).authenticate(any(UsernamePasswordAuthenticationToken.class));
+    }
+    @Test void a02CredentialsFailure() throws Exception {
+        var f = auth(); when(f.manager().authenticate(any())).thenThrow(new BadCredentialsException(c.password, new IllegalStateException(c.email)));
+        authError(() -> f.service().login(new LoginRequestDTO(c.email, c.password))); verifyNoInteractions(f.repo());
+    }
+    @Test void a03Disabled() throws Exception {
+        var f = auth(); f.user().setEnabled(false); when(f.repo().findByEmail(c.email)).thenReturn(Optional.of(f.user()));
+        authError(() -> f.service().login(new LoginRequestDTO(c.email, c.password)));
+    }
+    @Test void a04Unconfirmed() throws Exception {
+        var f = auth(); f.user().setEmailVerified(false); when(f.repo().findByEmail(c.email)).thenReturn(Optional.of(f.user()));
+        var exception = expect(EmailNotVerifiedException.class, () -> f.service().login(new LoginRequestDTO(c.email, c.password)));
+        var error = advice.handleEmailNotVerified(exception); require(error.status() == 403); c.diagnostic(error);
+    }
+    @Test void a05RefreshMalformedAndType() throws Exception {
+        var f = auth(); authError(() -> f.service().refresh(new RefreshTokenRequestDTO(c.body)));
+        var issued = f.jwt().issueTokens(f.user()); register(issued);
+        authError(() -> f.service().refresh(new RefreshTokenRequestDTO(issued.access()))); verifyNoInteractions(f.repo());
+    }
+    @Test void a06RefreshStale() throws Exception {
+        var f = auth(); var initial = login(f); f.user().setUpdatedAt(f.user().getUpdatedAt().plusSeconds(1));
+        authError(() -> f.service().refresh(new RefreshTokenRequestDTO(initial.refresh())));
+    }
+    @Test void a07RotationReplay() throws Exception {
+        var f = auth(); var initial = login(f);
+        var rotated = f.service().refresh(new RefreshTokenRequestDTO(initial.refresh())); register(rotated);
+        require(!initial.refresh().equals(rotated.refresh()));
+        authError(() -> f.service().refresh(new RefreshTokenRequestDTO(initial.refresh())));
+        var active = (Map<?, ?>) ReflectionTestUtils.getField(f.service(), "activeRefreshTokens"); require(active != null && active.size() == 1);
+        var freshService = new AuthService(f.manager(), f.repo(), f.jwt(), mock(RateLimitService.class));
+        authError(() -> freshService.refresh(new RefreshTokenRequestDTO(rotated.refresh()))); // No persistent refresh registry.
+    }
+    @Test void a08LogoutIdempotent() throws Exception {
+        var f = auth(); var response = login(f); f.service().logout(response.refresh()); f.service().logout(response.refresh()); f.service().logout(c.body);
+        authError(() -> f.service().refresh(new RefreshTokenRequestDTO(response.refresh())));
+    }
+    private record Users(UserRepository repo, UserMapper mapper, PasswordEncoderHolder encoder,
+                         EmailVerificationService verification, RateLimitService limiter, UserService service) { }
+    private record PasswordEncoderHolder(org.springframework.security.crypto.password.PasswordEncoder value) { }
+    private Users users() {
+        var repo = mock(UserRepository.class); var mapper = mock(UserMapper.class);
+        var encoder = mock(org.springframework.security.crypto.password.PasswordEncoder.class);
+        var verification = mock(EmailVerificationService.class); var limiter = mock(RateLimitService.class);
+        var service = new UserService(repo, mock(ClientRepository.class), mock(TaskRepository.class), mapper, encoder,
+                mock(AuthService.class), verification, limiter, PrivacyCase.transactions());
+        return new Users(repo, mapper, new PasswordEncoderHolder(encoder), verification, limiter, service);
+    }
+    private CreateUserDTO dto() { return new CreateUserDTO("Prueba", "Local", c.username, c.email, c.password); }
+    private UserResponseDTO response(User user) { return new UserResponseDTO(user.getId(), user.getName(), user.getLastname(), user.getUsername(), user.getEmail(), user.getRole(), user.getEnabled(), user.getCreatedAt(), user.getUpdatedAt()); }
+    private void creation(boolean admin) throws Exception {
+        var f = users(); var entity = user(); entity.setRole(RoleEnum.ADMIN); entity.setEnabled(false); entity.setEmailVerified(true);
+        var dto = dto(); when(f.mapper().toEntity(dto)).thenReturn(entity); when(f.encoder().value().encode(c.password)).thenReturn("encoded-fixture");
+        when(f.repo().save(entity)).thenReturn(entity); when(f.mapper().toResponseDTO(entity)).thenAnswer(call -> response(entity));
+        if (admin) {
+            var result = new UserController(f.service()).create(dto);
+            require(result.role() == RoleEnum.USER && result.email().equals(c.email));
+        } else {
+            var result = new AuthController(mock(AuthService.class), f.service(), f.verification()).register(dto);
+            c.diagnostic(result); require(result.message().equals("Cuenta creada. Revisá tu correo para confirmar la dirección."));
+        }
+        require(entity.getRole() == RoleEnum.USER && entity.getEnabled() && !entity.getEmailVerified() && !entity.getPassword().equals(c.password));
+        verify(f.verification()).createAndSend(entity);
+        String operation = admin ? "admin-user-create" : "auth-register";
+        verify(f.limiter()).checkEmail(operation + "-email", c.email); verify(f.limiter()).checkIpEmail(operation + "-pair", c.email);
+    }
+    @Test void a09PublicRegistration() throws Exception { creation(false); }
+    @Test void a10AdminCreationUserPending() throws Exception { creation(true); }
+    private void conflict(boolean email) throws Exception {
+        var f = users();
+        if (email) when(f.repo().existsByEmailIgnoreCase(c.email)).thenReturn(true);
+        else when(f.repo().existsByUsernameIgnoreCase(c.username)).thenReturn(true);
+        var exception = expect(BusinessConflictException.class, () -> f.service().create(dto()));
+        var error = advice.handleConflict(exception);
+        require(error.status() == 409 && error.code().equals("BUSINESS_CONFLICT")
+                && error.message().startsWith(email ? "El email ya está registrado" : "El username ya está registrado"));
+        c.diagnostic(error); verifyNoInteractions(f.mapper(), f.encoder().value(), f.verification());
+    }
+    @Test void a11DuplicateEmail() throws Exception { conflict(true); }
+    @Test void a12DuplicateUsername() throws Exception { conflict(false); }
+    @Test void a13Malformed() throws Exception {
+        var request = new MockHttpServletRequest(); request.setContent((c.body + c.password).getBytes(StandardCharsets.UTF_8));
+        var malformed = new org.springframework.http.converter.HttpMessageNotReadableException(c.body, new IllegalArgumentException(c.password), new org.springframework.http.server.ServletServerHttpRequest(request));
+        require(malformed.getCause() != null);
+        var error = advice.handleMalformedRequest(); require(error.status() == 400 && error.code().equals("MALFORMED_REQUEST")); c.diagnostic(error);
+    }
+    @Test void a14Validation() throws Exception {
+        var binding = new BeanPropertyBindingResult(dto(), "createUserDTO");
+        binding.addError(new FieldError("createUserDTO", "email", c.email, false, null, null, "Debe ser válido"));
+        var method = new org.springframework.core.MethodParameter(AuthController.class.getMethod("register", CreateUserDTO.class), 0);
+        var error = advice.handleValidation(new MethodArgumentNotValidException(method, binding));
+        require(error.status() == 400 && error.errors().get("email").equals(List.of("Debe ser válido"))); c.diagnostic(error);
+    }
+    @Test void a15UnexpectedCause() throws Exception {
+        var failure = new IllegalStateException(c.body, new IllegalArgumentException(c.password)); failure.addSuppressed(new IllegalStateException(c.email));
+        var error = advice.handleUnexpected(failure); require(error.status() == 500 && error.code().equals("INTERNAL_ERROR")); c.diagnostic(error);
+    }
+    @Test void a16SecurityWriters() throws Exception {
+        var config = new SecurityConfig(); var request = new MockHttpServletRequest(); request.addHeader("Authorization", c.password);
+        AuthenticationEntryPoint entry = ReflectionTestUtils.invokeMethod(config, "authenticationEntryPoint", new ObjectMapper());
+        AccessDeniedHandler denied = ReflectionTestUtils.invokeMethod(config, "accessDeniedHandler", new ObjectMapper());
+        var unauthorized = new MockHttpServletResponse(); entry.commence(request, unauthorized, new BadCredentialsException(c.email));
+        var forbidden = new MockHttpServletResponse(); denied.handle(request, forbidden, new org.springframework.security.access.AccessDeniedException(c.body));
+        require(unauthorized.getStatus() == 401 && forbidden.getStatus() == 403);
+        c.diagnosticText(unauthorized.getContentAsString()); c.diagnosticText(forbidden.getContentAsString());
+    }
+    private record Email(User user, EmailVerificationTokenRepository tokens, UserRepository users, JavaMailSender sender,
+                         EmailVerificationService service, List<SimpleMailMessage> messages, List<EmailVerificationToken> saved) { }
+    private Email email(boolean failure) {
+        var tokens = mock(EmailVerificationTokenRepository.class); var users = mock(UserRepository.class); var sender = mock(JavaMailSender.class);
+        var service = new EmailVerificationService(tokens, users, sender, mock(RateLimitService.class), PrivacyCase.transactions());
+        ReflectionTestUtils.setField(service, "sender", "sender@example.invalid"); ReflectionTestUtils.setField(service, "frontendUrl", "http://localhost:4200");
+        ReflectionTestUtils.setField(service, "expirationMillis", 60000L); ReflectionTestUtils.setField(service, "resendCooldownMillis", 1000L);
+        var user = user(); user.setEmailVerified(false); var messages = new ArrayList<SimpleMailMessage>(); var saved = new ArrayList<EmailVerificationToken>();
+        when(tokens.saveAndFlush(any())).thenAnswer(call -> { var token = (EmailVerificationToken) call.getArgument(0); saved.add(token); return token; });
+        doAnswer(call -> {
+            SimpleMailMessage message = call.getArgument(0); messages.add(new SimpleMailMessage(message));
+            c.registry.register(VERIFICATION, rawToken(message));
+            if (failure) throw contaminated(message);
+            return null;
+        }).when(sender).send(any(SimpleMailMessage.class));
+        return new Email(user, tokens, users, sender, service, messages, saved);
+    }
+    private String rawToken(SimpleMailMessage message) { return message.getText().split("token=", 2)[1].split("\\s", 2)[0]; }
+    private MailSendException contaminated(SimpleMailMessage message) {
+        var cause = new IllegalStateException(c.password); cause.addSuppressed(new IllegalArgumentException(c.email));
+        return new MailSendException(c.body, cause, Map.of(message, new IllegalArgumentException(c.email)));
+    }
+    @Test void m01ConfirmationHashAndVerify() throws Exception {
+        var f = email(false); f.service().createAndSend(f.user()); var mail = f.messages().getFirst(); var token = f.saved().getFirst();
+        var raw = rawToken(mail); String digest = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(raw.getBytes(StandardCharsets.UTF_8)));
+        require(token.getTokenHash().equals(digest) && token.getTokenHash().length() == 64 && !digest.equals(raw));
+        require(Arrays.equals(mail.getTo(), new String[]{c.email}) && mail.getFrom().equals("sender@example.invalid") && mail.getCc() == null && mail.getBcc() == null);
+        require(mail.getText().contains("http://localhost:4200/verificar-email?token=" + raw));
+        when(f.tokens().findByTokenHash(digest)).thenReturn(Optional.of(token));
+        f.service().verify(raw); f.service().verify(raw); require(f.user().getEmailVerified() && token.getConsumedAt() != null); verify(f.users()).save(f.user());
+    }
+    @Test void m02ConfirmationFailure() {
+        var f = email(true); f.service().createAndSend(f.user()); require(f.messages().size() == 1 && f.saved().size() == 1 && !f.user().getEmailVerified());
+    }
+    @Test void m03ResendCooldownUnknown() {
+        var f = email(false); var existing = new EmailVerificationToken(); existing.setCreatedAt(Instant.now());
+        when(f.users().findByEmailIgnoreCase(c.email)).thenReturn(Optional.of(f.user())); when(f.tokens().findByUser(f.user())).thenReturn(Optional.of(existing));
+        f.service().resend(c.email); f.service().resend("unknown@example.invalid"); require(f.messages().isEmpty());
+        existing.setCreatedAt(Instant.now().minusSeconds(60)); f.service().resend(c.email);
+        require(f.messages().size() == 1 && f.saved().size() == 1); verify(f.tokens()).delete(existing);
+    }
+    private Contact contact() {
+        var contact = new Contact(); contact.setId(UUID.randomUUID()); contact.setName("Prueba"); contact.setEmail(c.email);
+        contact.setCompany(null); contact.setSubject("Consulta"); contact.setMessage(c.body); return contact;
+    }
+    private ContactNotificationService notifier(JavaMailSender sender) {
+        var service = new ContactNotificationService(sender); ReflectionTestUtils.setField(service, "sender", "sender@example.invalid");
+        ReflectionTestUtils.setField(service, "recipient", "recipient@example.invalid"); return service;
+    }
+    @Test void m04ContactFunctionalMail() {
+        var sender = mock(JavaMailSender.class); var captured = new ArrayList<SimpleMailMessage>();
+        doAnswer(call -> { captured.add(new SimpleMailMessage((SimpleMailMessage) call.getArgument(0))); return null; }).when(sender).send(any(SimpleMailMessage.class));
+        notifier(sender).sendNewContactNotification(contact()); var message = captured.getFirst();
+        require(Arrays.equals(message.getTo(), new String[]{"recipient@example.invalid"}) && message.getReplyTo().equals(c.email)
+                && message.getFrom().equals("sender@example.invalid") && message.getSubject().equals("Nuevo mensaje de contacto: Consulta")
+                && message.getText().contains(c.body) && message.getText().contains(c.email) && message.getText().contains("No informado"));
+    }
+    @Test void m05ContactPersistsDespiteMailFailure() {
+        var repo = mock(ContactRepository.class); var mapper = mock(ContactMapper.class); var sender = mock(JavaMailSender.class);
+        var notification = notifier(sender); var dto = new CreateContactDTO("Prueba", c.email, null, "Consulta", c.body); var contact = contact();
+        when(mapper.toEntity(dto)).thenReturn(contact); when(repo.saveAndFlush(contact)).thenReturn(contact);
+        var response = new ContactResponseDTO(contact.getId(), "Prueba", c.email, null, "Consulta", c.body, null);
+        when(mapper.toResponseDTO(contact)).thenReturn(response);
+        doAnswer(call -> { throw contaminated(call.getArgument(0)); }).when(sender).send(any(SimpleMailMessage.class));
+        var service = new ContactService(repo, mapper, notification, mock(RateLimitService.class), PrivacyCase.transactions());
+        require(service.create(dto) == response); verify(repo).saveAndFlush(contact); verify(mapper).toResponseDTO(contact);
+    }
+    @Test void m06LogCaptureControls() { PrivacyLogCapture.verifyControls(c.registry, c.body); }
+}

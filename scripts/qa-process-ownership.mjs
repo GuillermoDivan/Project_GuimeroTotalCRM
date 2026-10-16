@@ -4,7 +4,7 @@ export const FIXTURE_PHASE = 'backend-default';
 export const PROCESS_RUNNERS_PAUSED = false; // Direct capabilities enabled for the first real backend layer; not acceptance.
 export const BROWSER_FIXTURES_PAUSED = true; // Angular/browser native validation remains in Parte2.
 export function requireRunnerPhase(command) {
-  if (!['backend', 'preflight', 'prepare', 'snapshot'].includes(command))
+  if (!['backend', 'preflight', 'prepare', 'snapshot', 'privacy-backend'].includes(command))
     throw Object.assign(new Error('Layer held in backend-default fixture phase'), { code: 'FIXTURE_PHASE_HELD' });
 }
 export function parseCimObservation(output, capturedClock, status = 0) {

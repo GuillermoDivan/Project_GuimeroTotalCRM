@@ -234,7 +234,7 @@ async function fakeCheckout(parent) {
   const directory = path.join(parent, 'copy with spaces');
   const files = ['README.md', '.gitignore', 'backend/pom.xml', 'backend/mvnw', 'backend/mvnw.cmd',
     'backend/.mvn/wrapper/maven-wrapper.properties', 'backend/src/main/resources/application.properties',
-    'backend/src/test/resources/application.properties', 'frontend/package.json', 'frontend/package-lock.json', 'frontend/angular.json', 'scripts/qa.mjs',
+    'backend/src/test/resources/application.properties', 'frontend/package.json', 'frontend/package-lock.json', 'frontend/angular.json', 'scripts/qa.mjs', 'scripts/qa-source-snapshot.mjs',
     'backend/src/main/java/Example.java', 'frontend/src/example.ts'];
   for (const file of files) { await mkdir(path.dirname(path.join(directory, file)), { recursive: true }); await writeFile(path.join(directory, file), `source:${file}\n`); }
   return { directory: await realpath(directory), files };
@@ -263,11 +263,19 @@ test('RES08 own Git empty/partial inventory is rejected instead of metadata PASS
   const temporary = await mkdtemp(path.join(base, 'safety-source-unit-'));
   try {
     const { directory, files } = await fakeCheckout(temporary);
+    files.push('backend/.env.example'); await writeFile(path.join(directory, 'backend/.env.example'), 'documentary fixture');
+    const queryFor = listed => args => {
+      if (args[0] === 'rev-parse') return { status: 0, stdout: args[1] === '--show-toplevel' ? directory : 'a'.repeat(40) };
+      if (args[0] === 'ls-files' && args.includes('--stage')) return { status: 0, stdout: `100644 ${'a'.repeat(40)} 0\tbackend/.env.example\0` };
+      if (args[0] === 'check-ignore') return { status: 1, stdout: '' };
+      if (args[0] === 'status') return { status: 0, stdout: '' };
+      return { status: 0, stdout: listed.join('\0') + (listed.length ? '\0' : '') };
+    };
     for (const listed of [[], files.filter(file => file !== 'frontend/src/example.ts')]) {
-      const query = args => ({ status: 0, stdout: args[0] === 'rev-parse' ? directory : listed.join('\0') + (listed.length ? '\0' : '') });
+      const query = queryFor(listed);
       await assert.rejects(sourceSnapshotFor({ checkoutRoot: directory, gitQuery: query }), /empty|incomplete/);
     }
-    const query = args => ({ status: 0, stdout: args[0] === 'rev-parse' ? directory : files.join('\0') + '\0' });
+    const query = queryFor(files);
     const valid = await sourceSnapshotFor({ checkoutRoot: directory, gitQuery: query });
     assert.equal(valid.files.length, files.length);
   } finally { await rm(temporary, { recursive: true }); }

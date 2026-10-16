@@ -159,14 +159,14 @@ public class UserService implements IUserService {
                 ? userRepository.existsByUsernameIgnoreCase(username)
                 : userRepository.existsByUsernameIgnoreCaseAndIdNot(username, currentId);
         if (usernameTaken) {
-            throw new BusinessConflictException("El username ya está registrado: " + username);
+            throw new BusinessConflictException("El username ya está registrado");
         }
 
         boolean emailTaken = currentId == null
                 ? userRepository.existsByEmailIgnoreCase(email)
                 : userRepository.existsByEmailIgnoreCaseAndIdNot(email, currentId);
         if (emailTaken) {
-            throw new BusinessConflictException("El email ya está registrado: " + email);
+            throw new BusinessConflictException("El email ya está registrado");
         }
     }
 

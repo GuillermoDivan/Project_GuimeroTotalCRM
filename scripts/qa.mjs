@@ -12,7 +12,7 @@ import { PROCESS_RUNNERS_PAUSED, BROWSER_FIXTURES_PAUSED, requireRunnerPhase } f
 import { writeJavaArguments, probeJavaLauncher, originalJavaUnicodeVector, nativeJavaVector } from './qa-java-arguments.mjs';
 import { requireProcessEffectsActive, openControlReceiver } from './qa-process-effects.mjs';
 import { root, backend, frontend, cache, windows, hash, shaFile, exists, owned, json, treeDigest, sourceSnapshot,
-  environment, Processes, freePorts, wrapper, wrapperHome, mavenArgs, javaPreflight, nodePreflight, mavenPreflight, privacyGate, guardToolPaths, guardedPathSync, validateEvidence, command, safeLine } from './qa-runtime.mjs';
+  environment, Processes, OriginalOutputCapture, parseIdentity, freePorts, wrapper, wrapperHome, mavenArgs, javaPreflight, nodePreflight, mavenPreflight, privacyGate, guardToolPaths, guardedPathSync, validateEvidence, command, safeLine } from './qa-runtime.mjs';
 
 const layers = ['backend-default', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2'];
 export const pureJavaMethods = Object.freeze({
@@ -56,7 +56,7 @@ export async function preservePureJavaReports(reports, destination, startedAt, e
 }
 // Explicitly allowed during hold: bounded compiler / FIXED pure JUnit selection. Never routes to Processes/app.
 export async function pureJava(mode, javaHome, evidence = {}) {
-  if (!['compile', 'test', 'diagnose', 'classpath'].includes(mode) || !javaHome) throw new Error('Pure Java requires a fixed compile/test/diagnose/classpath mode and existing JDK21');
+  if (!['compile', 'test', 'diagnose', 'classpath', 'privacy-classpath'].includes(mode) || !javaHome) throw new Error('Pure Java requires a fixed compiler/unit mode and existing JDK21');
   guardToolPaths();
   await mkdir(await owned(cache), { recursive: true });
   const settings = await owned(path.join(cache, 'settings.xml'));
@@ -72,14 +72,15 @@ export async function pureJava(mode, javaHome, evidence = {}) {
   const java = path.join(javaHome, 'bin', windows ? 'java.exe' : 'java');
   evidence.launcher = probeJavaLauncher(java, env);
   const fixedSelector = 'QaProcessCloseTest,QaJavaArgumentsTest,QaReportGateTest,QaBoundaryTest#runtimeAndEmptySessionDoNotOpenApp+fixtureHoldCannotBeBypassed';
-  const compiling = ['compile', 'classpath'].includes(mode);
-  const args = mavenArgs([compiling ? 'test-compile' : 'test', `-Djava.io.tmpdir=${jvmTmp}`,
+  const compiling = ['compile', 'classpath', 'privacy-classpath'].includes(mode);
+  const args = mavenArgs([...(mode === 'privacy-classpath' ? ['--offline'] : []), compiling ? 'test-compile' : 'test', `-Djava.io.tmpdir=${jvmTmp}`,
     ...(compiling ? ['-DskipTests'] : [`-Dtest=${fixedSelector}`]), ...(mode === 'diagnose' ? ['-X'] : []),
-    ...(mode === 'classpath' ? ['org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath', '-DincludeScope=test', '-DexcludeArtifactIds=spring-dotenv', '-Dmdep.outputFile=target/qa-classpath.txt'] : [])]);
+    ...(['classpath', 'privacy-classpath'].includes(mode) ? ['org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath', '-DincludeScope=test', '-DexcludeArtifactIds=spring-dotenv', '-Dmdep.outputFile=target/qa-classpath.txt'] : [])]);
   const adapted = command(wrapper().executable, args);
   const startedAt = Date.now();
   const result = spawnSync(adapted.executable, adapted.args, { cwd: backend, env, encoding: 'utf8', windowsHide: true,
-    windowsVerbatimArguments: adapted.windowsVerbatimArguments, maxBuffer: 16 * 1024 * 1024 });
+    windowsVerbatimArguments: adapted.windowsVerbatimArguments, maxBuffer: 16 * 1024 * 1024,
+    ...(mode === 'privacy-classpath' ? { timeout: 120000 } : {}) });
   const endedAt = Date.now();
   // Internal compilation diagnostic, NOT a sanitized export or suite report. No application payloads are executed here.
   const diagnostic = await owned(path.join(tmp, 'compiler.log'));
@@ -98,7 +99,7 @@ export async function pureJava(mode, javaHome, evidence = {}) {
 }
 export function options(args) {
   const result = { command: args.shift() ?? 'preflight', javaHome: process.env.JAVA_HOME, downloads: false };
-  if (!['preflight', 'prepare', 'backend', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'all', 'snapshot', 'docker-probe', 'tooling-tests'].includes(result.command)) throw new Error('Unknown layer. Use preflight/prepare/backend/mysql-it/frontend/e2e-mock/e2e-h2/all/snapshot/docker-probe/tooling-tests');
+  if (!['preflight', 'prepare', 'backend', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'all', 'snapshot', 'docker-probe', 'tooling-tests', 'privacy-backend'].includes(result.command)) throw new Error('Unknown closed layer');
   while (args.length) {
     const option = args.shift();
     if (option === '--java-home' && args[0]) result.javaHome = path.resolve(args.shift());
@@ -165,7 +166,7 @@ async function docker(processes, config) {
   return { daemon: 'linux', mysqlImage: 'mysql:8.0.36', minimumApi, daemonId: hash(processes.env.CRM_QA_DOCKER_ID), endpointKind: selection.kind, routeHost: selection.routeHost };
 }
 async function dockerCleanup(processes) {
-  const sessions = [...new Set(processes.dockerResources.map(resource => resource.session).filter(Boolean))];
+  const sessions = [...new Set([...processes.dockerResources.map(resource => resource.session).filter(Boolean), ...processes.dockerSessionIntents])];
   const volumes = [...new Set(processes.dockerResources.flatMap(resource => resource.anonymousVolumes))];
   const query = () => {
     const residue = [];
@@ -516,6 +517,100 @@ async function backendRun(processes, config, directory, mysql) {
     }
   }
 }
+
+export const privacyRuntimeCases = Object.freeze(Array.from({ length: 10 }, (_, i) => `REAL-R${String(i + 1).padStart(2, '0')}`));
+export function validatePrivacyTranscript(stdout, stderr, run) {
+  const reject = () => { throw Object.assign(new Error('PRIVACY_TRANSCRIPT_REJECTED'), { code: 'PRIVACY_TRANSCRIPT_REJECTED' }); };
+  if (stderr.length) reject();
+  const rows = stdout.split(/\r?\n/).filter(Boolean).map(line => parseIdentity(line));
+  if (rows.some(row => !row || row.fields.run !== run)) reject();
+  const cases = rows.filter(row => row.type === 'CRM_QA_PRIVACY_CASE');
+  const ends = rows.filter(row => row.type === 'CRM_QA_PRIVACY_END');
+  const sql = rows.filter(row => row.type === 'CRM_QA_SQL_IDENTITY');
+  const databases = rows.filter(row => row.type === 'CRM_QA_DB');
+  const bound = rows.findIndex(row => row.type === 'CRM_QA_CONTROL' && row.fields.phase === 'BOUND');
+  const closed = rows.findIndex(row => row.type === 'CRM_QA_CONTROL' && row.fields.phase === 'CLOSED');
+  if (rows.some(row => row.type === 'CRM_QA_PRIVACY_FAILURE' || row.type === 'CRM_QA_PRIVACY_DIAGNOSTIC') || cases.length !== 10 || ends.length !== 1 || sql.length !== 1 || databases.length !== 1
+      || cases.some((row, i) => row.fields.id !== privacyRuntimeCases[i] || row.fields.result !== 'PASS')
+      || bound < 0 || closed <= rows.indexOf(cases[9]) || bound >= rows.indexOf(cases[0])
+      || rows.indexOf(ends[0]) <= closed || ends[0].fields.result !== 'PASS' || ends[0].fields.passed !== '10'
+      || ends[0].fields.capture !== 'SAFE' || ends[0].fields.closed !== 'true' || +ends[0].fields.requests < 29
+      || !rows.some(row => row.type === 'CRM_QA_BOUNDARY' && row.fields.layer === 'privacy-runtime')
+      || !rows.some(row => row.type === 'CRM_QA_READY' && row.fields.profile === 'crm052-privacy-real')
+      || sql[0].fields.container !== databases[0].fields.container || rows.indexOf(sql[0]) >= rows.findIndex(row => row.type === 'CRM_QA_BOUNDARY')) reject();
+  return { backend: 'runtime21-own-MySQL-loopback-mail', tests: 10, requests: +ends[0].fields.requests,
+    database: { version: sql[0].fields.version, container: sql[0].fields.container, scope: sql[0].fields.schema, identity: sql[0].fields.uuid },
+    cases: cases.map(row => ({ identity: row.fields.id, status: row.fields.result })) };
+}
+export function sealPrivacyLayer(manifest) {
+  const layer = manifest.layers?.['privacy-backend'];
+  if (!layer?.cases) return;
+  const verified = manifest.cleanup?.verified === true && manifest.dockerCleanup?.verified === true && manifest.privacy?.verified === true;
+  const last = layer.cases.find(test => test.identity === 'REAL-R10');
+  if (last && (!verified || last.status !== 'PASS')) last.status = 'INCOMPLETE';
+  layer.result = verified && layer.cases.length === 10 && layer.cases.every(test => test.status === 'PASS') ? 'PASS' : 'INCOMPLETO';
+}
+async function privacyBackendRun(processes, config, directory, manifest) {
+  // This function is called ONLY by the explicit privacy-backend branch, never all/backend/default.
+  await pureJava('privacy-classpath', config.javaHome);
+  const dependencies = (await readFile(await owned(path.join(backend, 'target', 'qa-classpath.txt')), 'utf8')).trim().split(path.delimiter);
+  if (!dependencies.length || dependencies.some(file => !path.isAbsolute(file) || /spring-dotenv/.test(path.basename(file)))) throw new Error('PRIVACY_CLASSPATH_REJECTED');
+  const agents = dependencies.filter(file => /[\\/]mockito-core[\\/][^\\/]+[\\/]mockito-core-[^\\/]+\.jar$/.test(file));
+  if (agents.length !== 1) throw new Error('PRIVACY_AGENT_REQUIRED');
+  const agent = await owned(agents[0]), agentHash = await shaFile(agent);
+  const compiled = await Promise.all(['classes', 'test-classes'].map(async file => ({ file, sha256: (await treeDigest(path.join(backend, 'target', file))).sha256 })));
+  const source = await sourceSnapshot();
+  await json(path.join(directory, 'privacy-backend', 'selection.json'), { schema: 1, scope: 'CRM052_BACKEND_REAL', tests: 10,
+    cases: privacyRuntimeCases.map(identity => ({ identity, status: 'NOT_EXECUTED' })), counters: { minimum: 29, total: 64 } });
+  // Endpoint validation precedes daemon requests; only this selected local daemon enters the child environment.
+  for (const key of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH', 'TESTCONTAINERS_HOST_OVERRIDE']) delete processes.env[key];
+  const dockerMetadata = await docker(processes, config); manifest.docker = dockerMetadata; processes.expectMysql = true;
+  if (dockerMetadata.routeHost !== '127.0.0.1') throw new Error('PRIVACY_LOOPBACK_ROUTE_REQUIRED');
+  const image = spawnSync('docker', ['image', 'inspect', 'mysql:8.0.36', '--format', '{{.Id}}|{{.Os}}|{{.Architecture}}'],
+    { env: processes.env, encoding: 'utf8', windowsHide: true, timeout: 10000 });
+  if (image.error || image.status !== 0 || !/^sha256:[a-f0-9]{64}\|linux\|amd64\s*$/.test(image.stdout ?? '')) throw new Error('PRIVACY_PREPARED_MYSQL_REQUIRED');
+  processes.env.CRM_QA_PRIVACY_SCOPE = 'CRM052_BACKEND_REAL'; processes.env.CRM_QA_MYSQL_IMAGE_ID = image.stdout.split('|')[0];
+  dockerMetadata.sha256 = processes.env.CRM_QA_MYSQL_IMAGE_ID.slice('sha256:'.length);
+  processes.env.TESTCONTAINERS_HOST_OVERRIDE = '127.0.0.1';
+  const java = path.join(config.javaHome, 'bin', windows ? 'java.exe' : 'java');
+  const launcher = probeJavaLauncher(java, processes.env);
+  const argumentFile = await writeJavaArguments(path.join(cache, 'j', hash(processes.env.CRM_QA_RUN_ID).slice(0, 12), 'privacy-runtime'), [
+    '-Xshare:off', `-javaagent:${agent}`, '-Dspring.dotenv.enabled=false', '-Dspring.devtools.restart.enabled=false', '-Dspring.config.location=classpath:/application.properties',
+    `-Duser.home=${path.join(cache, 'j', hash(processes.env.CRM_QA_RUN_ID).slice(0, 12))}`,
+    ...(config.dockerApi ? [`-Dapi.version=${config.dockerApi}`] : []),
+    '-cp', [path.join(backend, 'target', 'test-classes'), path.join(backend, 'target', 'classes'), ...dependencies].join(path.delimiter),
+    'com.Guimero.GestionTotal.DiagnosticPrivacyRuntimeIT',
+  ], launcher);
+  const original = new OriginalOutputCapture(1024 * 1024); let timer, startupTimer, ready = false;
+  try {
+    const launched = await processes.start(java, [`@${argumentFile.file}`], backend, line => {
+      const event = parseIdentity(line);
+      if (event?.fields.run === processes.env.CRM_QA_RUN_ID && event.type === 'CRM_QA_PRIVACY_DIAGNOSTIC') {
+        const layer = manifest.layers['privacy-backend']; layer.diagnostics ??= [];
+        layer.diagnostics.push({ phase: event.fields.stage, cause: event.fields.code, type: event.fields.type, scope: event.fields.role });
+      }
+      if (event?.type === 'CRM_QA_READY' && event.fields.run === processes.env.CRM_QA_RUN_ID && event.fields.profile === 'crm052-privacy-real') ready = true;
+    }, { controlled: true, originalOutput: original });
+    const startup = new Promise((_, reject) => { startupTimer = setTimeout(() => {
+      if (ready) return;
+      console.error('INCIDENCIA: privacy-backend startup deadline; cooperative closure requested, no retry');
+      void processes.cooperativeStop(launched.capability).catch(() => {});
+      reject(Object.assign(new Error('PRIVACY_STARTUP_DEADLINE'), { code: 'PRIVACY_STARTUP_DEADLINE' }));
+    }, 180000); });
+    const deadline = new Promise((_, reject) => { timer = setTimeout(() => {
+      console.error('INCIDENCIA: privacy-backend deadline; cooperative closure requested, no PID signal or retry');
+      void processes.cooperativeStop(launched.capability).catch(() => {});
+      reject(Object.assign(new Error('PRIVACY_RUNTIME_DEADLINE'), { code: 'PRIVACY_RUNTIME_DEADLINE' }));
+    }, 300000); });
+    const result = await Promise.race([launched.done, startup, deadline]);
+    if (result.code !== 0 || !original.verified()) throw Object.assign(new Error('PRIVACY_RUNTIME_FAILED'), { code: 'PRIVACY_RUNTIME_FAILED' });
+    const observed = validatePrivacyTranscript(original.text('stdout'), original.text('stderr'), processes.env.CRM_QA_RUN_ID);
+    const after = await sourceSnapshot();
+    if (source.sha256 !== after.sha256 || agentHash !== await shaFile(agent)
+        || !(await Promise.all(compiled.map(async entry => entry.sha256 === (await treeDigest(path.join(backend, 'target', entry.file))).sha256))).every(Boolean)) throw new Error('PRIVACY_SOURCE_CHANGED');
+    return { report: { ...observed, source: { sha256: source.sha256 }, snapshot: { files: compiled }, privacy: { verified: true, counters: { total: original.bytes } } }, dockerMetadata };
+  } finally { clearTimeout(timer); clearTimeout(startupTimer); await argumentFile.close(); }
+}
 async function frontendRun(processes, directory) {
   const output = path.join(directory, 'frontend', 'tests.json');
   processes.env.CRM_QA_REPORT_FILE = output;
@@ -649,16 +744,19 @@ export async function main(args = process.argv.slice(2)) {
   }, 200) : null;
   cancelTimer?.unref();
   try {
+    manifest.phase = 'SOURCE_SNAPSHOT';
     manifest.source = await sourceSnapshot();
+    manifest.phase = 'SOURCE_SNAPSHOT_READY';
     await json(path.join(directory, 'manifest.json'), manifest);
     if (config.command === 'snapshot') { manifest.snapshot = manifest.source; }
     else {
+      manifest.phase = 'PREPARE';
       if (!['win32', 'linux'].includes(process.platform) || process.arch !== 'x64') throw new Error('Supported target matrix: Windows 11/PowerShell 5.1 and Linux x64; other OS/arch not certified');
       await toolsConfig();
       manifest.node = await nodePreflight(processes);
       if (config.command === 'prepare') manifest.preparation = await prepare(processes, config);
       else {
-        const javaNeeded = ['preflight', 'backend', 'mysql-it', 'e2e-h2', 'all', 'docker-probe', 'tooling-tests'].includes(config.command);
+        const javaNeeded = ['preflight', 'backend', 'mysql-it', 'e2e-h2', 'all', 'docker-probe', 'tooling-tests', 'privacy-backend'].includes(config.command);
         if (javaNeeded) {
           await javaPreflight(config.javaHome, processes);
           manifest.java = processes.versions;
@@ -691,6 +789,12 @@ export async function main(args = process.argv.slice(2)) {
             if (await exists(raw)) await rm(await owned(raw), { recursive: true });
           }
         }
+        if (config.command === 'privacy-backend') {
+          manifest.phase = 'LAYER';
+          manifest.activeLayer = 'privacy-backend'; manifest.layers['privacy-backend'] = { result: 'RUNNING' };
+          const observed = await privacyBackendRun(processes, config, directory, manifest);
+          manifest.docker = observed.dockerMetadata; manifest.layers['privacy-backend'] = { result: 'PASS', ...observed.report };
+        }
         for (const layer of requested) {
           if (state.cancelled) throw new Error('Run cancelled; subsequent layers not started');
           if (!layers.includes(layer) || layer === 'mysql-it') continue;
@@ -712,9 +816,11 @@ export async function main(args = process.argv.slice(2)) {
   } catch (error) {
     exitCode = error.exitCode || 1;
     const cause = /^[A-Z_0-9]{1,40}$/.test(error.code || '') ? error.code : 'LAYER_OR_PREREQUISITE_FAILED';
-    console.error(`INCIDENCIA: ${cause}; capa detenida, detalles de payload/ruta no emitidos. Revisar prerrequisito/reporte seguro antes de un nuevo run; no retry automático.`);
+    const phase = ['SOURCE_ROOT', 'SOURCE_GIT', 'SOURCE_ANCHORS', 'SOURCE_TEMPLATE', 'SOURCE_WALK', 'SOURCE_VALIDATE', 'SOURCE_HASH'].includes(error.phase)
+      ? error.phase : manifest.phase || 'RUNNER';
+    console.error(`INCIDENCIA: ${cause}; fase ${phase}; detalles de payload/ruta no emitidos. Revisar prerrequisito/reporte seguro antes de un nuevo run; no retry automático.`);
     manifest.result = state.cancelled ? 'CANCELLED' : 'FAIL';
-    manifest.error = { cause, originalExitCode: error.exitCode ?? null, signal: error.signal ?? null, cleanupFailure: error.cleanupFailure ? 'RECORDED' : null };
+    manifest.error = { cause, phase, originalExitCode: error.exitCode ?? null, signal: error.signal ?? null, cleanupFailure: error.cleanupFailure ? 'RECORDED' : null };
     if (error.layer && error.layer !== manifest.activeLayer) {
       manifest.layers[manifest.activeLayer] = { ...manifest.layers[manifest.activeLayer], result: 'INCOMPLETO', detail: 'shared-Maven-invocation-failed-see-safe-default-report' };
       manifest.activeLayer = error.layer;
@@ -727,7 +833,7 @@ export async function main(args = process.argv.slice(2)) {
     exitCode = await finalizeRun({ manifest, state, originalExitCode: exitCode,
       cleanup: () => processes.cleanup(), dockerCleanup: manifest.docker ? () => dockerCleanup(processes) : null,
       privacy: async () => { validateEvidence(manifest); return privacyGate(directory); },
-      persist: value => json(path.join(directory, 'manifest.json'), value), release,
+      persist: value => { if (config.command === 'privacy-backend') sealPrivacyLayer(value); return json(path.join(directory, 'manifest.json'), value); }, release,
       dispose: () => { clearInterval(cancelTimer); process.off('SIGINT', cancel); process.off('SIGTERM', cancel); },
       incident: phase => console.error(`INCIDENCIA finalización ${phase}: resultado incompleto, exit original conservado; sin retry de escritura ni adopción de reserva ajena.`),
     });

@@ -1,0 +1,372 @@
+package com.Guimero.GestionTotal;
+
+import com.Guimero.GestionTotal.Entities.*;
+import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Repositories.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.testcontainers.containers.MySQLContainer;
+import java.io.*;
+import java.net.*;
+import java.net.http.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.*;
+import java.security.MessageDigest;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.Flow;
+import static com.Guimero.GestionTotal.PrivacyCanaries.*;
+import static com.Guimero.GestionTotal.PrivacyRuntimePolicy.require;
+import static com.Guimero.GestionTotal.PrivacyRuntimeDiagnostics.Stage.*;
+
+/** Closed ten-case HTTP/MySQL/SMTP fixture. NOT run by default Surefire or by the pure preview tests. */
+public final class DiagnosticPrivacyRuntimeIT {
+    private static Scope CURRENT;
+    @TestConfiguration(proxyBeanMethods = false)
+    public static class MailConfiguration {
+        @Bean JavaMailSenderImpl privacyMailSender() { require(CURRENT != null); CURRENT.smtp.requirePrivacySender(CURRENT.sender); return CURRENT.sender; }
+    }
+    private record Person(String username, String email, String password) { }
+    private record Tokens(String access, String refresh) { }
+    private interface Action { void run() throws Exception; }
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    public static void main(String[] args) {
+        PrintStream protocol = System.out;
+        var results = new LinkedHashMap<String, String>(); PrivacyRuntimePolicy.CASES.forEach(id -> results.put(id, "NOT_EXECUTED"));
+        Scope scope = new Scope(protocol); CURRENT = scope;
+        boolean safe = false, closed = false; String phase = "ADMISSION";
+        try {
+            scope.diagnostics.at(CONTROL_ADMISSION);
+            require(args.length == 0); QaBoundary.require21();
+            if (!QaBoundary.bindControl()) { System.exit(130); return; }
+            scope.openCaptures(); // Before DockerClientFactory class initialization/loggers and dummy credentials.
+            scope.capability = scope.diagnostics.step(CONTROL_ADMISSION, () -> QaBoundary.admitPrivacyRuntime(scope::close));
+            scope.registry.register(Kind.PASSWORD, scope.capability.dbPassword);
+            phase = "BOOTSTRAP"; scope.start(); phase = "CASES";
+            scope.execute(results);
+        } catch (Throwable failure) {
+            scope.diagnostics.primary(protocol, QaBoundary.runId(), failure);
+            protocol.println("CRM_QA_PRIVACY_FAILURE run=" + QaBoundary.runId() + " phase=" + phase);
+        } finally {
+            try { scope.close(); closed = scope.closed; safe = scope.safe; }
+            catch (Throwable failure) { scope.diagnostics.secondary(protocol, QaBoundary.runId(), failure); protocol.println("CRM_QA_PRIVACY_FAILURE run=" + QaBoundary.runId() + " phase=CLEANUP"); }
+            if (closed) try { QaBoundary.finishControl(); }
+            catch (Throwable failure) { scope.diagnostics.secondary(protocol, QaBoundary.runId(), failure); closed = false; }
+        }
+        boolean passed = closed && safe && results.values().stream().allMatch("PASS"::equals);
+        protocol.println("CRM_QA_PRIVACY_END run=" + QaBoundary.runId() + " tests=10 passed=" + results.values().stream().filter("PASS"::equals).count()
+                + " requests=" + scope.requests.count() + " capture=" + (safe ? "SAFE" : "UNSAFE") + " closed=" + closed + " result=" + (passed ? "PASS" : "FAIL"));
+        CURRENT = null; System.exit(passed ? 0 : 1);
+    }
+    private static final class Scope implements AutoCloseable {
+        final PrintStream protocol;
+        final PrivacyCanaries registry = new PrivacyCanaries();
+        final PrivacyRuntimeDiagnostics diagnostics = new PrivacyRuntimeDiagnostics();
+        final PrivacyRuntimePolicy.Requests requests = new PrivacyRuntimePolicy.Requests();
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(285);
+        QaBoundary.PrivacyRuntime capability;
+        Capture bootstrap, debug;
+        PrivacyLogCapture preSpringLogs, bootstrapLogs;
+        PrintStream debugOutput;
+        MySQLContainer<?> mysql;
+        LoopbackSmtpFixture smtp;
+        JavaMailSenderImpl sender;
+        ServletWebServerApplicationContext context;
+        HttpClient client;
+        Window window;
+        volatile boolean starting, closed, safe;
+        Person publicUser, admin, created;
+        Tokens publicTokens, adminTokens;
+        String publicVerification;
+        Scope(PrintStream protocol) { this.protocol = protocol; }
+        void openCaptures() throws Exception {
+            diagnostics.at(CAPTURE_STREAMS);
+            bootstrap = new Capture(Set.of()); bootstrap.installSystemStreams();
+            debug = new Capture(Set.of()); debugOutput = new PrintStream(debug.stream(Sink.MAIL_DEBUG), true, StandardCharsets.UTF_8);
+            debugOutput.print("PRIVACY_MAIL_CAPTURE_CONTROL");
+            diagnostics.step(CAPTURE_LOGGING, () -> { preSpringLogs = new PrivacyLogCapture(); require(preSpringLogs.installed()); return null; });
+        }
+        void active() throws Exception {
+            require(!closed && System.nanoTime() < deadline && bootstrap != null && bootstrap.accepting()); capability.active();
+            if (window != null) require(window.logs.installed() && window.streams.accepting());
+        }
+        synchronized void startMysqlAndSmtp() throws Exception {
+            diagnostics.step(MYSQL_FACTORY, () -> { active(); mysql = capability.mysql(); return null; });
+            diagnostics.step(MYSQL_START, () -> { mysql.start(); return null; });
+            diagnostics.step(MYSQL_POST_START, () -> { active(); return null; });
+            diagnostics.step(MYSQL_BIND, () -> capability.bind(mysql, diagnostics));
+            diagnostics.step(SMTP_OPEN, () -> { active(); smtp = new LoopbackSmtpFixture(LoopbackSmtpFixture.Mode.ACCEPT); return null; });
+            diagnostics.step(SMTP_BIND, () -> {
+                sender = smtp.privacySender(debugOutput); registry.register(Kind.EMAIL, sender.getUsername());
+                registry.register(Kind.PASSWORD, sender.getPassword()); smtp.requirePrivacySender(sender); return null;
+            });
+        }
+        void start() throws Exception {
+            startMysqlAndSmtp(); active();
+            diagnostics.at(SPRING_PROPERTIES);
+            String jdbc = capability.url();
+            var properties = new LinkedHashMap<String, Object>();
+            properties.put("spring.datasource.url", jdbc); properties.put("spring.datasource.username", capability.dbUser); properties.put("spring.datasource.password", capability.dbPassword);
+            properties.put("spring.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver"); properties.put("spring.jpa.hibernate.ddl-auto", "create-drop");
+            properties.put("spring.flyway.enabled", "false"); properties.put("spring.jpa.show-sql", "true");
+            properties.put("spring.sql.init.mode", "never");
+            properties.put("spring.datasource.hikari.connection-timeout", "5000"); properties.put("spring.datasource.hikari.initialization-fail-timeout", "5000");
+            properties.put("spring.datasource.hikari.data-source-properties.connectTimeout", "5000"); properties.put("spring.datasource.hikari.data-source-properties.socketTimeout", "5000");
+            properties.put("server.address", "127.0.0.1"); properties.put("server.port", "0"); properties.put("server.shutdown", "graceful");
+            properties.put("spring.lifecycle.timeout-per-shutdown-phase", "5s");
+            properties.put("spring.autoconfigure.exclude", "org.springframework.boot.autoconfigure.mail.MailSenderAutoConfiguration");
+            properties.put("spring.mail.host", sender.getHost()); properties.put("spring.mail.port", Integer.toString(sender.getPort()));
+            properties.put("spring.mail.username", sender.getUsername()); properties.put("spring.mail.password", sender.getPassword());
+            properties.put("spring.mail.test-connection", "false"); properties.put("management.health.mail.enabled", "false");
+            sender.getJavaMailProperties().forEach((key, value) -> properties.put("spring.mail.properties." + key, value.toString()));
+            properties.put("contact.notification.to", "recipient@example.invalid"); registry.register(Kind.EMAIL, "recipient@example.invalid");
+            properties.put("app.frontend-url", "http://localhost:4200"); properties.put("security.cors.allowed-origin", "http://localhost:4200");
+            String jwtSecret = UUID.randomUUID().toString().repeat(2); registry.register(Kind.PASSWORD, jwtSecret);
+            properties.put("security.jwt.secret", jwtSecret); properties.put("security.jwt.access-token-expiration", "600000"); properties.put("security.jwt.refresh-token-expiration", "600000");
+            properties.put("security.email-verification.expiration", "86400000"); properties.put("security.email-verification.resend-cooldown", "60000");
+            // Existing cooldown semantics, not a global clock/rate-policy change. No disabling of SQL/security/mail diagnostics.
+            properties.put("logging.level.org.springframework.security", "INFO"); properties.put("spring.main.banner-mode", "off");
+            preSpringLogs.close(); require(preSpringLogs.evaluateOperation(registry).state() == State.CLEAN);
+            var app = new SpringApplication(GestionTotalApplication.class, MailConfiguration.class); app.setAdditionalProfiles(PrivacyRuntimePolicy.PROFILE);
+            app.addInitializers(application -> {
+                try {
+                    diagnostics.step(SPRING_PROPERTIES, () -> { capability.install(application, properties, smtp, sender); return null; });
+                    // EnvironmentPrepared/logging configuration already happened, refresh/JPA/data has not.
+                    diagnostics.step(CAPTURE_LOGGING, () -> { bootstrapLogs = new PrivacyLogCapture(); require(bootstrapLogs.installed()); return null; });
+                } catch (Exception failure) { throw new IllegalStateException("PRIVACY_SPRING_ADMISSION_REJECTED"); }
+            });
+            starting = true;
+            try { context = diagnostics.step(SPRING_START, () -> (ServletWebServerApplicationContext) app.run(new String[0])); }
+            finally { starting = false; }
+            diagnostics.at(BEANS_READY);
+            active(); require(bootstrapLogs != null && bootstrapLogs.installed()); smtp.requirePrivacySender(context.getBean(JavaMailSenderImpl.class));
+            capability.beansReady(context);
+            try (var connection = context.getBean(javax.sql.DataSource.class).getConnection()) { require(connection.isValid(2)); }
+            client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).followRedirects(HttpClient.Redirect.NEVER)
+                    .proxy(new ProxySelector() {
+                        @Override public List<Proxy> select(URI uri) { return List.of(Proxy.NO_PROXY); }
+                        @Override public void connectFailed(URI uri, SocketAddress address, IOException failure) { }
+                    }).build();
+            protocol.println("CRM_QA_READY run=" + capability.run + " pid=" + ProcessHandle.current().pid() + " java=21 profile=" + PrivacyRuntimePolicy.PROFILE + " db=MySQL");
+        }
+        Person person() {
+            String id = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+            var person = new Person("u" + id, "p" + id + "@example.invalid", "Pw-" + id + "!");
+            registry.register(Kind.EMAIL, person.email()); registry.register(Kind.PASSWORD, person.password()); registry.register(Kind.BODY, person.username()); return person;
+        }
+        User seed(Person person, RoleEnum role, boolean enabled, boolean confirmed) {
+            var user = new User(); user.setName("Real"); user.setLastname("Fixture"); user.setUsername(person.username()); user.setEmail(person.email());
+            user.setPassword(context.getBean(PasswordEncoder.class).encode(person.password())); user.setRole(role); user.setEnabled(enabled); user.setEmailVerified(confirmed);
+            return context.getBean(UserRepository.class).saveAndFlush(user);
+        }
+        Map<String, Object> registration(Person person) { return Map.of("name", "Real", "lastname", "Fixture", "username", person.username(), "email", person.email(), "password", person.password()); }
+        User find(Person person) { return context.getBean(UserRepository.class).findByEmail(person.email()).orElseThrow(); }
+        JsonNode http(String method, String path, Object body, String token, int status) throws Exception {
+            active(); requests.admit(); smtp.requirePrivacySender(sender);
+            require(path.matches("/api/[a-zA-Z0-9/\\-]+"));
+            var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + context.getWebServer().getPort() + path)).timeout(Duration.ofSeconds(5));
+            if (token != null) request.header("Authorization", "Bearer " + token);
+            request.header("Content-Type", "application/json"); request.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)));
+            var future = client.sendAsync(request.build(), ignored -> new BoundedBody());
+            HttpResponse<String> response;
+            try { response = future.get(5, TimeUnit.SECONDS); } catch (Exception failure) { future.cancel(true); throw new IllegalStateException("PRIVACY_HTTP_FAILED"); }
+            require(response.statusCode() == status);
+            require(response.headers().allValues("Authorization").isEmpty());
+            if (status >= 400) window.diagnostic.stream(Sink.DIAGNOSTIC).write(response.body().getBytes(StandardCharsets.UTF_8));
+            return response.body().isBlank() ? JSON.createObjectNode() : JSON.readTree(response.body());
+        }
+        Tokens tokens(JsonNode body, String role) {
+            require(body.size() == 3 && body.hasNonNull("access") && body.hasNonNull("refresh") && role.equals(body.path("role").asText()));
+            var tokens = new Tokens(body.get("access").asText(), body.get("refresh").asText());
+            registry.register(Kind.ACCESS, tokens.access()); registry.register(Kind.REFRESH, tokens.refresh()); return tokens;
+        }
+        void userResponse(JsonNode body, Person person) {
+            var fields = new HashSet<String>(); body.fieldNames().forEachRemaining(fields::add);
+            require(fields.equals(Set.of("id", "name", "lastname", "username", "email", "role", "enabled", "createdAt", "updatedAt"))
+                    && body.path("email").asText().equals(person.email()) && body.path("role").asText().equals("USER"));
+        }
+        String mail(Person person, LoopbackSmtpFixture.Status status, boolean verification) throws Exception {
+            var attempt = smtp.takeAttempt(); require(attempt != null && attempt.status() == status && attempt.payload() != null);
+            var mime = new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new Properties()), new ByteArrayInputStream(attempt.payload().getBytes(StandardCharsets.UTF_8)));
+            require(mime.getAllRecipients().length == 1 && mime.getAllRecipients()[0].toString().equals(person.email())
+                    && mime.getFrom().length == 1 && mime.getFrom()[0].toString().equals(sender.getUsername())
+                    && mime.getRecipients(jakarta.mail.Message.RecipientType.CC) == null && mime.getRecipients(jakarta.mail.Message.RecipientType.BCC) == null);
+            String text = mime.getContent().toString();
+            if (!verification) return text;
+            var matcher = java.util.regex.Pattern.compile("http://localhost:4200/verificar-email\\?token=([A-Za-z0-9_-]{32,256})").matcher(text);
+            require(matcher.find()); String token = matcher.group(1); registry.register(Kind.VERIFICATION, token); return token;
+        }
+        void execute(Map<String, String> results) throws Exception {
+            List<Action> actions = List.of(this::r01, this::r02, this::r03, this::r04, this::r05, this::r06, this::r07, this::r08, this::r09);
+            boolean failed = false;
+            for (int i = 0; i < actions.size(); i++) {
+                String id = PrivacyRuntimePolicy.CASES.get(i);
+                if (!failed) {
+                    diagnostics.at(CASES);
+                    try (var current = new Window(this)) { window = current; actions.get(i).run(); results.put(id, "PASS"); }
+                    catch (Throwable failure) { diagnostics.primary(protocol, capability.run, failure); results.put(id, "FAIL"); failed = true; }
+                    finally { window = null; }
+                }
+                protocol.println("CRM_QA_PRIVACY_CASE run=" + capability.run + " id=" + id + " result=" + results.get(id));
+            }
+            try { close(); results.put("REAL-R10", closed && safe ? "PASS" : "FAIL"); }
+            catch (Throwable failure) { diagnostics.secondary(protocol, capability.run, failure); results.put("REAL-R10", "FAIL"); }
+            protocol.println("CRM_QA_PRIVACY_CASE run=" + capability.run + " id=REAL-R10 result=" + results.get("REAL-R10"));
+        }
+        void r01() throws Exception {
+            publicUser = person(); var response = http("POST", "/api/auth/register", registration(publicUser), null, 201);
+            require(response.size() == 1 && response.path("message").asText().equals("Cuenta creada. Revisá tu correo para confirmar la dirección."));
+            var user = find(publicUser); require(user.getRole() == RoleEnum.USER && user.getEnabled() && !user.getEmailVerified());
+            publicVerification = mail(publicUser, LoopbackSmtpFixture.Status.ACCEPTED, true);
+            var stored = context.getBean(EmailVerificationTokenRepository.class).findByUser(user).orElseThrow();
+            require(stored.getTokenHash().length() == 64 && stored.getTokenHash().equals(java.util.HexFormat.of().formatHex(
+                    MessageDigest.getInstance("SHA-256").digest(publicVerification.getBytes(StandardCharsets.UTF_8)))));
+        }
+        void r02() throws Exception {
+            admin = person(); seed(admin, RoleEnum.ADMIN, true, true);
+            adminTokens = tokens(http("POST", "/api/auth/login", Map.of("email", admin.email(), "password", admin.password()), null, 200), "ADMIN");
+            created = person(); var response = http("POST", "/api/users", registration(created), adminTokens.access(), 201);
+            userResponse(response, created);
+            require(!find(created).getEmailVerified()); mail(created, LoopbackSmtpFixture.Status.ACCEPTED, true);
+        }
+        void r03() throws Exception {
+            http("POST", "/api/auth/verify-email", Map.of("token", publicVerification), null, 200);
+            http("POST", "/api/auth/verify-email", Map.of("token", publicVerification), null, 200); require(find(publicUser).getEmailVerified());
+            http("POST", "/api/auth/resend-verification", Map.of("email", created.email()), null, 200); // cooldown: no new mail
+            require(smtp.noPendingAttempts());
+            var unknown = person(); http("POST", "/api/auth/resend-verification", Map.of("email", unknown.email()), null, 200);
+            require(smtp.noPendingAttempts());
+            var pending = find(created); var repository = context.getBean(EmailVerificationTokenRepository.class);
+            var old = repository.findByUser(pending).orElseThrow(); old.setCreatedAt(Instant.now().minusSeconds(120)); old.setExpiresAt(Instant.now().minusSeconds(1)); repository.saveAndFlush(old);
+            // Real expiry path: keep the actual emitted token by replacing the token row with a fixture-known raw token hash.
+            String expired = UUID.randomUUID().toString(); registry.register(Kind.VERIFICATION, expired);
+            old.setTokenHash(java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(expired.getBytes(StandardCharsets.UTF_8)))); repository.saveAndFlush(old);
+            require(http("POST", "/api/auth/verify-email", Map.of("token", expired), null, 400).path("code").asText().equals("EMAIL_VERIFICATION_FAILED"));
+            http("POST", "/api/auth/resend-verification", Map.of("email", created.email()), null, 200);
+            String replacement = mail(created, LoopbackSmtpFixture.Status.ACCEPTED, true);
+            http("POST", "/api/auth/verify-email", Map.of("token", replacement), null, 200); require(find(created).getEmailVerified());
+        }
+        void r04() throws Exception {
+            publicTokens = tokens(http("POST", "/api/auth/login", Map.of("email", publicUser.email(), "password", publicUser.password()), null, 200), "USER");
+            var disabled = person(); seed(disabled, RoleEnum.USER, false, true);
+            http("POST", "/api/auth/login", Map.of("email", disabled.email(), "password", disabled.password()), null, 401);
+            var pending = person(); seed(pending, RoleEnum.USER, true, false);
+            http("POST", "/api/auth/login", Map.of("email", pending.email(), "password", pending.password()), null, 403);
+            http("POST", "/api/auth/login", Map.of("email", publicUser.email(), "password", disabled.password()), null, 401);
+        }
+        void r05() throws Exception {
+            var rotated = tokens(http("POST", "/api/auth/refresh", Map.of("refresh", publicTokens.refresh()), null, 200), "USER");
+            http("POST", "/api/auth/refresh", Map.of("refresh", publicTokens.refresh()), null, 401);
+            http("POST", "/api/auth/refresh", Map.of("refresh", rotated.access()), null, 401);
+            http("POST", "/api/auth/logout", Map.of("refresh", rotated.refresh()), null, 204);
+            http("POST", "/api/auth/refresh", Map.of("refresh", rotated.refresh()), null, 401); publicTokens = rotated;
+        }
+        void r06() throws Exception {
+            smtp.nextMode(LoopbackSmtpFixture.Mode.REJECT_DATA); var person = person();
+            http("POST", "/api/auth/register", registration(person), null, 201);
+            require(!find(person).getEmailVerified()); mail(person, LoopbackSmtpFixture.Status.REJECTED, true); smtp.nextMode(LoopbackSmtpFixture.Mode.ACCEPT);
+        }
+        Map<String, Object> contact(Person person) {
+            String body = "contact-" + UUID.randomUUID(); registry.register(Kind.BODY, body);
+            return Map.of("name", "Real", "email", person.email(), "company", "Fixture", "subject", "Consulta", "message", body);
+        }
+        void contactMail(Map<String, Object> body, LoopbackSmtpFixture.Status status) throws Exception {
+            var attempt = smtp.takeAttempt(); require(attempt != null && attempt.status() == status);
+            var mime = new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new Properties()), new ByteArrayInputStream(attempt.payload().getBytes(StandardCharsets.UTF_8)));
+            require(mime.getAllRecipients().length == 1 && mime.getAllRecipients()[0].toString().equals("recipient@example.invalid")
+                    && mime.getFrom().length == 1 && mime.getFrom()[0].toString().equals(sender.getUsername())
+                    && mime.getRecipients(jakarta.mail.Message.RecipientType.CC) == null && mime.getRecipients(jakarta.mail.Message.RecipientType.BCC) == null
+                    && mime.getReplyTo().length == 1 && mime.getReplyTo()[0].toString().equals(body.get("email")) && mime.getContent().toString().contains(body.get("message").toString()));
+        }
+        void r07() throws Exception {
+            var body = contact(publicUser); var response = http("POST", "/api/contact-message", body, null, 201);
+            contactResponse(response, body); contactMail(body, LoopbackSmtpFixture.Status.ACCEPTED);
+            require(context.getBean(ContactRepository.class).findById(UUID.fromString(response.get("id").asText())).isPresent());
+        }
+        void r08() throws Exception {
+            var modes = List.of(LoopbackSmtpFixture.Mode.REJECT_DATA, LoopbackSmtpFixture.Mode.TIMEOUT_DATA, LoopbackSmtpFixture.Mode.CLOSE_DATA);
+            var statuses = List.of(LoopbackSmtpFixture.Status.REJECTED, LoopbackSmtpFixture.Status.TIMED_OUT, LoopbackSmtpFixture.Status.CONNECTION_CLOSED);
+            for (int i = 0; i < modes.size(); i++) {
+                smtp.nextMode(modes.get(i)); var body = contact(person()); var response = http("POST", "/api/contact-message", body, null, 201);
+                contactResponse(response, body);
+                require(context.getBean(ContactRepository.class).findById(UUID.fromString(response.get("id").asText())).isPresent()); contactMail(body, statuses.get(i));
+            }
+            smtp.nextMode(LoopbackSmtpFixture.Mode.ACCEPT);
+        }
+        void r09() throws Exception {
+            String self = find(publicUser).getId().toString(), other = find(created).getId().toString();
+            var own = http("GET", "/api/users/" + self, null, publicTokens.access(), 200); userResponse(own, publicUser);
+            http("GET", "/api/users/" + other, null, publicTokens.access(), 403); http("GET", "/api/users/" + self, null, null, 401);
+            http("GET", "/api/users/" + other, null, adminTokens.access(), 200);
+            http("POST", "/api/users", registration(person()), publicTokens.access(), 403); require(smtp.noPendingAttempts());
+        }
+        void contactResponse(JsonNode response, Map<String, Object> body) {
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(fields.equals(Set.of("id", "name", "email", "company", "subject", "message", "createdAt"))
+                    && response.path("email").asText().equals(body.get("email")) && response.path("message").asText().equals(body.get("message")));
+        }
+        @Override public synchronized void close() throws Exception {
+            if (closed) return; // Physical resource closure and privacy outcome are separate facts.
+            boolean complete = true;
+            diagnostics.at(CLEANUP_HTTP);
+            if (client != null) { client.shutdownNow(); if (!client.awaitTermination(Duration.ofSeconds(5))) complete = false; }
+            diagnostics.at(CLEANUP_POOLS);
+            try { QaBoundary.closePrivacyContexts(); } catch (Throwable failure) { diagnostics.secondary(protocol, QaBoundary.runId(), failure); complete = false; }
+            if (starting) throw new IllegalStateException("PRIVACY_BOOTSTRAP_CLOSE_UNCONFIRMED"); // Never stop container under an in-flight refresh.
+            if (!complete || capability != null && !capability.poolsClosed()) throw new IllegalStateException("PRIVACY_POOL_CLOSE_UNCONFIRMED");
+            if (mysql != null && mysql.getContainerId() != null) QaBoundary.containerPoolsClosed(mysql.getContainerId());
+            diagnostics.at(CLEANUP_SMTP);
+            try { if (smtp != null) { smtp.close(); require(smtp.closureVerified()); } } catch (Throwable failure) { diagnostics.secondary(protocol, QaBoundary.runId(), failure); complete = false; }
+            if (!complete) throw new IllegalStateException("PRIVACY_SMTP_CLOSE_UNCONFIRMED");
+            diagnostics.at(CLEANUP_DOCKER);
+            try { if (mysql != null && mysql.getContainerId() != null) mysql.stop(); } catch (Throwable failure) { diagnostics.secondary(protocol, QaBoundary.runId(), failure); complete = false; }
+            diagnostics.at(CAPTURE_FINAL);
+            try { if (preSpringLogs != null) preSpringLogs.close(); if (bootstrapLogs != null) bootstrapLogs.close(); if (debugOutput != null) debugOutput.close();
+                if (debug != null) debug.close(); if (bootstrap != null) bootstrap.close(); } catch (Throwable failure) { diagnostics.secondary(protocol, QaBoundary.runId(), failure); complete = false; }
+            safe = complete && bootstrap != null && bootstrap.evaluateOperation(registry).state() == State.CLEAN
+                    && debug != null && debug.evaluateOperation(registry).state() == State.CLEAN && preSpringLogs != null && preSpringLogs.evaluateOperation(registry).state() == State.CLEAN
+                    && bootstrapLogs != null && bootstrapLogs.evaluateOperation(registry).state() == State.CLEAN;
+            if (!safe) {
+                var code = PrivacyRuntimeDiagnostics.captureCode(bootstrap == null ? null : bootstrap.evaluateOperation(registry).state(),
+                        debug == null ? null : debug.evaluateOperation(registry).state(), preSpringLogs == null ? null : preSpringLogs.evaluateOperation(registry).state(),
+                        bootstrapLogs == null ? null : bootstrapLogs.evaluateOperation(registry).state());
+                diagnostics.captureFailure(protocol, QaBoundary.runId(), code == PrivacyRuntimeDiagnostics.Code.UNCLASSIFIED ? PrivacyRuntimeDiagnostics.Code.CAPTURE_INCOMPLETE : code);
+            }
+            require(complete); if (capability != null) capability.resourcesClosed(); closed = true;
+        }
+    }
+    private static final class Window implements AutoCloseable {
+        final Scope scope; final Capture streams = new Capture(Set.of()), diagnostic = new Capture(Set.of()); final PrivacyLogCapture logs;
+        Window(Scope scope) throws Exception { this.scope = scope; scope.active(); streams.installSystemStreams(); logs = new PrivacyLogCapture(); require(logs.installed()); }
+        @Override public void close() {
+            logs.close(); streams.close(); diagnostic.close();
+            require(logs.evaluateOperation(scope.registry).state() == State.CLEAN && streams.evaluateOperation(scope.registry).state() == State.CLEAN
+                    && diagnostic.evaluateOperation(scope.registry).state() == State.CLEAN);
+        }
+    }
+    private static final class BoundedBody implements HttpResponse.BodySubscriber<String> {
+        final CompletableFuture<String> result = new CompletableFuture<>(); final ByteArrayOutputStream bytes = new ByteArrayOutputStream(); Flow.Subscription subscription;
+        @Override public CompletionStage<String> getBody() { return result; }
+        @Override public void onSubscribe(Flow.Subscription subscription) { this.subscription = subscription; subscription.request(1); }
+        @Override public void onNext(List<ByteBuffer> buffers) {
+            for (var buffer : buffers) {
+                if (buffer.remaining() > 65536 - bytes.size()) { subscription.cancel(); result.completeExceptionally(new IOException("HTTP_BODY_LIMIT")); return; }
+                byte[] chunk = new byte[buffer.remaining()]; buffer.get(chunk); bytes.writeBytes(chunk);
+            }
+            subscription.request(1);
+        }
+        @Override public void onError(Throwable failure) { result.completeExceptionally(new IOException("HTTP_BODY_INCOMPLETE")); }
+        @Override public void onComplete() {
+            try { result.complete(StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes.toByteArray())).toString()); }
+            catch (Exception failure) { result.completeExceptionally(new IOException("HTTP_BODY_UTF8_INVALID")); }
+        }
+    }
+}

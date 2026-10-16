@@ -1,0 +1,119 @@
+package com.Guimero.GestionTotal;
+
+import org.junit.jupiter.api.*;
+import org.springframework.mock.env.MockEnvironment;
+import java.sql.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import static com.Guimero.GestionTotal.PrivacyCase.*;
+import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.anyString;
+
+/** Preview-only admission tests: no Docker client, JDBC driver, socket, Spring refresh or HTTP. */
+public class PrivacyRuntimeAdmissionTest {
+    private PrivacyCase c;
+    @BeforeEach void setup() { c = new PrivacyCase(); }
+    @AfterEach void cleanup() { if (c != null) c.close(); }
+    private PrivacyRuntimePolicy.Identity identity() {
+        String run = "pure-preview", session = "11111111-1111-1111-1111-111111111111";
+        return new PrivacyRuntimePolicy.Identity(run, "daemon", "sha256:" + "a".repeat(64), "b".repeat(64), session,
+                "127.0.0.1", 3307, "crm052_" + "c".repeat(24), Map.of("crm.qa.run", run, "crm.qa.privacy", "CRM-052", "org.testcontainers.sessionId", session),
+                List.of("volume:" + "d".repeat(64) + ":/var/lib/mysql"));
+    }
+    private PrivacyRuntimePolicy.Identity change(PrivacyRuntimePolicy.Identity source, String daemon, String host, int port, String schema, List<String> mounts) {
+        return new PrivacyRuntimePolicy.Identity(source.run(), daemon, source.image(), source.container(), source.session(), host, port, schema, source.labels(), mounts);
+    }
+    @Test void n01UnboundAndStoppedRejectBeforeEffects() {
+        var effects = new AtomicInteger();
+        for (boolean[] state : List.of(new boolean[]{false, false, true}, new boolean[]{true, true, false}, new boolean[]{true, false, false}))
+            expect(IllegalStateException.class, () -> { PrivacyRuntimePolicy.control(state[0], state[1], state[2]); effects.incrementAndGet(); });
+        expect(IllegalStateException.class, () -> QaBoundary.admitPrivacyRuntime(() -> effects.incrementAndGet()));
+        require(effects.get() == 0);
+    }
+    @Test void n02IdentityMismatchRejectsBeforeConnectionSupplier() {
+        var expected = identity(); var effects = new AtomicInteger();
+        var wrong = change(expected, "other-daemon", expected.host(), expected.port(), expected.schema(), expected.mounts());
+        expect(IllegalStateException.class, () -> PrivacyRuntimePolicy.firstConnection(expected, wrong, () -> { effects.incrementAndGet(); return null; }));
+        var otherImage = new PrivacyRuntimePolicy.Identity(expected.run(), expected.daemon(), "sha256:" + "e".repeat(64), expected.container(), expected.session(), expected.host(), expected.port(), expected.schema(), expected.labels(), expected.mounts());
+        expect(IllegalStateException.class, () -> PrivacyRuntimePolicy.firstConnection(expected, otherImage, () -> { effects.incrementAndGet(); return null; }));
+        var wrongLabels = new PrivacyRuntimePolicy.Identity(expected.run(), expected.daemon(), expected.image(), expected.container(), expected.session(), expected.host(), expected.port(), expected.schema(), Map.of(), expected.mounts());
+        expect(IllegalStateException.class, () -> PrivacyRuntimePolicy.firstConnection(expected, wrongLabels, () -> { effects.incrementAndGet(); return null; }));
+        var wrongContainer = new PrivacyRuntimePolicy.Identity(expected.run(), expected.daemon(), expected.image(), "f".repeat(64), expected.session(), expected.host(), expected.port(), expected.schema(), expected.labels(), expected.mounts());
+        expect(IllegalStateException.class, () -> PrivacyRuntimePolicy.firstConnection(expected, wrongContainer, () -> { effects.incrementAndGet(); return null; }));
+        var wrongSession = new PrivacyRuntimePolicy.Identity(expected.run(), expected.daemon(), expected.image(), expected.container(), "22222222-2222-2222-2222-222222222222", expected.host(), expected.port(), expected.schema(), expected.labels(), expected.mounts());
+        expect(IllegalStateException.class, () -> PrivacyRuntimePolicy.firstConnection(expected, wrongSession, () -> { effects.incrementAndGet(); return null; }));
+        require(effects.get() == 0);
+    }
+    @Test void n03ForeignPortSchemaAndMountsRejectBeforeJdbc() {
+        var source = identity(); var effects = new AtomicInteger();
+        for (var wrong : List.of(change(source, source.daemon(), "localhost", 3307, source.schema(), source.mounts()),
+                change(source, source.daemon(), source.host(), 3306, source.schema(), source.mounts()),
+                change(source, source.daemon(), source.host(), source.port(), "foreign", source.mounts()),
+                change(source, source.daemon(), source.host(), source.port(), source.schema(), List.of("bind:foreign:/var/lib/mysql"))))
+            expect(IllegalStateException.class, () -> PrivacyRuntimePolicy.firstConnection(wrong, wrong, () -> { effects.incrementAndGet(); return null; }));
+        require(effects.get() == 0);
+    }
+    @Test void n04SqlIdentityAndConnectionClosureBeforeDdl() throws Exception {
+        var identity = identity(); var connection = mock(Connection.class); var statement = mock(Statement.class); var row = mock(ResultSet.class); var metadata = mock(DatabaseMetaData.class);
+        when(connection.createStatement()).thenReturn(statement); when(statement.executeQuery("SELECT VERSION(), DATABASE(), @@server_uuid")).thenReturn(row);
+        when(connection.getMetaData()).thenReturn(metadata); when(metadata.getDatabaseProductName()).thenReturn("MySQL");
+        when(row.next()).thenReturn(true, false); when(row.getString(1)).thenReturn("8.0.36"); when(row.getString(2)).thenReturn(identity.schema());
+        when(row.getString(3)).thenReturn("11111111-1111-1111-1111-111111111111");
+        require(PrivacyRuntimePolicy.firstConnection(identity, identity, () -> connection).startsWith("11111111"));
+        verify(connection).close(); verify(statement).close(); verify(row).close();
+        when(row.next()).thenReturn(true); when(row.getString(1)).thenReturn("8.4.2");
+        expect(IllegalStateException.class, () -> PrivacyRuntimePolicy.firstConnection(identity, identity, () -> connection));
+        verify(connection, times(2)).close(); verify(statement, times(2)).close(); verify(row, times(2)).close();
+        when(statement.executeQuery("SELECT VERSION(), DATABASE(), @@server_uuid")).thenThrow(new SQLException(c.password));
+        var failure = expect(IllegalStateException.class, () -> PrivacyRuntimePolicy.firstConnection(identity, identity, () -> connection));
+        require(failure.getCause() == null && failure.getMessage().equals("PRIVACY_SQL_IDENTITY_REJECTED"));
+        verify(connection, times(3)).close(); verify(statement, times(3)).close();
+        for (String version : List.of("8.4.2", "8.0.360")) expect(IllegalStateException.class,
+                () -> PrivacyRuntimePolicy.sqlIdentity(version, identity.schema(), "11111111-1111-1111-1111-111111111111", identity.schema()));
+        expect(IllegalStateException.class, () -> PrivacyRuntimePolicy.sqlIdentity("8.0.36", "foreign", "11111111-1111-1111-1111-111111111111", identity.schema()));
+        expect(IllegalStateException.class, () -> PrivacyRuntimePolicy.sqlIdentity("8.0.36", identity.schema(), "unobserved", identity.schema()));
+    }
+    private Map<String, Object> properties() {
+        var map = new LinkedHashMap<String, Object>();
+        map.put("spring.datasource.url", PrivacyRuntimePolicy.url(identity())); map.put("spring.datasource.username", "privacy_user"); map.put("spring.datasource.password", c.password);
+        map.put("spring.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver"); map.put("spring.jpa.hibernate.ddl-auto", "create-drop"); map.put("spring.flyway.enabled", "false");
+        map.put("spring.jpa.show-sql", "true"); map.put("server.address", "127.0.0.1"); map.put("server.port", "0");
+        map.put("spring.mail.host", "127.0.0.1"); map.put("spring.mail.port", "2501"); map.put("spring.mail.username", c.email); map.put("spring.mail.password", c.password);
+        map.put("spring.mail.test-connection", "false"); map.put("management.health.mail.enabled", "false"); map.put("spring.autoconfigure.exclude", "org.springframework.boot.autoconfigure.mail.MailSenderAutoConfiguration");
+        for (String key : List.of("mail.debug", "mail.debug.auth", "mail.smtp.auth", "mail.smtp.starttls.enable", "mail.smtp.starttls.required", "mail.smtp.ssl.enable")) map.put("spring.mail.properties." + key, "false");
+        return map;
+    }
+    private void validate(MockEnvironment environment) {
+        PrivacyRuntimePolicy.properties(environment, PrivacyRuntimePolicy.url(identity()), "privacy_user", c.password, 2501, c.email, c.password);
+    }
+    private MockEnvironment environment(Map<String, Object> values) {
+        var env = new MockEnvironment(); env.setActiveProfiles(PrivacyRuntimePolicy.PROFILE); PrivacyRuntimePolicy.overlay(env, values); return env;
+    }
+    @Test void n05HighestPrecedenceBeatsStoredDefaults() {
+        var env = new MockEnvironment().withProperty("spring.datasource.url", "jdbc:h2:mem:foreign").withProperty("spring.mail.host", "smtp.gmail.com");
+        env.setActiveProfiles(PrivacyRuntimePolicy.PROFILE); PrivacyRuntimePolicy.overlay(env, properties()); validate(env);
+        require(PrivacyRuntimePolicy.SCOPE.equals(env.getPropertySources().iterator().next().getName()));
+    }
+    @Test void n06MailDefaultsJndiAndEarlyConnectionRejected() {
+        for (var entry : Map.of("spring.mail.host", "smtp.gmail.com", "spring.mail.port", "0", "spring.mail.test-connection", "true",
+                "management.health.mail.enabled", "true", "spring.mail.properties.mail.smtp.auth", "true", "spring.mail.properties.mail.smtp.starttls.required", "true",
+                "spring.mail.jndi-name", "foreign", "spring.mail.properties.mail.smtp.proxy.host", "foreign").entrySet()) {
+            var map = properties(); map.put(entry.getKey(), entry.getValue()); var effects = new AtomicInteger();
+            expect(IllegalStateException.class, () -> { validate(environment(map)); effects.incrementAndGet(); }); require(effects.get() == 0);
+        }
+    }
+    @Test void n07WrongDdlH2AndSqlSuppressionRejected() {
+        for (var entry : Map.of("spring.datasource.url", "jdbc:h2:mem:foreign", "spring.jpa.hibernate.ddl-auto", "update", "spring.jpa.show-sql", "false", "spring.flyway.enabled", "true").entrySet()) {
+            var map = properties(); map.put(entry.getKey(), entry.getValue()); expect(IllegalStateException.class, () -> validate(environment(map)));
+        }
+        var profile = environment(properties()); profile.setActiveProfiles("default"); expect(IllegalStateException.class, () -> validate(profile));
+    }
+    @Test void n08ManifestBudgetAndLegacyHolds() {
+        require(PrivacyRuntimePolicy.CASES.size() == 10 && new HashSet<>(PrivacyRuntimePolicy.CASES).size() == 10);
+        var budget = new PrivacyRuntimePolicy.Requests(); for (int i = 0; i < 64; i++) budget.admit();
+        expect(IllegalStateException.class, budget::admit); require(budget.count() == 64);
+        expect(IllegalStateException.class, () -> QaBoundary.mysql("unadmitted"));
+        expect(IllegalStateException.class, () -> QaBoundary.requireFixtureLayer("privacy-runtime")); // Generic route remains held; capability install is separate.
+        expect(IllegalStateException.class, () -> QaBoundary.requireFixtureLayer("browser-h2"));
+    }
+}

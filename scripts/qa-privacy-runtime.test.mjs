@@ -1,0 +1,66 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { options, privacyRuntimeCases, validatePrivacyTranscript, sealPrivacyLayer } from './qa.mjs';
+import { requireRunnerPhase, BROWSER_FIXTURES_PAUSED, FIXTURE_PHASE } from './qa-process-ownership.mjs';
+import { parseIdentity } from './qa-runtime.mjs';
+
+const run = 'pure-preview';
+const control = phase => `CRM_QA_CONTROL run=${run} resource=pure-capability controlHash=${'a'.repeat(64)} receiver=1 phase=${phase}`;
+const transcript = () => [control('BOUND'),
+  `CRM_QA_SQL_IDENTITY run=${run} container=${'b'.repeat(64)} schema=crm052_${'c'.repeat(24)} uuid=11111111-1111-1111-1111-111111111111 version=8.0.36`,
+  `CRM_QA_DB run=${run} type=MySQL version=8.0.36 port=3307 container=${'b'.repeat(64)}`,
+  `CRM_QA_BOUNDARY run=${run} pid=1 java=21 layer=privacy-runtime db=MySQL-owned mail=smtp-loopback-owned`,
+  `CRM_QA_READY run=${run} pid=1 java=21 profile=crm052-privacy-real db=MySQL`,
+  ...privacyRuntimeCases.map(id => `CRM_QA_PRIVACY_CASE run=${run} id=${id} result=PASS`), control('CLOSED'),
+  `CRM_QA_PRIVACY_END run=${run} tests=10 passed=10 requests=29 capture=SAFE closed=true result=PASS`].join('\n');
+
+test('privacy selection is explicit and does not unhold mysql/browser/all', () => {
+  assert.equal(options(['privacy-backend']).command, 'privacy-backend'); requireRunnerPhase('privacy-backend');
+  assert.equal(FIXTURE_PHASE, 'backend-default'); assert.equal(BROWSER_FIXTURES_PAUSED, true);
+  for (const layer of ['mysql-it', 'e2e-h2', 'frontend', 'all']) assert.throws(() => requireRunnerPhase(layer));
+  for (const flag of ['-DskipTests', '--spring-profile', '--downloads', '--selector']) assert.throws(() => options(['privacy-backend', flag]));
+});
+test('REAL manifest is closed ten identities, not the unit regression namespace', () => {
+  assert.ok(Object.isFrozen(privacyRuntimeCases) && privacyRuntimeCases.length === 10 && new Set(privacyRuntimeCases).size === 10);
+  assert.ok(privacyRuntimeCases.every((id, i) => id === `REAL-R${String(i + 1).padStart(2, '0')}`));
+});
+test('pure transcript accepts fixed complete metadata, not a claim of actual runtime execution', () => {
+  const report = validatePrivacyTranscript(transcript(), '', run);
+  assert.ok(report.tests === 10 && report.requests === 29 && report.cases.length === 10);
+});
+test('transcript refuses missing duplicate failed cases, stderr, premature close and quota65', () => {
+  const valid = transcript();
+  for (const changed of [valid.replace('id=REAL-R03 result=PASS', 'id=REAL-R02 result=PASS'),
+    valid.replace('id=REAL-R01 result=PASS', 'id=REAL-R01 result=FAIL'), valid.replace('requests=29', 'requests=65'), valid.replace('requests=29', 'requests=0'),
+    valid.replace(control('CLOSED'), ''), valid.replace(control('BOUND'), control('CLOSED')),
+    valid.replace('schema=crm052_', 'schema=foreign_'),
+    valid + `\nCRM_QA_PRIVACY_DIAGNOSTIC run=${run} stage=MYSQL_START code=UNCLASSIFIED type=OTHER role=PRIMARY`,
+    valid + '\nunclassified raw line']) assert.throws(() => validatePrivacyTranscript(changed, '', run), /PRIVACY_TRANSCRIPT_REJECTED/);
+  assert.throws(() => validatePrivacyTranscript(valid, 'unclassified', run), /PRIVACY_TRANSCRIPT_REJECTED/);
+});
+test('fixed identity schema rejects mixed mock/real profile and SMTP pairs', () => {
+  assert.equal(parseIdentity(`CRM_QA_READY run=${run} pid=1 java=21 profile=crm052-privacy-real db=H2`), null);
+  assert.equal(parseIdentity(`CRM_QA_BOUNDARY run=${run} pid=1 java=21 layer=default db=H2-memory mail=smtp-loopback-owned`), null);
+  assert.ok(parseIdentity(`CRM_QA_BOUNDARY run=${run} pid=1 java=21 layer=privacy-runtime db=MySQL-owned mail=smtp-loopback-owned`));
+});
+test('diagnostics admit only fixed enums and never grant transcript authority', () => {
+  const line = `CRM_QA_PRIVACY_DIAGNOSTIC run=${run} stage=MYSQL_START code=DOCKER_API_INCOMPATIBLE type=DOCKER_BAD_REQUEST role=PRIMARY`;
+  const event = parseIdentity(line);
+  assert.ok(parseIdentity(line.replace('MYSQL_START', 'MYSQL_POST_START')));
+  assert.deepEqual(event?.fields, { run, stage: 'MYSQL_START', code: 'DOCKER_API_INCOMPATIBLE', type: 'DOCKER_BAD_REQUEST', role: 'PRIMARY' });
+  for (const invalid of [line + ' message=private', line.replace('MYSQL_START', 'UNRECOGNIZED'), line.replace('DOCKER_API_INCOMPATIBLE', 'PASS'),
+    line.replace('DOCKER_BAD_REQUEST', 'FreeException'), line.replace('PRIMARY', 'SUCCESS'), line + ' role=SECONDARY']) assert.equal(parseIdentity(invalid), null);
+  for (const changed of [line, transcript() + '\n' + line, transcript() + '\n' + line.replace('role=PRIMARY', 'role=SECONDARY')]) {
+    assert.throws(() => validatePrivacyTranscript(changed, '', run), /PRIVACY_TRANSCRIPT_REJECTED/);
+  }
+});
+test('R10 cannot become authoritative until existing finalizer verifies control pools Docker and privacy', () => {
+  const report = () => ({ layers: { 'privacy-backend': { cases: privacyRuntimeCases.map(identity => ({ identity, status: 'PASS' })) } },
+    cleanup: { verified: true }, dockerCleanup: { verified: true }, privacy: { verified: true } });
+  const valid = report(); sealPrivacyLayer(valid); assert.equal(valid.layers['privacy-backend'].result, 'PASS');
+  for (const phase of ['cleanup', 'dockerCleanup', 'privacy']) {
+    const invalid = report(); invalid[phase].verified = false; sealPrivacyLayer(invalid);
+    assert.equal(invalid.layers['privacy-backend'].cases[9].status, 'INCOMPLETE');
+    assert.equal(invalid.layers['privacy-backend'].result, 'INCOMPLETO');
+  }
+});

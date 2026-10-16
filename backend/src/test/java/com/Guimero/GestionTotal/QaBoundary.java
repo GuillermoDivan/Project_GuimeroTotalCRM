@@ -21,6 +21,10 @@ public final class QaBoundary implements ContextCustomizerFactory {
     private static final java.util.concurrent.atomic.AtomicBoolean STOP_REQUESTED = new java.util.concurrent.atomic.AtomicBoolean();
     private static final java.util.concurrent.atomic.AtomicBoolean RUNTIME_REPORTED = new java.util.concurrent.atomic.AtomicBoolean();
     private static QaDirectShutdown.Receiver CONTROL;
+    private static final java.io.PrintStream PROTOCOL = System.out; // Fixed metadata sink captured before real-fixture RAM hooks.
+    private static PrivacyRuntime PRIVACY;
+    interface PrivacyClose { void close() throws Exception; }
+    private static PrivacyClose PRIVACY_CLOSE;
     static {
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             STOP_REQUESTED.set(true);
@@ -34,7 +38,7 @@ public final class QaBoundary implements ContextCustomizerFactory {
             Class.forName("me.paulschwarz.springdotenv.DotenvPropertySource", false, QaBoundary.class.getClassLoader());
             throw new IllegalStateException("QA requires spring-dotenv absent from TEST classpath before environment bootstrap");
         } catch (ClassNotFoundException expected) { /* Deliberately excluded only from test/fixture classpaths. */ }
-        if (RUNTIME_REPORTED.compareAndSet(false, true)) System.out.println("CRM_QA_RUNTIME run=" + runId() + " java=21 pid=" + ProcessHandle.current().pid());
+        if (RUNTIME_REPORTED.compareAndSet(false, true)) PROTOCOL.println("CRM_QA_RUNTIME run=" + runId() + " java=21 pid=" + ProcessHandle.current().pid());
     }
     public static void requireFixtureEffectsActive() {
         if (PROCESS_SAFETY_REVIEW_REQUIRED) throw new IllegalStateException("P0 safety review required before fixture/app/DB effects");
@@ -50,7 +54,7 @@ public final class QaBoundary implements ContextCustomizerFactory {
         String file = System.getenv("CRM_QA_STOP_FILE");
         if (file == null) return true; // Direct local Maven without a controller has no cancellation channel.
         CONTROL = QaDirectShutdown.Receiver.open(java.nio.file.Path.of(file), runId(), System.getenv("CRM_QA_CONTROL_RESOURCE"), System.getenv("CRM_QA_CONTROL_HASH"));
-        System.out.println(CONTROL.ack("BOUND"));
+        PROTOCOL.println(CONTROL.ack("BOUND"));
         if (CONTROL.stopped()) { STOP_REQUESTED.set(true); finishControl(); return false; }
         if (!CONTROL.bootstrapAllowed()) throw new IllegalStateException("Partial control frame before bootstrap");
         if (WATCHING_STOP.compareAndSet(false, true)) {
@@ -76,7 +80,8 @@ public final class QaBoundary implements ContextCustomizerFactory {
     public static synchronized void finishControl() throws Exception {
         if (CONTROL == null) return;
         if (!OWNED_CONTEXTS.isEmpty()) throw new IllegalStateException("Cannot acknowledge control closure with contexts remaining");
-        System.out.println(CONTROL.ack("CLOSED"));
+        if (PRIVACY != null && !PRIVACY.resourcesClosed) throw new IllegalStateException("Privacy resources not closed before control acknowledgement");
+        PROTOCOL.println(CONTROL.ack("CLOSED"));
         CONTROL.close(); CONTROL = null;
     }
     public static String runId() {
@@ -196,17 +201,18 @@ public final class QaBoundary implements ContextCustomizerFactory {
     public static void watchStop(ConfigurableApplicationContext context) {
         if (PROCESS_SAFETY_REVIEW_REQUIRED) throw new IllegalStateException("P0 context watcher held before initialization");
         String identity = OWNED_CONTEXTS.computeIfAbsent(context, ignored -> UUID.randomUUID().toString());
-        System.out.println("CRM_QA_CONTEXT run=" + runId() + " pid=" + ProcessHandle.current().pid() + " context=" + identity + " phase=registered");
+        PROTOCOL.println("CRM_QA_CONTEXT run=" + runId() + " pid=" + ProcessHandle.current().pid() + " context=" + identity + " phase=registered");
     }
     public static void contextClosed(ConfigurableApplicationContext context) {
         if (context.isActive()) throw new IllegalStateException("Pool close marker requires completed context.close");
         String identity = OWNED_CONTEXTS.remove(context);
-        if (identity != null) System.out.println("CRM_QA_CLOSED run=" + runId() + " pid=" + ProcessHandle.current().pid() + " context=" + identity + " pools=closed");
+        if (identity != null) PROTOCOL.println("CRM_QA_CLOSED run=" + runId() + " pid=" + ProcessHandle.current().pid() + " context=" + identity + " pools=closed");
     }
     public static void containerPoolsClosed(String id) {
-        System.out.println("CRM_QA_CONTAINER_CLOSED run=" + runId() + " pid=" + ProcessHandle.current().pid() + " container=" + id + " pools=closed");
+        PROTOCOL.println("CRM_QA_CONTAINER_CLOSED run=" + runId() + " pid=" + ProcessHandle.current().pid() + " container=" + id + " pools=closed");
     }
     public static void closeOwnedContexts() throws Exception {
+        if (PRIVACY_CLOSE != null) { PRIVACY_CLOSE.close(); return; }
         if (OWNED_CONTEXTS.isEmpty() && OWNED_CONTAINERS.isEmpty()) return; // Pure JUnit session: no app effects, even during fixture hold.
         if (PROCESS_SAFETY_REVIEW_REQUIRED) throw new IllegalStateException("P0 context close held; no close/exit effects");
         Exception failure = null;
@@ -218,4 +224,151 @@ public final class QaBoundary implements ContextCustomizerFactory {
         for (String id : OWNED_CONTAINERS) containerPoolsClosed(id);
     }
     static boolean registeredContext(ConfigurableApplicationContext context) { return OWNED_CONTEXTS.containsKey(context); }
+
+    /** Private-constructor capability: not minted by a free profile/flag or the legacy mysql-it admission. */
+    static final class PrivacyRuntime {
+        final String run = runId(), schema = "crm052_" + UUID.randomUUID().toString().replace("-", "").substring(0, 24);
+        final String daemon, image, endpoint, session;
+        final String dbUser = "privacy_user", dbPassword = UUID.randomUUID().toString();
+        private PrivacyRuntimePolicy.Identity identity;
+        private String jdbcUrl, sqlUuid;
+        private com.zaxxer.hikari.HikariDataSource pool;
+        private jakarta.persistence.EntityManagerFactory jpa;
+        private MySQLContainer<?> resource;
+        private boolean resourcesClosed;
+        private PrivacyRuntime(String daemon, String image, String endpoint, String session) {
+            this.daemon = daemon; this.image = image; this.endpoint = endpoint; this.session = session;
+        }
+        void active() throws Exception {
+            PrivacyRuntimePolicy.require(this == PRIVACY && !resourcesClosed);
+            PrivacyRuntimePolicy.control(CONTROL != null, STOP_REQUESTED.get(), CONTROL != null && CONTROL.bootstrapAllowed());
+        }
+        MySQLContainer<?> mysql() throws Exception {
+            active(); PrivacyRuntimePolicy.require(resource == null);
+            PROTOCOL.println("CRM_QA_SESSION run=" + run + " pid=" + ProcessHandle.current().pid() + " session=" + session + " phase=INTENT");
+            PROTOCOL.println("CRM_QA_RESOURCE_INTENT run=" + run + " pid=" + ProcessHandle.current().pid() + " kind=MySQL");
+            resource = new PrivacyMysql(this).withDatabaseName(schema).withUsername(dbUser).withPassword(dbPassword)
+                    .withLabel("crm.qa.run", run).withLabel("crm.qa.privacy", "CRM-052").withReuse(false).withStartupAttempts(1)
+                    .withImagePullPolicy(ignored -> false)
+                    .withCreateContainerCmdModifier(command -> command.getHostConfig().withPortBindings(
+                            new com.github.dockerjava.api.model.PortBinding(com.github.dockerjava.api.model.Ports.Binding.bindIp("127.0.0.1"),
+                                    com.github.dockerjava.api.model.ExposedPort.tcp(3306))));
+            return resource;
+        }
+        String bind(MySQLContainer<?> mysql, PrivacyRuntimeDiagnostics diagnostics) throws Exception {
+            active(); PrivacyRuntimePolicy.require(mysql == resource && resource != null);
+            var info = mysql.getDockerClient().inspectContainerCmd(mysql.getContainerId()).exec();
+            PrivacyRuntimePolicy.require(OWNED_CONTAINERS.contains(info.getId()) && image.equals(info.getImageId())
+                    && daemon.equals(mysql.getDockerClient().infoCmd().exec().getId()) && "mysql:8.0.36".equals(mysql.getDockerImageName()));
+            var ports = info.getNetworkSettings().getPorts().getBindings().get(com.github.dockerjava.api.model.ExposedPort.tcp(3306));
+            PrivacyRuntimePolicy.require(ports != null && ports.length == 1 && "127.0.0.1".equals(ports[0].getHostIp()));
+            int port = Integer.parseInt(ports[0].getHostPortSpec());
+            var mounts = info.getMounts().stream().map(mount -> {
+                PrivacyRuntimePolicy.require(mount.getName() != null && mount.getName().matches("[a-f0-9]{64}")
+                        && "local".equals(mount.getDriver()) && Boolean.TRUE.equals(mount.getRW())
+                        && mount.getDestination() != null && "/var/lib/mysql".equals(mount.getDestination().getPath()));
+                return "volume:" + mount.getName() + ":" + mount.getDestination().getPath();
+            }).sorted().toList();
+            var expected = new PrivacyRuntimePolicy.Identity(run, daemon, image, mysql.getContainerId(), session, "127.0.0.1", port, schema,
+                    Map.of("crm.qa.run", run, "crm.qa.privacy", "CRM-052", "org.testcontainers.sessionId", session), mounts);
+            var observed = new PrivacyRuntimePolicy.Identity(run, mysql.getDockerClient().infoCmd().exec().getId(), info.getImageId(), info.getId(),
+                    info.getConfig().getLabels().get("org.testcontainers.sessionId"), mysql.getHost(), mysql.getMappedPort(3306), mysql.getDatabaseName(),
+                    Map.of("crm.qa.run", Objects.toString(info.getConfig().getLabels().get("crm.qa.run"), ""),
+                            "crm.qa.privacy", Objects.toString(info.getConfig().getLabels().get("crm.qa.privacy"), ""),
+                            "org.testcontainers.sessionId", Objects.toString(info.getConfig().getLabels().get("org.testcontainers.sessionId"), "")), mounts);
+            PrivacyRuntimePolicy.identity(expected, observed);
+            PROTOCOL.println("CRM_QA_RESOURCE run=" + run + " pid=" + ProcessHandle.current().pid() + " kind=MySQL container=" + info.getId());
+            String url = PrivacyRuntimePolicy.url(expected);
+            validateMysqlDescriptor(url, "127.0.0.1", port, schema, info.getId(), "127.0.0.1");
+            var properties = new Properties(); properties.setProperty("user", dbUser); properties.setProperty("password", dbPassword);
+            properties.setProperty("connectTimeout", "5000"); properties.setProperty("socketTimeout", "5000");
+            // First application JDBC connection. Default Testcontainers JDBC readiness/init was disabled below.
+            sqlUuid = diagnostics.step(PrivacyRuntimeDiagnostics.Stage.SQL_IDENTITY,
+                    () -> PrivacyRuntimePolicy.firstConnection(expected, observed, () -> java.sql.DriverManager.getConnection(url, properties)));
+            identity = expected; jdbcUrl = url; OWNED_MYSQL.add(url);
+            PROTOCOL.println("CRM_QA_SQL_IDENTITY run=" + run + " container=" + info.getId() + " schema=" + schema + " uuid=" + sqlUuid + " version=8.0.36");
+            PROTOCOL.println("CRM_QA_DB run=" + run + " type=MySQL version=8.0.36 port=" + port + " container=" + info.getId());
+            return url;
+        }
+        String url() { PrivacyRuntimePolicy.require(identity != null && sqlUuid != null); return jdbcUrl; }
+        void install(ConfigurableApplicationContext context, Map<String, Object> properties, LoopbackSmtpFixture smtp,
+                     org.springframework.mail.javamail.JavaMailSenderImpl sender) throws Exception {
+            active(); PrivacyRuntimePolicy.require(identity != null && sqlUuid != null && OWNED_MYSQL.contains(jdbcUrl));
+            watchStop(context); PrivacyRuntimePolicy.overlay(context.getEnvironment(), properties);
+            context.addBeanFactoryPostProcessor(factory -> {
+                try {
+                    active(); smtp.requirePrivacySender(sender);
+                    PrivacyRuntimePolicy.properties(context.getEnvironment(), jdbcUrl, dbUser, dbPassword, sender.getPort(), sender.getUsername(), sender.getPassword());
+                    PROTOCOL.println("CRM_QA_BOUNDARY run=" + run + " pid=" + ProcessHandle.current().pid() + " java=21 layer=privacy-runtime db=MySQL-owned mail=smtp-loopback-owned");
+                } catch (Exception failure) { throw new IllegalStateException("PRIVACY_BEAN_ADMISSION_REJECTED"); }
+            });
+            context.getBeanFactory().addBeanPostProcessor(new org.springframework.beans.factory.config.BeanPostProcessor() {
+                @Override public Object postProcessBeforeInitialization(Object bean, String name) {
+                    if (bean instanceof org.springframework.mail.javamail.JavaMailSender) {
+                        PrivacyRuntimePolicy.require(bean == sender); smtp.requirePrivacySender(sender);
+                    }
+                    return bean;
+                }
+                @Override public Object postProcessAfterInitialization(Object bean, String name) {
+                    if (bean instanceof javax.sql.DataSource) {
+                        PrivacyRuntimePolicy.require(bean instanceof com.zaxxer.hikari.HikariDataSource);
+                        var owned = (com.zaxxer.hikari.HikariDataSource) bean;
+                        PrivacyRuntimePolicy.require(jdbcUrl.equals(owned.getJdbcUrl()) && dbUser.equals(owned.getUsername()) && dbPassword.equals(owned.getPassword()));
+                        pool = owned;
+                    }
+                    if (bean instanceof jakarta.persistence.EntityManagerFactory factory) jpa = factory;
+                    return bean;
+                }
+            });
+        }
+        boolean poolsClosed() { return (pool == null || pool.isClosed()) && (jpa == null || !jpa.isOpen()); }
+        void beansReady(ConfigurableApplicationContext context) {
+            PrivacyRuntimePolicy.require(pool != null && jpa != null && context.getBean(javax.sql.DataSource.class) == pool
+                    && context.getBean(jakarta.persistence.EntityManagerFactory.class) == jpa);
+        }
+        void resourcesClosed() {
+            PrivacyRuntimePolicy.require(poolsClosed() && OWNED_CONTEXTS.isEmpty() && OWNED_CONTAINERS.isEmpty());
+            resourcesClosed = true; if (jdbcUrl != null) OWNED_MYSQL.remove(jdbcUrl);
+        }
+    }
+    static synchronized PrivacyRuntime admitPrivacyRuntime(PrivacyClose closer) throws Exception {
+        require21();
+        PrivacyRuntimePolicy.control(CONTROL != null, STOP_REQUESTED.get(), CONTROL != null && CONTROL.bootstrapAllowed());
+        PrivacyRuntimePolicy.require(PRIVACY == null && PrivacyRuntimePolicy.SCOPE.equals(System.getenv("CRM_QA_PRIVACY_SCOPE")));
+        String endpoint = System.getenv("DOCKER_HOST"), daemon = System.getenv("CRM_QA_DOCKER_ID"), image = System.getenv("CRM_QA_MYSQL_IMAGE_ID");
+        PrivacyRuntimePolicy.require(endpoint != null && daemon != null && daemon.matches("[A-Za-z0-9:-]+") && image != null && image.matches("sha256:[a-f0-9]{64}")
+                && "127.0.0.1".equals(System.getenv("CRM_QA_DOCKER_ROUTE_HOST")));
+        validateDockerEndpoint(endpoint);
+        PRIVACY = new PrivacyRuntime(daemon, image, endpoint, org.testcontainers.DockerClientFactory.SESSION_ID);
+        PRIVACY_CLOSE = Objects.requireNonNull(closer); return PRIVACY;
+    }
+    static void closePrivacyContexts() throws Exception {
+        Exception primary = null;
+        for (var context : List.copyOf(OWNED_CONTEXTS.keySet())) {
+            try {
+                context.close();
+                PrivacyRuntimePolicy.require(PRIVACY == null || PRIVACY.poolsClosed());
+                contextClosed(context);
+            } catch (Exception failure) { primary = failure; }
+        }
+        if (primary != null) throw new IllegalStateException("PRIVACY_POOL_CLOSE_UNVERIFIED");
+    }
+    private static final class PrivacyMysql extends MySQLContainer<PrivacyMysql> {
+        private final PrivacyRuntime capability;
+        PrivacyMysql(PrivacyRuntime capability) { super("mysql:8.0.36"); this.capability = capability; }
+        @Override protected void waitUntilContainerStarted() {
+            // No JDBC readiness: mapped-port/image/daemon binding must precede the first connection.
+            org.testcontainers.containers.wait.strategy.Wait.forLogMessage("[\\s\\S]*\\bmysqld(?:\\.exe)?: ready for connections\\.[^\\r\\n]*\\bport: 3306(?:[\\s,;]|$)[\\s\\S]*", 1)
+                    .withStartupTimeout(java.time.Duration.ofSeconds(120)).waitUntilReady(this);
+        }
+        @Override protected void containerIsStarted(com.github.dockerjava.api.command.InspectContainerResponse info) { /* No automatic SQL init scripts. */ }
+        @Override protected void containerIsCreated(String id) {
+            OWNED_CONTAINERS.add(id);
+            PROTOCOL.println("CRM_QA_RESOURCE run=" + capability.run + " pid=" + ProcessHandle.current().pid() + " kind=MySQL container=" + id);
+        }
+        @Override protected void containerIsStopped(com.github.dockerjava.api.command.InspectContainerResponse info) {
+            OWNED_CONTAINERS.remove(info.getId());
+            PROTOCOL.println("CRM_QA_CONTAINER_STOPPED run=" + capability.run + " pid=" + ProcessHandle.current().pid() + " container=" + info.getId() + " phase=stopped");
+        }
+    }
 }

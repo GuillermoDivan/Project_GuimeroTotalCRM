@@ -1,0 +1,77 @@
+{
+  "auth-mail": [
+    {"id":"A01","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a01LoginValid"},
+    {"id":"A02","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a02CredentialsFailure"},
+    {"id":"A03","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a03Disabled"},
+    {"id":"A04","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a04Unconfirmed"},
+    {"id":"A05","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a05RefreshMalformedAndType"},
+    {"id":"A06","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a06RefreshStale"},
+    {"id":"A07","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a07RotationReplay"},
+    {"id":"A08","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a08LogoutIdempotent"},
+    {"id":"A09","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a09PublicRegistration"},
+    {"id":"A10","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a10AdminCreationUserPending"},
+    {"id":"A11","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a11DuplicateEmail"},
+    {"id":"A12","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a12DuplicateUsername"},
+    {"id":"A13","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a13Malformed"},
+    {"id":"A14","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a14Validation"},
+    {"id":"A15","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a15UnexpectedCause"},
+    {"id":"A16","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a16SecurityWriters"},
+    {"id":"A17","className":"com.Guimero.GestionTotal.Security.RateLimiting.RateLimitPrivacyTest","method":"a17ServiceAndDegradedStore"},
+    {"id":"A18","className":"com.Guimero.GestionTotal.Security.RateLimiting.RateLimitPrivacyTest","method":"a18FiltersRejectAndFailOpen"},
+    {"id":"M01","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"m01ConfirmationHashAndVerify"},
+    {"id":"M02","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"m02ConfirmationFailure"},
+    {"id":"M03","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"m03ResendCooldownUnknown"},
+    {"id":"M04","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"m04ContactFunctionalMail"},
+    {"id":"M05","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"m05ContactPersistsDespiteMailFailure"},
+    {"id":"M06","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"m06LogCaptureControls"}
+  ],
+  "capture-controls": [
+    {"id":"C01","className":"com.Guimero.GestionTotal.PrivacyWindowTest","method":"priorCaseLogbackRejected"},
+    {"id":"C02","className":"com.Guimero.GestionTotal.PrivacyWindowTest","method":"priorCaseStreamsAndDiagnosticRejected"},
+    {"id":"M06","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"m06LogCaptureControls"}
+  ],
+  "wire-components": [
+    {"id":"W01","className":"com.Guimero.GestionTotal.PrivacySmtpWireTest","method":"w01Accept250"},
+    {"id":"W02","className":"com.Guimero.GestionTotal.PrivacySmtpWireTest","method":"w02Reject451"},
+    {"id":"W03","className":"com.Guimero.GestionTotal.PrivacySmtpWireTest","method":"w03Timeout"},
+    {"id":"W04","className":"com.Guimero.GestionTotal.PrivacySmtpWireTest","method":"w04ConnectionClosed"},
+    {"id":"W05","className":"com.Guimero.GestionTotal.PrivacySmtpWireTest","method":"w05DataLimit"},
+    {"id":"W06","className":"com.Guimero.GestionTotal.PrivacySmtpWireTest","method":"w06SenderAdmissionAndLegacyHolds"},
+    {"id":"W07","className":"com.Guimero.GestionTotal.PrivacySmtpWireTest","method":"w07RejectPartialDotAtEofAndAcceptCompleteFrame"}
+  ],
+  "runtime-admission": [
+    {"id":"N01","className":"com.Guimero.GestionTotal.PrivacyRuntimeAdmissionTest","method":"n01UnboundAndStoppedRejectBeforeEffects"},
+    {"id":"N02","className":"com.Guimero.GestionTotal.PrivacyRuntimeAdmissionTest","method":"n02IdentityMismatchRejectsBeforeConnectionSupplier"},
+    {"id":"N03","className":"com.Guimero.GestionTotal.PrivacyRuntimeAdmissionTest","method":"n03ForeignPortSchemaAndMountsRejectBeforeJdbc"},
+    {"id":"N04","className":"com.Guimero.GestionTotal.PrivacyRuntimeAdmissionTest","method":"n04SqlIdentityAndConnectionClosureBeforeDdl"},
+    {"id":"N05","className":"com.Guimero.GestionTotal.PrivacyRuntimeAdmissionTest","method":"n05HighestPrecedenceBeatsStoredDefaults"},
+    {"id":"N06","className":"com.Guimero.GestionTotal.PrivacyRuntimeAdmissionTest","method":"n06MailDefaultsJndiAndEarlyConnectionRejected"},
+    {"id":"N07","className":"com.Guimero.GestionTotal.PrivacyRuntimeAdmissionTest","method":"n07WrongDdlH2AndSqlSuppressionRejected"},
+    {"id":"N08","className":"com.Guimero.GestionTotal.PrivacyRuntimeAdmissionTest","method":"n08ManifestBudgetAndLegacyHolds"}
+  ],
+  "runtime-diagnostics": [
+    {"id":"T01","className":"com.Guimero.GestionTotal.PrivacyRuntimeDiagnosticsTest","method":"t01ApiRejectionClassifiedWithoutRawValues"},
+    {"id":"T02","className":"com.Guimero.GestionTotal.PrivacyRuntimeDiagnosticsTest","method":"t02PrimaryStagePreservedAndFailureRethrown"},
+    {"id":"T03","className":"com.Guimero.GestionTotal.PrivacyRuntimeDiagnosticsTest","method":"t03SdkConfigurationOnlyAgainstRecordedMinimum"},
+    {"id":"T04","className":"com.Guimero.GestionTotal.PrivacyRuntimeDiagnosticsTest","method":"t04UnknownAndClassifierFaultNeverAllowSuccess"}
+  ],
+  "regression": [
+    {"id":"R01","className":"com.Guimero.GestionTotal.Services.AuthServiceTest","method":"loginAuthenticatesAndIssuesTokensForEnabledUser"},
+    {"id":"R02","className":"com.Guimero.GestionTotal.Services.AuthServiceTest","method":"loginRejectsDisabledOrUnknownUser"},
+    {"id":"R03","className":"com.Guimero.GestionTotal.Services.AuthServiceTest","method":"refreshRotatesTokenAndRejectsReplay"},
+    {"id":"R04","className":"com.Guimero.GestionTotal.Services.AuthServiceTest","method":"refreshRejectsMalformedAndStaleTokens"},
+    {"id":"R05","className":"com.Guimero.GestionTotal.Services.AuthServiceTest","method":"logoutRevokesKnownTokenAndIsIdempotentForInvalidToken"},
+    {"id":"R06","className":"com.Guimero.GestionTotal.Services.UserServiceTest","method":"createEncodesPasswordAndUsesUserRole"},
+    {"id":"R07","className":"com.Guimero.GestionTotal.Services.UserServiceTest","method":"bothCreationOriginsRejectBeforeTransactionEncoderRepositoryOrMail"},
+    {"id":"R08","className":"com.Guimero.GestionTotal.Services.UserServiceTest","method":"createRejectsDuplicateUsernameOrEmail"},
+    {"id":"R09","className":"com.Guimero.GestionTotal.Services.EmailVerificationServiceTest","method":"createAndSendPersistsHashedTokenAndSendsEmail"},
+    {"id":"R10","className":"com.Guimero.GestionTotal.Services.EmailVerificationServiceTest","method":"confirmationLinkNormalizesTrailingSlashesOnLocalBase"},
+    {"id":"R11","className":"com.Guimero.GestionTotal.Services.EmailVerificationServiceTest","method":"verifyAndResendRejectBeforeTransactionQueriesOrSmtp"},
+    {"id":"R12","className":"com.Guimero.GestionTotal.Services.EmailVerificationServiceTest","method":"verifyMarksAccountAndSecondConfirmationIsIdempotent"},
+    {"id":"R13","className":"com.Guimero.GestionTotal.Services.EmailVerificationServiceTest","method":"verifyRejectsMissingAndExpiredTokens"},
+    {"id":"R14","className":"com.Guimero.GestionTotal.Services.EmailVerificationServiceTest","method":"resendHonorsCooldownAndDoesNotRevealUnknownEmail"},
+    {"id":"R15","className":"com.Guimero.GestionTotal.Services.EmailVerificationServiceTest","method":"resendReplacesExpiredCooldownToken"},
+    {"id":"R16","className":"com.Guimero.GestionTotal.Services.ContactNotificationServiceTest","method":"sendsMessageWithContactDetails"},
+    {"id":"R17","className":"com.Guimero.GestionTotal.Services.ContactNotificationServiceTest","method":"usesFallbackTextWhenCompanyIsNotProvided"}
+  ]
+}

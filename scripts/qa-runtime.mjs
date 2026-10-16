@@ -73,21 +73,21 @@ export function privateValue(value) {
   return false;
 }
 const evidenceKeys = new Set(('schema runId startedAt finishedAt os arch command dockerApiOverride layers result source snapshot head dirty inventory sha256 files file node npm java javac maven version cache archive format url sha512 lockSha256 installationSha256 installed versions revision browser playwright chromium executable executableSha256 executableId docker daemon mysqlImage minimumApi daemonId routeHost endpointKind activeLayer cleanup verified processAbsence inventoryComplete orderedPoolClose poolContexts forced residue originalExitCode exitCode signal error cause cleanupFailure reportFailures incidents at type runtimeIdentities processes pid code dockerCleanup exclusiveResourcesRemaining observed container session anonymousVolumes privacy checkedFiles policy blockedForExport tests failures errors skipped valid cases class name identity durationMs layer reason project outcome expected attempts status retry diagnostics locations line column matcher coverage scope counters missed covered ratio minimum total pct statements branches lines functions branchesTrue covered skipped buildExitCode defaultExecutedOnce detail preparation distributions preparedAt dockerProbe databaseStarted accepted cancelled closedBy phase context resources').split(/\s+/));
-for (const key of ['closed', 'toolingTests', 'identities', 'backend', 'registeredResourcesClosed', 'listenerCheck', 'poolClose', 'dockerCheck', 'diagnosticScope', 'resourceId', 'controlHash', 'exited', 'streamClosed', 'disposed', 'bindings', 'closures', 'failed']) evidenceKeys.add(key);
+for (const key of ['closed', 'toolingTests', 'identities', 'backend', 'registeredResourcesClosed', 'listenerCheck', 'poolClose', 'dockerCheck', 'diagnosticScope', 'resourceId', 'controlHash', 'exited', 'streamClosed', 'disposed', 'bindings', 'closures', 'failed', 'requests', 'database']) evidenceKeys.add(key);
 function rejectedEvidence(code, field = '') {
   return Object.assign(new Error('Privacy gate rejected evidence; raw values withheld'), { code, fieldHash: hash(field) });
 }
 export function validateEvidence(value, key = '') {
   if (key === 'disposed' && typeof value !== 'boolean') throw rejectedEvidence('EVIDENCE_DISPOSAL_INVALID', key);
   if (typeof value === 'string' && privateValue(value)) throw rejectedEvidence('EVIDENCE_PRIVATE_VALUE', key);
-  if (key === 'backend' && !['not-used-mock-API', 'runtime21-own-H2-noop-mail'].includes(value)) throw rejectedEvidence('EVIDENCE_LAYER_BINDING_INVALID', key);
+  if (key === 'backend' && !['not-used-mock-API', 'runtime21-own-H2-noop-mail', 'runtime21-own-MySQL-loopback-mail'].includes(value)) throw rejectedEvidence('EVIDENCE_LAYER_BINDING_INVALID', key);
   if (Array.isArray(value)) {
     if (['identities', 'runtimeIdentities'].includes(key) && value.some(item => typeof item !== 'string' || !parseIdentity(item))) throw rejectedEvidence('EVIDENCE_IDENTITY_INVALID', key);
     value.forEach(item => validateEvidence(item, key)); return;
   }
   if (value && typeof value === 'object') for (const [field, child] of Object.entries(value)) {
     if (/^(?:password|refresh|access|token|email|body|authorization)$/i.test(field)) throw rejectedEvidence('EVIDENCE_FIELD_PRIVATE', field);
-    if (!evidenceKeys.has(field) && !['backend-default', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'INSTRUCTION', 'LINE', 'BRANCH'].includes(field)
+    if (!evidenceKeys.has(field) && !['backend-default', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'privacy-backend', 'INSTRUCTION', 'LINE', 'BRANCH'].includes(field)
         && !(key === 'installed' && ['@angular/cli', '@angular/build', 'vitest', '@vitest/coverage-v8', '@playwright/test', 'playwright', 'playwright-core'].includes(field))) throw rejectedEvidence('EVIDENCE_FIELD_UNKNOWN', field);
     validateEvidence(child, field);
   }
@@ -205,9 +205,18 @@ const digestPattern = /^[a-f0-9]{64}$/;
 const uuidPattern = /^[a-f0-9-]{36}$/;
 const identitySchemas = {
   CRM_QA_RUNTIME: { run: runPattern, java: /^21$/, pid: numberPattern },
-  CRM_QA_BOUNDARY: { run: runPattern, pid: numberPattern, java: /^21$/, layer: /^(default|negative|process|browser-h2|mysql-it)$/, db: /^(H2-memory|MySQL-owned)$/, mail: /^mock-noop-loopback-owned$/ },
-  CRM_QA_READY: { run: runPattern, pid: numberPattern, java: /^21$/, profile: /^ddos-(e2e|process-qa)$/, db: /^H2$/ },
+  CRM_QA_BOUNDARY: { run: runPattern, pid: numberPattern, java: /^21$/, layer: /^(default|negative|process|browser-h2|mysql-it|privacy-runtime)$/, db: /^(H2-memory|MySQL-owned)$/, mail: /^(mock-noop-loopback-owned|smtp-loopback-owned)$/ },
+  CRM_QA_READY: { run: runPattern, pid: numberPattern, java: /^21$/, profile: /^(ddos-(e2e|process-qa)|crm052-privacy-real)$/, db: /^(H2|MySQL)$/ },
+  CRM_QA_SESSION: { run: runPattern, pid: numberPattern, session: uuidPattern, phase: /^INTENT$/ },
+  CRM_QA_PRIVACY_CASE: { run: runPattern, id: /^REAL-R(0[1-9]|10)$/, result: /^(PASS|FAIL|NOT_EXECUTED)$/ },
+  CRM_QA_PRIVACY_FAILURE: { run: runPattern, phase: /^(ADMISSION|BOOTSTRAP|CASES|CLEANUP)$/ },
+  CRM_QA_PRIVACY_DIAGNOSTIC: { run: runPattern,
+    stage: /^(UNKNOWN|CONTROL_ADMISSION|CAPTURE_STREAMS|CAPTURE_LOGGING|MYSQL_FACTORY|MYSQL_START|MYSQL_POST_START|MYSQL_BIND|SQL_IDENTITY|SMTP_OPEN|SMTP_BIND|SPRING_PROPERTIES|SPRING_START|BEANS_READY|CASES|CLEANUP_HTTP|CLEANUP_POOLS|CLEANUP_SMTP|CLEANUP_DOCKER|CAPTURE_FINAL)$/,
+    code: /^(UNCLASSIFIED|ADMISSION_REJECTED|DOCKER_API_INCOMPATIBLE|DOCKER_BAD_REQUEST|CONTAINER_START_FAILED|READINESS_TIMEOUT|SQL_IDENTITY_REJECTED|ENDPOINT_IO|IO_FAILURE|LINKAGE_FAILURE|CAPTURE_INCOMPLETE|HTTP_FAILURE|PROPERTIES_REJECTED|CLEANUP_UNVERIFIED|CAPTURE_MISSING|CAPTURE_LEAK)$/,
+    type: /^(OTHER|DOCKER_BAD_REQUEST|CONTAINER_LAUNCH|ILLEGAL_STATE|SQL|SOCKET|IO|TIMEOUT|LINKAGE)$/, role: /^(PRIMARY|SECONDARY)$/ },
+  CRM_QA_PRIVACY_END: { run: runPattern, tests: /^10$/, passed: /^(10|[0-9])$/, requests: /^(6[0-4]|[0-5]?[0-9])$/, capture: /^(SAFE|UNSAFE)$/, closed: /^(true|false)$/, result: /^(PASS|FAIL)$/ },
   CRM_QA_DB: { run: runPattern, type: /^MySQL$/, version: /^8\.0\.36$/, port: numberPattern, container: digestPattern },
+  CRM_QA_SQL_IDENTITY: { run: runPattern, container: digestPattern, schema: /^crm052_[a-f0-9]{24}$/, uuid: uuidPattern, version: /^8\.0\.36$/ },
   CRM_QA_RESOURCE_INTENT: { run: runPattern, pid: numberPattern, kind: /^MySQL$/ },
   CRM_QA_RESOURCE: { run: runPattern, pid: numberPattern, kind: /^MySQL$/, container: digestPattern },
   CRM_QA_CONTEXT: { run: runPattern, pid: numberPattern, context: uuidPattern, phase: /^registered$/ },
@@ -236,7 +245,10 @@ export function parseIdentity(line) {
   if (match[1] === 'CRM_QA_DOCKER_FAILURE' && fields.category) schema = { category: /^(BadRequestException|InvalidConfigurationException|NoSuchFileException|SocketException|NpipeSocketClientProviderStrategy|UnixSocketClientProviderStrategy)$/ };
   if (match[1] === 'CRM_QA_DOCKER_FAILURE' && fields.clientApi) schema = { clientApi: /^[0-9.]+$/, minimum: /^[0-9.]+$/ };
   if (!schema || match[2].split(' ').length !== Object.keys(schema).length || Object.keys(fields).length !== Object.keys(schema).length
-      || Object.entries(schema).some(([key, pattern]) => !pattern.test(fields[key] || ''))) return null;
+       || Object.entries(schema).some(([key, pattern]) => !pattern.test(fields[key] || ''))) return null;
+  if (match[1] === 'CRM_QA_BOUNDARY' && (fields.layer === 'privacy-runtime'
+    ? fields.db !== 'MySQL-owned' || fields.mail !== 'smtp-loopback-owned' : fields.mail !== 'mock-noop-loopback-owned')) return null;
+  if (match[1] === 'CRM_QA_READY' && (fields.profile === 'crm052-privacy-real' ? fields.db !== 'MySQL' : fields.db !== 'H2')) return null;
   return { type: match[1], fields: Object.fromEntries(Object.keys(schema).map(key => [key, fields[key]])) };
 }
 
@@ -309,11 +321,45 @@ function processObservation() {
   return captureProcessObservation(processTable, processClock,
     () => windows ? 'dotnet-utc-year1' : readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim(), windows ? '10000' : '1', windows ? 'windows-utc-ticks' : 'linux-boot-ticks');
 }
+// Capture primitive, not a process manager. No raw channel is printed or persisted here.
+export class OriginalOutputCapture {
+  constructor(limit = 1024 * 1024) {
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > 16 * 1024 * 1024) throw new Error('ORIGINAL_CAPTURE_LIMIT_INVALID');
+    this.limit = limit; this.bytes = 0; this.failed = false;
+    this.channels = Object.fromEntries(['stdout', 'stderr'].map(channel => [channel,
+      { decoder: new TextDecoder('utf-8', { fatal: true }), chunks: [], ended: false, bytes: 0 }]));
+  }
+  write(channel, bytes) {
+    const state = this.channels[channel];
+    if (!state || state.ended || this.failed || !Buffer.isBuffer(bytes) || bytes.length > this.limit - this.bytes) {
+      this.failed = true; throw new Error('ORIGINAL_CAPTURE_INCOMPLETE');
+    }
+    // Reserve before copying/decoding; a rejected chunk is never accepted as a clean prefix.
+    this.bytes += bytes.length; state.bytes += bytes.length;
+    state.chunks.push(Buffer.from(bytes));
+    try { return state.decoder.decode(bytes, { stream: true }); }
+    catch { this.failed = true; throw new Error('ORIGINAL_CAPTURE_UTF8_INVALID'); }
+  }
+  end(channel) {
+    if (this.failed) throw new Error('ORIGINAL_CAPTURE_INCOMPLETE');
+    const state = this.channels[channel];
+    if (!state || state.ended) { this.failed = true; throw new Error('ORIGINAL_CAPTURE_EOF_INVALID'); }
+    state.ended = true;
+    try { return state.decoder.decode(); }
+    catch { this.failed = true; throw new Error('ORIGINAL_CAPTURE_UTF8_INVALID'); }
+  }
+  text(channel) {
+    const state = this.channels[channel];
+    if (!state?.ended || this.failed) throw new Error('ORIGINAL_CAPTURE_NOT_COMPLETE');
+    return new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(state.chunks, state.bytes)); // RAM only.
+  }
+  verified() { return !this.failed && Object.values(this.channels).every(state => state.ended); }
+}
 export class Processes {
   #nativeResources;
   constructor(env, stopFile, adapters = {}) {
     this.env = env; this.stopFile = stopFile; this.children = new Set(); this.owned = new Map();
-    this.incidents = []; this.identities = []; this.history = []; this.dockerResources = []; this.dockerInventoryFailed = false;
+    this.incidents = []; this.identities = []; this.history = []; this.dockerResources = []; this.dockerInventoryFailed = false; this.dockerSessionIntents = new Set();
     this.poolContexts = new Map(); this.requiredPoolPids = new Set(); this.closedContainers = new Set(); this.resourceIntents = 0;
     this.containerStopOrder = new Map();
     this.identityInventoryComplete = true;
@@ -384,6 +430,8 @@ export class Processes {
     return { orderedPoolClose, poolContexts: contexts };
   }
   observeDocker(line) {
+    const event = parseIdentity(line);
+    if (event?.type === 'CRM_QA_SESSION' && event.fields.run === this.env.CRM_QA_RUN_ID) { this.dockerSessionIntents.add(event.fields.session); return; }
     const match = line.match(/^CRM_QA_RESOURCE .* container=([a-f0-9]{64})$/);
     if (!match) return;
     const result = spawnSync('docker', ['inspect', '--format', '{{json .}}', match[1]], { env: this.env, encoding: 'utf8', windowsHide: true });
@@ -393,7 +441,10 @@ export class Processes {
       if (inspected.Config.Labels['crm.qa.run'] !== this.env.CRM_QA_RUN_ID) throw new Error('Docker ownership label mismatch');
       const session = inspected.Config.Labels['org.testcontainers.sessionId'];
       const volumes = (inspected.Mounts || []).filter(mount => mount.Type === 'volume' && /^[a-f0-9]{64}$/.test(mount.Name || '')).map(mount => mount.Name);
-      if (!this.dockerResources.some(resource => resource.container === match[1])) this.dockerResources.push({ container: match[1], session: /^[a-f0-9-]{36}$/.test(session || '') ? session : null, anonymousVolumes: volumes });
+      const existing = this.dockerResources.find(resource => resource.container === match[1]);
+      const validSession = /^[a-f0-9-]{36}$/.test(session || '') ? session : null;
+      if (!existing) this.dockerResources.push({ container: match[1], session: validSession, anonymousVolumes: volumes });
+      else { if (existing.session !== validSession) throw new Error('Own container session changed'); existing.anonymousVolumes = [...new Set([...existing.anonymousVolumes, ...volumes])]; }
     } catch {
       this.dockerInventoryFailed = true;
       console.error('INCIDENCIA: own Docker inventory failed; payload withheld, cleanup scope cannot be certified');
@@ -406,11 +457,12 @@ export class Processes {
     this.owned = new Map(this.ownershipDecision.owned.map(row => [row.pid, row.born]));
     return table;
   }
-  async start(executable, args, cwd, onLine = () => {}, { controlled = false } = {}) {
+  async start(executable, args, cwd, onLine = () => {}, { controlled = false, originalOutput } = {}) {
     if (PROCESS_RUNNERS_PAUSED) throw Object.assign(new Error('P0 process runners paused pending independent safety review'), { code: 'PROCESS_SAFETY_REVIEW_REQUIRED' });
-    return this.#start(executable, args, cwd, onLine, { controlled });
+    if (originalOutput !== undefined && !(originalOutput instanceof OriginalOutputCapture)) throw new Error('ORIGINAL_CAPTURE_REQUIRED');
+    return this.#start(executable, args, cwd, onLine, { controlled, originalOutput });
   }
-  async #start(executable, args, cwd, onLine, { controlled, registry = this.resources, prime, failStage } = {}) {
+  async #start(executable, args, cwd, onLine, { controlled, registry = this.resources, prime, failStage, originalOutput } = {}) {
     if (this.stopping) throw new Error('Owned process manager is stopping; no new child after cancellation/cleanup');
     guardToolPaths();
     guardedPathSync(cwd);
@@ -427,7 +479,9 @@ export class Processes {
     const capability = await registry.prepare(path.join(controlDirectory, `${randomUUID()}.ctl`), controlled);
     if (prime) await registry.prime(capability, prime);
     if (this.stopping) { await registry.dispose(capability); throw new Error('Owned process manager stopped during preparation; no new child'); }
-    let text = '', buffer = '';
+    let text = '', outputFailed = false;
+    const output = originalOutput ?? new OriginalOutputCapture(16 * 1024 * 1024);
+    const buffers = { stdout: '', stderr: '' };
     const childEnvironment = { ...this.env };
     for (const key of ['CRM_QA_STOP_FILE', 'CRM_QA_CONTROL_RESOURCE', 'CRM_QA_CONTROL_HASH', 'CRM_QA_CHECKOUT_ROOT']) delete childEnvironment[key];
     const launched = await registry.launch(capability, binding => spawn(adapted.executable, adapted.args, { cwd, env: { ...childEnvironment, ...binding }, shell: false, windowsHide: true,
@@ -438,9 +492,11 @@ export class Processes {
       this.history.push({ executable: path.basename(executable), pid: child.pid, code, signal, finishedAt: new Date().toISOString() });
     });
     if (failStage) { child.stdout.resume(); child.stderr.resume(); throw new Error('Native dummy ' + failStage + ' setup failure'); }
-    const accept = bytes => {
-      buffer += bytes.toString();
-      const lines = buffer.split(/\r?\n/); buffer = lines.pop();
+    const linesFrom = (channel, decoded, eof = false) => {
+      if (outputFailed || output.failed) return; // No protocol/observer authority after irreversible capture failure.
+      buffers[channel] += decoded;
+      const lines = buffers[channel].split(/\r?\n/); buffers[channel] = lines.pop();
+      if (eof && buffers[channel]) { lines.push(buffers[channel]); buffers[channel] = ''; }
       for (const line of lines) {
         const normalized = line.replace(/\u001b\[[0-9;]*[a-zA-Z]/g, '');
         acknowledge(normalized); // Bound to THIS registered child stream, before safe export/user callback.
@@ -455,9 +511,28 @@ export class Processes {
         }
       }
     };
-    child.stdout.on('data', accept); child.stderr.on('data', accept);
+    const captureFailure = () => {
+      if (outputFailed) return;
+      outputFailed = true;
+      buffers.stdout = ''; buffers.stderr = ''; // Pending prefixes are not complete evidence; never promote them at EOF.
+      this.incidents.push({ at: new Date().toISOString(), type: 'original-output-incomplete' });
+      console.error('INCIDENCIA: original process capture incomplete; no clean prefix or raw export; cooperative stop requested');
+      // Same captured capability; no PID/tree/signal fallback. Keep the failure even after orderly close.
+      void registry.stop(capability).catch(() => { this.identityInventoryComplete = false; });
+    };
+    for (const channel of ['stdout', 'stderr']) {
+      child[channel].on('data', bytes => { if (outputFailed) return; try { linesFrom(channel, output.write(channel, bytes)); } catch { captureFailure(); } });
+      child[channel].once('end', () => { if (outputFailed) return; try { linesFrom(channel, output.end(channel), true); } catch { captureFailure(); } });
+      child[channel].once('error', captureFailure);
+    }
     });
-    return { ...launched, done: launched.done.then(result => ({ ...result, text })) };
+    return { ...launched, done: launched.done.then(result => {
+      if (outputFailed || !output.verified()) throw new Error('ORIGINAL_PROCESS_CAPTURE_INCOMPLETE');
+      // Legacy callers did not request an original-output oracle; do not retain their raw bytes
+      // through the registry's closed ChildProcess. Explicit privacy captures stay available in RAM.
+      if (!originalOutput) for (const state of Object.values(output.channels)) state.chunks.length = 0;
+      return { ...result, text };
+    }) };
   }
   async run(executable, args, cwd, onLine) {
     const result = await (await this.start(executable, args, cwd, onLine)).done;

@@ -5,60 +5,174 @@ import java.net.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.Properties;
+import java.util.*;
 import java.util.concurrent.*;
 
 /** Real SMTP wire protocol, loopback ephemeral port only; messages never printed or written to disk. */
 final class LoopbackSmtpFixture implements AutoCloseable {
+    enum Mode { ACCEPT, REJECT_DATA, TIMEOUT_DATA, CLOSE_DATA }
+    enum Status { ACCEPTED, REJECTED, TIMED_OUT, CONNECTION_CLOSED, TOO_LARGE }
+    record Attempt(Status status, String payload) { } // Functional SMTP payload, RAM only; never a report object.
+    private static final int DATA_LIMIT = 64 * 1024;
     private final ServerSocket server;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> { var t = new Thread(r, "ddos-smtp-fixture"); t.setDaemon(true); return t; });
-    private final BlockingQueue<String> messages = new ArrayBlockingQueue<>(8);
+    private final BlockingQueue<Attempt> attempts = new ArrayBlockingQueue<>(8);
+    private final Map<JavaMailSenderImpl, PrintStream> senders = Collections.synchronizedMap(new IdentityHashMap<>());
+    private final CountDownLatch releaseTimeout = new CountDownLatch(1);
+    private final Future<?> task;
     private final boolean failFirst;
+    private final Object sockets = new Object();
+    private final String dummyPassword = UUID.randomUUID().toString();
+    private volatile Mode mode;
+    private volatile Socket active;
     private volatile boolean closed;
-    private int deliveries;
+    private volatile boolean workerFailed, closureVerified;
+    private int dataAttempts;
 
     LoopbackSmtpFixture(boolean failFirst) throws IOException {
-        this.failFirst = failFirst;
+        this(Mode.ACCEPT, failFirst);
+    }
+    LoopbackSmtpFixture(Mode mode) throws IOException { this(mode, false); }
+    private LoopbackSmtpFixture(Mode mode, boolean failFirst) throws IOException {
+        QaBoundary.require21(); // Existing test boundary; no Spring or datasource bootstrap.
+        this.mode = Objects.requireNonNull(mode); this.failFirst = failFirst;
         server = new ServerSocket(0, 8, InetAddress.getByAddress(new byte[]{127, 0, 0, 1}));
-        worker.submit(() -> {
+        task = worker.submit(() -> {
             while (!closed) {
                 try (Socket socket = server.accept()) {
+                    synchronized (sockets) { if (closed) return; active = socket; }
                     socket.setSoTimeout(5000);
-                    var reader = new BufferedReader(new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+                    var input = socket.getInputStream();
                     var writer = new PrintWriter(new OutputStreamWriter(socket.getOutputStream(), StandardCharsets.UTF_8), true);
-                    writer.print("220 fixture SMTP\r\n"); writer.flush();
+                    reply(writer, "220 fixture SMTP");
                     String line;
-                    while ((line = reader.readLine()) != null) {
-                        if (line.startsWith("DATA")) {
-                            writer.print("354 data\r\n"); writer.flush();
+                    while ((line = readLine(input, 512)) != null) {
+                        if (line.equals("DATA")) {
+                            reply(writer, "354 data");
                             var body = new StringBuilder();
-                            while ((line = reader.readLine()) != null && !line.equals(".")) body.append(line).append('\n');
-                            messages.add(body.toString());
-                            deliveries++;
-                            writer.print(failFirst && deliveries == 1 ? "451 transient fixture failure\r\n" : "250 accepted\r\n");
-                        } else if (line.startsWith("QUIT")) { writer.print("221 bye\r\n"); writer.flush(); break; }
-                        else writer.print("250 ok\r\n");
-                        writer.flush();
+                            int bytes = 0;
+                            try {
+                                while ((line = readLine(input, Math.max(2, DATA_LIMIT - bytes))) != null && !line.equals(".")) {
+                                    int length = line.getBytes(StandardCharsets.UTF_8).length + 2;
+                                    if (length > DATA_LIMIT - bytes) throw new DataLimit();
+                                    bytes += length; body.append(line).append('\n');
+                                }
+                            } catch (DataLimit overflow) { reply(writer, "552 fixture DATA limit"); record(Status.TOO_LARGE, null); break; }
+                            if (line == null) { workerFailed = true; break; } // Never accept an incomplete body.
+                            dataAttempts++;
+                            Mode selected = failFirst && dataAttempts == 1 ? Mode.REJECT_DATA : this.mode;
+                            if (selected == Mode.CLOSE_DATA) { record(Status.CONNECTION_CLOSED, body.toString()); break; }
+                            if (selected == Mode.TIMEOUT_DATA) {
+                                record(Status.TIMED_OUT, body.toString());
+                                releaseTimeout.await(5, TimeUnit.SECONDS); // No reply; close() wakes this owned worker.
+                                break;
+                            }
+                            reply(writer, selected == Mode.REJECT_DATA ? "451 transient fixture failure" : "250 accepted");
+                            record(selected == Mode.REJECT_DATA ? Status.REJECTED : Status.ACCEPTED, body.toString());
+                        } else if (line.startsWith("QUIT")) { reply(writer, "221 bye"); break; }
+                        else reply(writer, "250 ok");
                     }
-                } catch (IOException exception) { if (!closed) throw new UncheckedIOException(exception); }
+                } catch (Exception failure) { if (!closed) { workerFailed = true; return; } }
+                finally { synchronized (sockets) { active = null; } }
             }
         });
     }
+    private void record(Status status, String payload) throws IOException {
+        if (!attempts.offer(new Attempt(status, payload))) { workerFailed = true; throw new IOException("SMTP_QUEUE_LIMIT"); }
+    }
+    private static void reply(PrintWriter writer, String line) throws IOException {
+        writer.print(line + "\r\n"); writer.flush(); if (writer.checkError()) throw new IOException("SMTP_REPLY_INCOMPLETE");
+    }
+    private static final class DataLimit extends IOException { }
+    private String readLine(InputStream input, int limit) throws IOException {
+        var bytes = new ByteArrayOutputStream(Math.min(128, Math.max(0, limit)));
+        int value;
+        while ((value = input.read()) != -1) {
+            if (value == '\n') break;
+            if (bytes.size() >= limit) throw new DataLimit(); // Before grow/append.
+            bytes.write(value);
+        }
+        if (value == -1) {
+            if (bytes.size() == 0) return null;
+            // Mark before unwinding/closing the socket, so a concurrent owner close cannot erase
+            // the framing failure. A dot prefix without LF is not an admitted DATA terminator.
+            workerFailed = true;
+            throw new IOException("SMTP_FRAME_INCOMPLETE");
+        }
+        byte[] data = bytes.toByteArray(); int length = data.length;
+        if (length > 0 && data[length - 1] == '\r') length--;
+        try { return StandardCharsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(data, 0, length)).toString(); }
+        catch (java.nio.charset.CharacterCodingException failure) { throw new IOException("SMTP_UTF8_INVALID"); }
+    }
 
     JavaMailSenderImpl sender(boolean debug, PrintStream debugOutput) {
+        return sender(debug, debugOutput, 3000);
+    }
+    JavaMailSenderImpl privacySender(PrintStream debugOutput) {
+        var sender = sender(false, debugOutput, 250); requirePrivacySender(sender); return sender;
+    }
+    private JavaMailSenderImpl sender(boolean debug, PrintStream debugOutput, int timeout) {
         var sender = new JavaMailSenderImpl();
         sender.setHost("127.0.0.1"); sender.setPort(server.getLocalPort());
+        sender.setProtocol("smtp"); sender.setUsername("fixture@example.invalid"); sender.setPassword(dummyPassword);
         var properties = new Properties();
         properties.setProperty("mail.debug", Boolean.toString(debug));
         properties.setProperty("mail.debug.auth", "false");
         properties.setProperty("mail.smtp.auth", "false");
         properties.setProperty("mail.smtp.starttls.enable", "false"); // Owned plaintext loopback, not external SMTP/TLS evidence.
-        properties.setProperty("mail.smtp.connectiontimeout", "3000");
-        properties.setProperty("mail.smtp.timeout", "3000");
+        properties.setProperty("mail.smtp.starttls.required", "false");
+        properties.setProperty("mail.smtp.ssl.enable", "false");
+        properties.setProperty("mail.smtp.connectiontimeout", Integer.toString(timeout));
+        properties.setProperty("mail.smtp.timeout", Integer.toString(timeout));
+        properties.setProperty("mail.smtp.writetimeout", Integer.toString(timeout));
         sender.setJavaMailProperties(properties);
         sender.getSession().setDebugOut(debugOutput);
         sender.getSession().setDebug(debug);
+        senders.put(sender, debugOutput);
         return sender;
     }
-    String take() throws InterruptedException { return messages.poll(5, TimeUnit.SECONDS); }
-    @Override public void close() throws IOException { closed = true; server.close(); worker.shutdownNow(); }
+    void requirePrivacySender(JavaMailSenderImpl sender) {
+        if (closed || server.isClosed() || !server.getInetAddress().isLoopbackAddress() || !senders.containsKey(sender)
+                || !"127.0.0.1".equals(sender.getHost()) || sender.getPort() <= 0 || sender.getPort() != server.getLocalPort()
+                || !"smtp".equals(sender.getProtocol()) || !"fixture@example.invalid".equals(sender.getUsername()) || !dummyPassword.equals(sender.getPassword())
+                || sender.getSession().getDebug() || sender.getSession().getDebugOut() != senders.get(sender)) throw new IllegalStateException("SMTP_BINDING_REJECTED_BEFORE_CONNECT");
+        var props = sender.getJavaMailProperties();
+        var expected = Set.of("mail.debug", "mail.debug.auth", "mail.smtp.auth", "mail.smtp.starttls.enable", "mail.smtp.starttls.required", "mail.smtp.ssl.enable");
+        var allowed = new HashSet<>(expected); allowed.addAll(Set.of("mail.smtp.connectiontimeout", "mail.smtp.timeout", "mail.smtp.writetimeout"));
+        if (!props.stringPropertyNames().equals(allowed) || expected.stream().anyMatch(key -> !"false".equals(props.getProperty(key)))
+                || !props.equals(sender.getSession().getProperties())) throw new IllegalStateException("SMTP_SESSION_REJECTED_BEFORE_CONNECT");
+        for (String key : Set.of("mail.smtp.connectiontimeout", "mail.smtp.timeout", "mail.smtp.writetimeout"))
+            if (!Set.of("250", "3000").contains(props.getProperty(key))) throw new IllegalStateException("SMTP_TIMEOUT_REJECTED_BEFORE_CONNECT");
+    }
+    Attempt takeAttempt() throws InterruptedException { return attempts.poll(5, TimeUnit.SECONDS); }
+    boolean noPendingAttempts() { return attempts.isEmpty(); }
+    int attemptCount() { return dataAttempts; }
+    void nextMode(Mode next) throws IOException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
+        while (active != null && System.nanoTime() < deadline) {
+            try { Thread.sleep(10); } catch (InterruptedException failure) { Thread.currentThread().interrupt(); throw new IOException("SMTP_IDLE_INTERRUPTED"); }
+        }
+        synchronized (sockets) {
+            if (closed || workerFailed || active != null) throw new IOException("SMTP_NOT_IDLE");
+            mode = Objects.requireNonNull(next);
+        }
+    }
+    /** Historical API: returns an ATTEMPT payload, not proof of acceptance; new tests use typed status. */
+    String take() throws InterruptedException { var attempt = takeAttempt(); return attempt == null ? null : attempt.payload(); }
+    boolean closureVerified() { return closureVerified; }
+    @Override public void close() throws IOException {
+        if (closed) { if (!closureVerified) throw new IOException("SMTP_CLOSURE_UNVERIFIED"); return; }
+        closed = true;
+        boolean failed = false;
+        try { server.close(); } catch (IOException failure) { failed = true; }
+        synchronized (sockets) { if (active != null) try { active.close(); } catch (IOException failure) { failed = true; } }
+        releaseTimeout.countDown(); worker.shutdown();
+        try {
+            if (!worker.awaitTermination(5, TimeUnit.SECONDS)) failed = true;
+            else task.get(1, TimeUnit.SECONDS);
+        } catch (Exception failure) { failed = true; if (failure instanceof InterruptedException) Thread.currentThread().interrupt(); }
+        closureVerified = !failed && !workerFailed && server.isClosed() && active == null && task.isDone() && worker.isTerminated();
+        if (!closureVerified) throw new IOException("SMTP_CLOSURE_UNVERIFIED");
+    }
 }
