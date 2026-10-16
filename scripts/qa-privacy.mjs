@@ -40,6 +40,7 @@ export async function detector(javaHome, mode = 'detector') {
   const receipt = JSON.parse(await readFile(await owned(path.join(cache, 'maven-receipt.json')), 'utf8'));
   if (receipt.treeSha256 !== (await treeDigest(home)).sha256) throw new Error('PREPARED_MAVEN_CHANGED');
   const sources = ['scripts/qa-privacy.mjs', 'scripts/qa.mjs',
+    'scripts/qa-docker-read-projection.mjs', 'scripts/qa-docker-read-projection.test.mjs',
     'backend/src/test/java/com/Guimero/GestionTotal/PrivacyCanaries.java',
     'backend/src/test/java/com/Guimero/GestionTotal/PrivacyWindowTest.java',
     'backend/src/test/java/com/Guimero/GestionTotal/PrivacySmtpWireTest.java', 'backend/src/test/java/com/Guimero/GestionTotal/LoopbackSmtpFixture.java',

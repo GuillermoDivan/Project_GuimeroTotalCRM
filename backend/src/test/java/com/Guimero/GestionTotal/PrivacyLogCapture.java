@@ -27,10 +27,12 @@ public final class PrivacyLogCapture implements AutoCloseable {
     private final List<Saved> saved = new ArrayList<>();
     private final Capture capture;
     private final java.util.function.Consumer<String> observer;
+    private java.util.function.BiConsumer<String, ILoggingEvent> eventObserver;
     private final Set<String> observed = new HashSet<>();
     private boolean invalid, closed;
     public PrivacyLogCapture() { this(1024 * 1024, true, null); }
     PrivacyLogCapture(java.util.function.Consumer<String> observer) { this(1024 * 1024, true, observer); }
+    PrivacyLogCapture(java.util.function.BiConsumer<String, ILoggingEvent> observer) { this(); this.eventObserver = observer; }
     private PrivacyLogCapture(int limit, boolean controls) {
         this(limit, controls, null);
     }
@@ -94,6 +96,7 @@ public final class PrivacyLogCapture implements AutoCloseable {
                 if (event.getKeyValuePairs() != null) for (var pair : event.getKeyValuePairs()) { text(pair.key); text(String.valueOf(pair.value)); }
                 if (event.getMarkerList() != null) for (var marker : event.getMarkerList()) text(marker.getName());
                 throwable(event.getThrowableProxy(), Collections.newSetFromMap(new IdentityHashMap<>()), 0);
+                if (eventObserver != null && capture.accepting()) eventObserver.accept(event.getLoggerName(), event);
             } catch (Throwable failure) { invalid = true; }
         } }
     }
