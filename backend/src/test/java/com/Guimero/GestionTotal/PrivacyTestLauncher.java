@@ -19,8 +19,24 @@ public final class PrivacyTestLauncher {
     }
     public record Selection(String id, String className, String method) { }
     private static String key(Selection selection) { return selection.className() + "#" + selection.method(); }
+    static List<Selection> perimeterSelections(String mode) {
+        String base = "com.Guimero.GestionTotal.";
+        if (mode.equals("perimeter-config")) return List.of(
+                new Selection("P01", base + "SecurityConfigTest", "corsConfigurationAllowsLocalOriginsAndExpectedMethods"),
+                new Selection("P02", base + "HttpPerimeterConfigTest", "p02LocalPatternsAndAdversaries"),
+                new Selection("P03", base + "EnvironmentContractTest", "mainFrontendUrlResolvesBothConsumersWithExistingLocalFallbackAndLocalOverride"),
+                new Selection("P04", base + "HttpPerimeterConfigTest", "p04ExactCorsContract"));
+        var methods = List.of("p05PreflightAllowed", "p06PreflightForeignOrigin", "p07PreflightDeniedMethod", "p08OrdinaryOptions", "p09PublicCreation", "p10ValidationError",
+                "p11AnonymousDenied", "p12MethodDenied", "p13DomainNotFound", "p14EarlyRateLimit", "p15AuthenticatedRateLimit", "p16AdviceRateLimit", "p17SimpleForeignOrigin",
+                "p18PublicDocsSeams", "p19MetricsSeams", "p20HealthSeam", "p21UsersRoles", "p22InvalidBearerVsAuthResolver", "p23MetricsOptionsPrecedence", "p24SecureHeaderFlag");
+        if (!mode.equals("perimeter-mvc")) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
+        var entries = new ArrayList<Selection>();
+        for (int i = 0; i < methods.size(); i++) entries.add(new Selection("P%02d".formatted(i + 5), base + "Controllers.HttpPerimeterMockMvcTest", methods.get(i)));
+        return List.copyOf(entries);
+    }
     private static String failureCode(Throwable failure, int depth) {
         if (failure == null || depth > 16) return "FAIL";
+        if (failure.getMessage() != null && Set.of("PERIMETER_SETUP", "PERIMETER_CHAIN", "PERIMETER_STATUS", "PERIMETER_HEADERS", "PERIMETER_CORS", "PERIMETER_HANDLER", "PERIMETER_ERROR_BODY").contains(failure.getMessage())) return "FAIL_" + failure.getMessage();
         if (failure instanceof PrivacyCase.Rejection rejection) return "FAIL_" + rejection.code.name();
         for (var item : failure.getSuppressed()) { String code = failureCode(item, depth + 1); if (!code.equals("FAIL")) return code; }
         return failureCode(failure.getCause(), depth + 1);
@@ -31,20 +47,23 @@ public final class PrivacyTestLauncher {
             for (int i = 0; i < METHODS.size(); i++) list.add(new Selection("D%02d".formatted(i + 1), PrivacyCanaryTest.class.getName(), METHODS.get(i)));
             return List.copyOf(list);
         }
-        if (!Set.of("auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics").contains(mode)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
+        boolean perimeter = mode.equals("perimeter-config") || mode.equals("perimeter-mvc");
+        if (!perimeter && !Set.of("auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics").contains(mode)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
         try (var stream = PrivacyTestLauncher.class.getResourceAsStream("/privacy-selectors.json")) {
             var node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(stream).get(mode.equals("conflicts") ? "auth-mail" : mode.equals("wire-framing") ? "wire-components" : mode);
             var list = new ArrayList<Selection>();
             for (var entry : node) {
+                if (perimeter && (entry.size() != 3 || !entry.has("id") || !entry.has("className") || !entry.has("method"))) throw new IllegalArgumentException("CLOSED_MANIFEST_FIELDS_CHANGED");
                 var selection = new Selection(entry.get("id").asText(), entry.get("className").asText(), entry.get("method").asText());
-                if (!selection.id().matches("[AMRCWNT][0-9]{2}") || !selection.className().matches("com\\.Guimero\\.GestionTotal\\.(PrivacyRuntimeDiagnosticsTest|PrivacyRuntimeAdmissionTest|PrivacySmtpWireTest|PrivacyWindowTest|Services\\.(DiagnosticPrivacyTest|AuthServiceTest|UserServiceTest|EmailVerificationServiceTest|ContactNotificationServiceTest)|Security\\.RateLimiting\\.RateLimitPrivacyTest)")
+                if (!(perimeter ? perimeterSelections(mode).contains(selection) : selection.id().matches("[AMRCWNT][0-9]{2}") && selection.className().matches("com\\.Guimero\\.GestionTotal\\.(PrivacyRuntimeDiagnosticsTest|PrivacyRuntimeAdmissionTest|PrivacySmtpWireTest|PrivacyWindowTest|Services\\.(DiagnosticPrivacyTest|AuthServiceTest|UserServiceTest|EmailVerificationServiceTest|ContactNotificationServiceTest)|Security\\.RateLimiting\\.RateLimitPrivacyTest)"))
                         || !selection.method().matches("[a-z][a-zA-Z0-9]{1,100}")) throw new IllegalArgumentException("MANIFEST_INVALID");
                 if ((!mode.equals("conflicts") || Set.of("A11", "A12").contains(selection.id()))
                         && (!mode.equals("wire-framing") || selection.id().equals("W07"))) list.add(selection);
             }
-            if (list.size() != (mode.equals("runtime-diagnostics") ? 4 : mode.equals("runtime-admission") ? 8 : mode.equals("regression") ? 17 : mode.equals("conflicts") ? 2 : mode.equals("capture-controls") ? 3 : mode.equals("wire-components") ? 7 : mode.equals("wire-framing") ? 1 : 24)
+            if (list.size() != (perimeter ? perimeterSelections(mode).size() : mode.equals("runtime-diagnostics") ? 4 : mode.equals("runtime-admission") ? 8 : mode.equals("regression") ? 17 : mode.equals("conflicts") ? 2 : mode.equals("capture-controls") ? 3 : mode.equals("wire-components") ? 7 : mode.equals("wire-framing") ? 1 : 24)
                     || list.stream().map(PrivacyTestLauncher::key).distinct().count() != list.size()
                     || list.stream().map(Selection::id).distinct().count() != list.size()) throw new IllegalArgumentException("MANIFEST_INVENTORY_INVALID");
+            if (perimeter && !list.equals(perimeterSelections(mode))) throw new IllegalArgumentException("CLOSED_MANIFEST_BINDING_CHANGED");
             return List.copyOf(list);
         }
     }
@@ -117,7 +136,8 @@ public final class PrivacyTestLauncher {
             capture.installSystemStreams();
             if (args.length > 1) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
             String requested = args.length == 0 ? "detector" : args[0];
-            if (!Set.of("detector", "auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics").contains(requested)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
+            if (!Set.of("detector", "auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics", "perimeter-config", "perimeter-mvc").contains(requested)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
+            if (requested.startsWith("perimeter-")) PrivacyCase.require("classpath:/application.properties".equals(System.getProperty("spring.config.location")));
             mode = requested; selections = manifest(mode);
             QaBoundary.requireFixtureLayer("default");
             if (!mode.equals("detector")) logs = new PrivacyLogCapture();
@@ -135,6 +155,13 @@ public final class PrivacyTestLauncher {
         summary.put("closed", outcome.complete()); summary.put("captureSafe", safe); summary.put("passed", passed);
         if (!mode.equals("detector")) summary.put("cases", selections.stream().map(selection -> Map.of("id", selection.id(), "className", selection.className(), "method", selection.method(), "status", results.getOrDefault(selection.id(), "MISSING"))).toList());
         if (mode.equals("runtime-diagnostics")) summary.put("component", PrivacyRuntimeDiagnosticsTest.component());
+        if (mode.equals("perimeter-mvc")) {
+            var registry = new PrivacyCanaries();
+            summary.put("captureStates", Map.of("streams", capture.evaluateOperation(registry).state().name(), "logging", logs == null ? "INCOMPLETE" : logs.evaluateOperation(registry).state().name()));
+            var stats = com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest.stats(); summary.put("perimeter", stats);
+            passed &= Boolean.TRUE.equals(stats.get("contextsClosed")) && Boolean.TRUE.equals(stats.get("schedulersStopped")) && Boolean.TRUE.equals(stats.get("ioBeansAbsent")) && Integer.valueOf(35).equals(stats.get("performed"));
+            summary.put("passed", passed);
+        }
         try { output.println(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(summary)); }
         catch (Throwable failure) { output.println("{\"schema\":1,\"passed\":false}"); passed = false; }
         System.exit(passed ? 0 : 1);

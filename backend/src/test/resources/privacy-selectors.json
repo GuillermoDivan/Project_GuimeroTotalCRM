@@ -1,4 +1,32 @@
 {
+  "perimeter-config": [
+    {"id":"P01","className":"com.Guimero.GestionTotal.SecurityConfigTest","method":"corsConfigurationAllowsLocalOriginsAndExpectedMethods"},
+    {"id":"P02","className":"com.Guimero.GestionTotal.HttpPerimeterConfigTest","method":"p02LocalPatternsAndAdversaries"},
+    {"id":"P03","className":"com.Guimero.GestionTotal.EnvironmentContractTest","method":"mainFrontendUrlResolvesBothConsumersWithExistingLocalFallbackAndLocalOverride"},
+    {"id":"P04","className":"com.Guimero.GestionTotal.HttpPerimeterConfigTest","method":"p04ExactCorsContract"}
+  ],
+  "perimeter-mvc": [
+    {"id":"P05","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p05PreflightAllowed"},
+    {"id":"P06","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p06PreflightForeignOrigin"},
+    {"id":"P07","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p07PreflightDeniedMethod"},
+    {"id":"P08","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p08OrdinaryOptions"},
+    {"id":"P09","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p09PublicCreation"},
+    {"id":"P10","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p10ValidationError"},
+    {"id":"P11","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p11AnonymousDenied"},
+    {"id":"P12","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p12MethodDenied"},
+    {"id":"P13","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p13DomainNotFound"},
+    {"id":"P14","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p14EarlyRateLimit"},
+    {"id":"P15","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p15AuthenticatedRateLimit"},
+    {"id":"P16","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p16AdviceRateLimit"},
+    {"id":"P17","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p17SimpleForeignOrigin"},
+    {"id":"P18","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p18PublicDocsSeams"},
+    {"id":"P19","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p19MetricsSeams"},
+    {"id":"P20","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p20HealthSeam"},
+    {"id":"P21","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p21UsersRoles"},
+    {"id":"P22","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p22InvalidBearerVsAuthResolver"},
+    {"id":"P23","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p23MetricsOptionsPrecedence"},
+    {"id":"P24","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p24SecureHeaderFlag"}
+  ],
   "auth-mail": [
     {"id":"A01","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a01LoginValid"},
     {"id":"A02","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a02CredentialsFailure"},
