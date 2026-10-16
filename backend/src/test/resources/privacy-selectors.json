@@ -1,4 +1,44 @@
 {
+  "perimeter-lifecycle": [
+    {"id":"B24","className":"com.Guimero.GestionTotal.HttpPerimeterLifecycleTest","method":"b24NativeCatalinaHomeRecreationIsBoundToOwnBases"},
+    {"id":"B25","className":"com.Guimero.GestionTotal.HttpPerimeterLifecycleTest","method":"b25ErrorRemovesOnlyOwnCspValuesInEitherOrder"}
+  ],
+  "perimeter-contract-edge": [
+    {"id":"B22","className":"com.Guimero.GestionTotal.HttpPerimeterContractWireTest","method":"b22ParserFailuresRespectNativeLimitsWithLargerBodyBudget"},
+    {"id":"B23","className":"com.Guimero.GestionTotal.HttpPerimeterContractWireTest","method":"b23PathsLazyFirewallResetErrorAndAsyncHaveRealScopes"}
+  ],
+  "perimeter-contract-wire": [
+    {"id":"B20","className":"com.Guimero.GestionTotal.HttpPerimeterContractWireTest","method":"b20MultipartBudgetMatchesNativeBothAccessOrders"},
+    {"id":"B21","className":"com.Guimero.GestionTotal.HttpPerimeterContractWireTest","method":"b21MultipartFieldsCharsetReadersAndFilenameMatchNative"}
+  ],
+  "perimeter-body-wire": [
+    {"id":"B09","className":"com.Guimero.GestionTotal.HttpPerimeterBodyWireTest","method":"b09FixedLengthBoundaryOverLoopback"},
+    {"id":"B10","className":"com.Guimero.GestionTotal.HttpPerimeterBodyWireTest","method":"b10ChunkedBoundaryOverLoopback"}
+  ],
+  "perimeter-replay-wire": [
+    {"id":"B11","className":"com.Guimero.GestionTotal.HttpPerimeterBodyWireTest","method":"b11MalformedFramingRemainsAConnectorOutcome"},
+    {"id":"B12","className":"com.Guimero.GestionTotal.HttpPerimeterBodyWireTest","method":"b12OwnedServerAndResourcesCloseWithoutResidue"}
+  ],
+  "perimeter-policy-mvc": [
+    {"id":"B04","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"b04AllApiBodyTypesAndAliasesShareTheBudget"},
+    {"id":"B05","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"b05CorsAndAdmissionPrecedenceIsExplicit"},
+    {"id":"B06","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"b06OversizeStopsBeforeRateAuthenticationAndBusiness"},
+    {"id":"B08","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"b08RealFormFilterCannotReadBeyondBudgetBeforeSecurity"},
+    {"id":"B16","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"b16BackendHeadersExcludeDocsHtmlAndOpenApiFromCsp"}
+  ],
+  "perimeter-body-unit": [
+    {"id":"B01","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b01DeclaredOversizeRejectsBeforeReadAndChain"},
+    {"id":"B02","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b02UnknownLengthBudgetIsCumulativeAndBounded"},
+    {"id":"B03","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b03ReplayedBodyPreservesOriginalJson"},
+    {"id":"B07","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b07RejectionHasExactSafeApiErrorAndNoLeak"},
+    {"id":"B13","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b13PropertyBoundsFailBeforeResourceInitialization"},
+    {"id":"B14","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b14LookupPathsRespectContextServletAndSegmentBoundaries"},
+    {"id":"B15","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b15HeadersUseLogicalApiResponseScope"},
+    {"id":"B17","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b17LazyFirewallRejectionIsHandledBeforeAdmission"},
+    {"id":"B18","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b18MultipartFieldsSurviveLaterReadersAndCharset"},
+    {"id":"B19","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b19MultipartRespectsCombinedParameterBudget"},
+    {"id":"B26","className":"com.Guimero.GestionTotal.HttpPerimeterAdmissionTest","method":"b26ZeroBulkThenEofRetainsPartialReplay"}
+  ],
   "perimeter-config": [
     {"id":"P01","className":"com.Guimero.GestionTotal.SecurityConfigTest","method":"corsConfigurationAllowsLocalOriginsAndExpectedMethods"},
     {"id":"P02","className":"com.Guimero.GestionTotal.HttpPerimeterConfigTest","method":"p02LocalPatternsAndAdversaries"},

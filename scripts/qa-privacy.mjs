@@ -7,6 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { pureJava } from './qa.mjs';
 import { backend, root, cache, owned, environment, wrapperHome, treeDigest, shaFile, sourceSnapshot, windows } from './qa-runtime.mjs';
 import { probeJavaLauncher, writeJavaArguments } from './qa-java-arguments.mjs';
+import { reserveTemporaries, finalizeTemporaries } from './qa-perimeter-temporaries.mjs';
 
 // Diagnostic classification only: never an allowlist for admitting a nonempty channel.
 function stderrCodes(bytes) {
@@ -22,9 +23,37 @@ function stderrCodes(bytes) {
   return [...codes].sort();
 }
 
-const modes = ['detector', 'auth-mail', 'regression', 'conflicts', 'capture-controls', 'wire-components', 'wire-framing', 'runtime-admission', 'runtime-diagnostics', 'perimeter-config', 'perimeter-mvc'];
+const modes = ['detector', 'auth-mail', 'regression', 'conflicts', 'capture-controls', 'wire-components', 'wire-framing', 'runtime-admission', 'runtime-diagnostics', 'perimeter-config', 'perimeter-mvc', 'perimeter-body-unit', 'perimeter-policy-mvc', 'perimeter-body-wire', 'perimeter-replay-wire', 'perimeter-contract-wire', 'perimeter-contract-edge', 'perimeter-lifecycle'];
 export function perimeterEntries(mode) {
   const base = 'com.Guimero.GestionTotal.';
+  if(mode==='perimeter-lifecycle')return [
+    ['B24','b24NativeCatalinaHomeRecreationIsBoundToOwnBases'],['B25','b25ErrorRemovesOnlyOwnCspValuesInEitherOrder'],
+  ].map(([id,method])=>({id,className:base+'HttpPerimeterLifecycleTest',method}));
+  if (mode === 'perimeter-contract-edge') return [
+    ['B22', 'b22ParserFailuresRespectNativeLimitsWithLargerBodyBudget'], ['B23', 'b23PathsLazyFirewallResetErrorAndAsyncHaveRealScopes'],
+  ].map(([id, method]) => ({ id, className: base + 'HttpPerimeterContractWireTest', method }));
+  if (mode === 'perimeter-contract-wire') return [
+    ['B20', 'b20MultipartBudgetMatchesNativeBothAccessOrders'], ['B21', 'b21MultipartFieldsCharsetReadersAndFilenameMatchNative'],
+  ].map(([id, method]) => ({ id, className: base + 'HttpPerimeterContractWireTest', method }));
+  if (mode === 'perimeter-body-wire') return [
+    ['B09', 'b09FixedLengthBoundaryOverLoopback'], ['B10', 'b10ChunkedBoundaryOverLoopback'],
+  ].map(([id, method]) => ({ id, className: base + 'HttpPerimeterBodyWireTest', method }));
+  if (mode === 'perimeter-replay-wire') return [
+    ['B11', 'b11MalformedFramingRemainsAConnectorOutcome'], ['B12', 'b12OwnedServerAndResourcesCloseWithoutResidue'],
+  ].map(([id, method]) => ({ id, className: base + 'HttpPerimeterBodyWireTest', method }));
+  if (mode === 'perimeter-policy-mvc') return [
+    ['B04', 'b04AllApiBodyTypesAndAliasesShareTheBudget'], ['B05', 'b05CorsAndAdmissionPrecedenceIsExplicit'],
+    ['B06', 'b06OversizeStopsBeforeRateAuthenticationAndBusiness'], ['B08', 'b08RealFormFilterCannotReadBeyondBudgetBeforeSecurity'],
+    ['B16', 'b16BackendHeadersExcludeDocsHtmlAndOpenApiFromCsp'],
+  ].map(([id, method]) => ({ id, className: base + 'Controllers.HttpPerimeterMockMvcTest', method }));
+  if (mode === 'perimeter-body-unit') return [
+    ['B01', 'b01DeclaredOversizeRejectsBeforeReadAndChain'], ['B02', 'b02UnknownLengthBudgetIsCumulativeAndBounded'],
+    ['B03', 'b03ReplayedBodyPreservesOriginalJson'], ['B07', 'b07RejectionHasExactSafeApiErrorAndNoLeak'],
+    ['B13', 'b13PropertyBoundsFailBeforeResourceInitialization'], ['B14', 'b14LookupPathsRespectContextServletAndSegmentBoundaries'],
+    ['B15', 'b15HeadersUseLogicalApiResponseScope'],
+    ['B17', 'b17LazyFirewallRejectionIsHandledBeforeAdmission'], ['B18', 'b18MultipartFieldsSurviveLaterReadersAndCharset'], ['B19', 'b19MultipartRespectsCombinedParameterBudget'],
+    ['B26','b26ZeroBulkThenEofRetainsPartialReplay'],
+  ].map(([id, method]) => ({ id, className: base + 'HttpPerimeterAdmissionTest', method }));
   if (mode === 'perimeter-config') return [
     { id: 'P01', className: base + 'SecurityConfigTest', method: 'corsConfigurationAllowsLocalOriginsAndExpectedMethods' },
     { id: 'P02', className: base + 'HttpPerimeterConfigTest', method: 'p02LocalPatternsAndAdversaries' },
@@ -84,6 +113,13 @@ export async function detector(javaHome, mode = 'detector') {
       'Security/RateLimiting/RateLimitFilter', 'Security/RateLimiting/AuthenticatedRateLimitFilter', 'Security/RateLimiting/RateLimitResponseWriter',
       'Security/RateLimiting/RateLimitRouteResolver', 'Security/RateLimiting/RateLimitBucketStore'].map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`)];
   if (perimeter) sources.push('backend/src/test/java/com/Guimero/GestionTotal/HttpPerimeterConfigTest.java',
+    'scripts/qa-perimeter-temporaries.mjs', 'backend/src/test/java/com/Guimero/GestionTotal/PerimeterTemporaryFiles.java',
+    'scripts/qa-perimeter-temporaries.test.mjs',
+    'backend/src/test/java/com/Guimero/GestionTotal/HttpPerimeterLifecycleTest.java',
+    ...['PerimeterJulCapture', 'HttpPerimeterWireFixture', 'HttpPerimeterBodyWireTest', 'HttpPerimeterContractWireTest'].map(name => `backend/src/test/java/com/Guimero/GestionTotal/${name}.java`),
+    'scripts/qa-perimeter-selector.test.mjs',
+    'backend/src/test/java/com/Guimero/GestionTotal/HttpPerimeterAdmissionTest.java',
+    ...['HttpPerimeterConfiguration', 'HttpPerimeterProperties', 'HttpPerimeterPaths', 'HttpPerimeterHeaders', 'HttpPerimeterFilter', 'BoundedBodyRequest', 'ReplayMultipart', 'ReplayParserSettings'].map(name => `backend/src/main/java/com/Guimero/GestionTotal/Security/HttpPerimeter/${name}.java`),
     'backend/src/test/java/com/Guimero/GestionTotal/Controllers/HttpPerimeterMockMvcTest.java',
     'backend/src/test/java/com/Guimero/GestionTotal/SecurityConfigTest.java', 'backend/src/test/java/com/Guimero/GestionTotal/EnvironmentContractTest.java',
     'backend/src/main/resources/application.properties', 'backend/src/test/resources/application.properties', 'backend/src/test/resources/META-INF/spring.factories',
@@ -98,6 +134,8 @@ export async function detector(javaHome, mode = 'detector') {
   await pureJava('privacy-classpath', javaHome);
   const runId = `privacy-${mode === 'detector' ? 'd' : mode}-${randomUUID()}`;
   const directory = await owned(path.join(root, 'reports', runId)); await mkdir(directory, { mode: 0o700 });
+  const wire = ['perimeter-body-wire', 'perimeter-replay-wire', 'perimeter-contract-wire', 'perimeter-contract-edge', 'perimeter-lifecycle'].includes(mode);
+  const temporaryReservation = wire ? await reserveTemporaries(directory) : null;
   if (mode !== 'detector') await writeFile(await owned(path.join(directory, 'manifest.json')), JSON.stringify({ selector, cases: entries }, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   const env = environment(javaHome, runId);
   for (const key of Object.keys(env)) if (/^(DOCKER|TESTCONTAINERS)_/.test(key)) delete env[key];
@@ -119,6 +157,7 @@ export async function detector(javaHome, mode = 'detector') {
     '-Xshare:off', `-javaagent:${agent}`,
     '-Dspring.dotenv.enabled=false', '-Dspring.devtools.restart.enabled=false', `-Duser.home=${directory}`,
     ...(perimeter ? ['-Dspring.config.location=classpath:/application.properties'] : []),
+    ...(wire ? [`-Djava.io.tmpdir=${directory}`, `-Dcrm.qa.temp.operation=${temporaryReservation.operation}`, `-Dcrm.qa.node.executable=${process.execPath}`, `-Dcrm.qa.temp.probe=${path.join(root,'scripts','qa-perimeter-temporaries.mjs')}`] : []),
     '-cp', classpath, 'com.Guimero.GestionTotal.PrivacyTestLauncher', ...(mode === 'detector' ? [] : [mode]),
   ], launcher);
   let result;
@@ -128,27 +167,42 @@ export async function detector(javaHome, mode = 'detector') {
   // Neither arbitrary child channel is ever forwarded, persisted, or attached to an exception.
   let summary;
   try { summary = JSON.parse(result.stdout?.toString('utf8') ?? ''); } catch { /* Rejection below; no raw fallback. */ }
-  const fields = ['schema', 'selector', 'tests', 'failed', 'skipped', 'closed', 'captureSafe', 'passed', ...(mode === 'detector' ? [] : ['cases']), ...(mode === 'runtime-diagnostics' ? ['component'] : []), ...(mode === 'perimeter-mvc' ? ['perimeter', 'captureStates'] : [])];
+  const mvc = ['perimeter-mvc', 'perimeter-policy-mvc'].includes(mode);
+  const contract = ['perimeter-contract-wire', 'perimeter-contract-edge'].includes(mode);
+  const fields = ['schema', 'selector', 'tests', 'failed', 'skipped', 'closed', 'captureSafe', 'passed', ...(mode === 'detector' ? [] : ['cases']), ...(mode === 'runtime-diagnostics' ? ['component'] : []), ...(mvc ? ['perimeter', 'captureStates'] : []), ...(mode === 'perimeter-policy-mvc' ? ['policyDiagnostic'] : []), ...(wire ? ['wire', 'wireCoverage', 'wireDiagnostic', 'jul', 'captureStates'] : []), ...(contract ? ['contract'] : []),...(mode==='perimeter-lifecycle'?['lifecycle']:[])];
   const shape = summary && Object.keys(summary).sort().join() === fields.sort().join()
     && summary.schema === 1 && summary.selector === selector
     && ['tests', 'failed', 'skipped'].every(key => Number.isInteger(summary[key]) && summary[key] >= 0 && summary[key] <= 64)
     && ['closed', 'captureSafe', 'passed'].every(key => typeof summary[key] === 'boolean')
+    && (mode !== 'perimeter-policy-mvc' || summary.policyDiagnostic && Object.keys(summary.policyDiagnostic).sort().join() === 'category,expectedStatus,line,observedStatus,ordinal,replayMask'
+      && Number.isInteger(summary.policyDiagnostic.ordinal) && summary.policyDiagnostic.ordinal >= 0 && summary.policyDiagnostic.ordinal <= 80
+      && Number.isInteger(summary.policyDiagnostic.category) && summary.policyDiagnostic.category >= 0 && summary.policyDiagnostic.category <= 5
+      && Number.isInteger(summary.policyDiagnostic.line) && summary.policyDiagnostic.line >= 0 && summary.policyDiagnostic.line <= 10000
+      && Number.isInteger(summary.policyDiagnostic.replayMask) && summary.policyDiagnostic.replayMask >= 0 && summary.policyDiagnostic.replayMask <= 15
+      && ['expectedStatus', 'observedStatus'].every(key => Number.isInteger(summary.policyDiagnostic[key]) && (summary.policyDiagnostic[key] === 0 || summary.policyDiagnostic[key] >= 100 && summary.policyDiagnostic[key] <= 599)))
     && (mode === 'detector' || Array.isArray(summary.cases) && summary.cases.length === entries.length && summary.cases.every((entry, i) =>
       Object.keys(entry).sort().join() === 'className,id,method,status' && ['id', 'className', 'method'].every(key => entry[key] === entries[i][key])
       && ['PASS', 'FAIL', 'MISSING', ...['CONTRACT', 'MOCK_CLEANUP', 'CLEANUP', 'LOGBACK_LEAK', 'LOGBACK_INCOMPLETE', 'STREAM_REJECTED', 'DIAGNOSTIC_LEAK', 'DIAGNOSTIC_INCOMPLETE',
-        ...(perimeter ? ['PERIMETER_SETUP', 'PERIMETER_CHAIN', 'PERIMETER_STATUS', 'PERIMETER_HEADERS', 'PERIMETER_CORS', 'PERIMETER_HANDLER', 'PERIMETER_ERROR_BODY'] : [])].map(code => `FAIL_${code}`)].includes(entry.status)))
+        ...(perimeter ? ['PERIMETER_SETUP', 'PERIMETER_CHAIN', 'PERIMETER_STATUS', 'PERIMETER_HEADERS', 'PERIMETER_CORS', 'PERIMETER_HANDLER', 'PERIMETER_ERROR_BODY'] : []),
+        ...(wire ? ['WIRE_BOOTSTRAP', 'WIRE_SETUP', 'WIRE_STATUS', 'WIRE_REPLAY', 'WIRE_CLOSURE', 'WIRE_IO', 'WIRE_PROTOCOL'] : [])].map(code => `FAIL_${code}`)].includes(entry.status)))
+    && (!wire || validWire(summary))
+    && (mode!=='perimeter-lifecycle'||summary.lifecycle&&Object.keys(summary.lifecycle).sort().join()==='causeRecreated,causeSubstitutionRejected,cspCases,identityRejected,initializationClosed'&&['causeRecreated','causeSubstitutionRejected','identityRejected','initializationClosed'].every(key=>typeof summary.lifecycle[key]==='boolean')&&Number.isInteger(summary.lifecycle.cspCases)&&summary.lifecycle.cspCases>=0&&summary.lifecycle.cspCases<=3)
+    && (!contract || summary.contract && Object.keys(summary.contract).sort().join() === 'comparisons,outcomes,scopeChecks,scopeFailure,scopeStatuses' && Number.isInteger(summary.contract.comparisons) && summary.contract.comparisons >= 0 && summary.contract.comparisons <= 32
+      && Number.isInteger(summary.contract.scopeFailure) && summary.contract.scopeFailure >= 0 && summary.contract.scopeFailure <= 4
+      && Array.isArray(summary.contract.outcomes) && summary.contract.outcomes.length <= 64 && summary.contract.outcomes.every(value => Number.isInteger(value) && value >= -1 && value <= 3)
+      && Number.isInteger(summary.contract.scopeChecks) && summary.contract.scopeChecks >= 0 && summary.contract.scopeChecks <= 32 && Array.isArray(summary.contract.scopeStatuses) && summary.contract.scopeStatuses.length === summary.contract.scopeChecks && summary.contract.scopeStatuses.every(value => Number.isInteger(value) && value >= 100 && value <= 599))
     && (mode !== 'runtime-diagnostics' || summary.component && Object.keys(summary.component).sort().join() === 'comparison,defaultApi,explicitApiFixture,recordedMinimum,resourceCalls,scope'
       && summary.component.scope === 'SDK_CONFIG_ONLY_NOT_HISTORICAL_CAUSE' && /^(1\.\d+|UNKNOWN)$/.test(summary.component.defaultApi)
       && summary.component.recordedMinimum === '1.40' && summary.component.explicitApiFixture === '1.44'
       && summary.component.comparison === (summary.component.defaultApi === 'UNKNOWN' ? 'INDETERMINATE'
         : Number(summary.component.defaultApi.slice(2)) < 40 ? 'BELOW' : 'AT_OR_ABOVE') && summary.component.resourceCalls === 0)
-    && (mode !== 'perimeter-mvc' || summary.captureStates && Object.keys(summary.captureStates).sort().join() === 'logging,streams'
+    && (!mvc || summary.captureStates && Object.keys(summary.captureStates).sort().join() === 'logging,streams'
       && Object.values(summary.captureStates).every(value => ['CLEAN', 'LEAK', 'INCOMPLETE'].includes(value))
       && summary.perimeter && Object.keys(summary.perimeter).sort().join() === 'ceiling,contextsClosed,ioBeansAbsent,layer,performed,schedulerCount,schedulersStopped'
-      && summary.perimeter.ceiling === 35 && Number.isInteger(summary.perimeter.performed) && summary.perimeter.performed >= 0 && summary.perimeter.performed <= 35
+      && summary.perimeter.ceiling === (mode === 'perimeter-mvc' ? 35 : 80) && Number.isInteger(summary.perimeter.performed) && summary.perimeter.performed >= 0 && summary.perimeter.performed <= summary.perimeter.ceiling
       && Number.isInteger(summary.perimeter.schedulerCount) && summary.perimeter.schedulerCount >= 0 && summary.perimeter.schedulerCount <= 4
       && ['contextsClosed', 'ioBeansAbsent', 'schedulersStopped'].every(key => typeof summary.perimeter[key] === 'boolean')
-      && summary.perimeter.layer === 'MOCKMVC_SECURITY_COMPONENT_WITH_AUTHORIZATION_SEAMS');
+      && summary.perimeter.layer === (mode === 'perimeter-mvc' ? 'MOCKMVC_SECURITY_COMPONENT_WITH_AUTHORIZATION_SEAMS' : 'MOCKMVC_POLICY_COMPONENT_WITH_REPLAY_SEAMS'));
   const stable = (await Promise.all(bindings.map(async entry => entry.sha256 === await shaFile(await owned(path.join(root, entry.file)))))).every(Boolean)
     && (!perimeter || publicSource.sha256 === (await sourceSnapshot()).sha256);
   const compiledStable = (await Promise.all(compiled.map(async entry => entry.sha256 ===
@@ -158,22 +212,55 @@ export async function detector(javaHome, mode = 'detector') {
   const reports = await owned(path.join(backend, 'target', 'surefire-reports'));
   let noNativeReports = false;
   try { noNativeReports = (await readdir(reports)).length === 0; } catch (failure) { if (failure.code === 'ENOENT') noNativeReports = true; else throw failure; }
+  let temporaryCleanup = null;
+  if (wire) {
+    try { temporaryCleanup = await finalizeTemporaries(temporaryReservation, result.status !== null && !result.error && !result.signal); }
+    catch { temporaryCleanup = {schema:1, operation:temporaryReservation.operation, verified:false}; console.error('INCIDENCIA: post-exit temporary closure incomplete; no unknown resource deletion or raw fallback.'); }
+  }
   const passed = shape && summary.tests === count && summary.failed === 0 && summary.skipped === 0
     && (mode === 'detector' || summary.cases.every(entry => entry.status === 'PASS'))
     && summary.closed && summary.captureSafe && summary.passed && stable && compiledStable && dependenciesStable && noNativeReports
+    && (!wire || temporaryCleanup?.verified === true)
     && !result.error && !result.signal && result.status === 0 && result.stderr?.length === 0;
   const evidence = { schema: 1, runId, selector, result: passed ? 'PASS' : 'INCOMPLETE_OR_FAIL',
     sourceStable: stable, compiledStable, compiled, agentSha256: agentHash, noNativeReports, processClosed: result.status !== null && !result.error && !result.signal,
     observedExit: Number.isInteger(result.status) ? result.status : null,
     stderrPresent: !!result.stderr?.length, stderrBytes: result.stderr?.length ?? 0, stderrCodes: stderrCodes(result.stderr),
     termination: result.error?.code === 'ETIMEDOUT' ? 'TIMEOUT' : result.error ? 'PROCESS_ERROR' : result.signal ? 'SIGNALLED' : 'EXITED',
-    summary: shape ? summary : null, bindings, ...(perimeter ? { publicSource, dependencyBindings, dependenciesStable } : {}) };
+    summary: shape ? summary : null, bindings, ...(wire ? {temporaryCleanup} : {}), ...(perimeter ? { publicSource, dependencyBindings, dependenciesStable } : {}) };
   await writeFile(await owned(path.join(directory, 'summary.json')), JSON.stringify(evidence, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
   console.log(`Privacy ${mode} tests=${shape ? summary.tests : 0} result=${evidence.result} report=reports/${runId}/summary.json`);
+  if (wire && shape && (summary.jul.warnings || summary.jul.errors || summary.wire.logWarnings || summary.wire.logErrors)) console.error(`INCIDENCIA: wire original diagnostics JUL warnings=${summary.jul.warnings} errors=${summary.jul.errors}; Logback warnings=${summary.wire.logWarnings} errors=${summary.wire.logErrors} matchedControlledBootstrap=${summary.wire.expectedBootstrapWarnings}; raw records retained only in RAM, not forwarded`);
   if (!passed && shape && mode !== 'detector') console.error(`INCIDENCIA: failed cases=${summary.cases.filter(entry => entry.status !== 'PASS').map(entry => `${entry.id}:${entry.status}`).join(',') || 'NONE'}; original failures withheld`);
   if (!passed) console.error(`INCIDENCIA: detector exit=${evidence.observedExit ?? 'unobserved'} stderrBytes=${evidence.stderrBytes} codes=${evidence.stderrCodes.join(',') || 'NONE'} termination=${evidence.termination}`);
   if (!passed) throw new Error('PRIVACY_DETECTOR_REJECTED_NO_RAW_OUTPUT');
   return evidence;
+}
+function validWire(summary) {
+  const keys = (value, fields) => value && Object.keys(value).sort().join() === fields.split(' ').sort().join();
+  const integer = (value, max = 2147483647, min = 0) => Number.isInteger(value) && value >= min && value <= max;
+  const states = summary.captureStates;
+  return keys(states, 'logging streams') && Object.values(states).every(value => ['CLEAN', 'LEAK', 'INCOMPLETE'].includes(value))
+    && keys(summary.jul, 'state closed restored control workerControl records warnings errors') && ['CLEAN', 'LEAK', 'INCOMPLETE'].includes(summary.jul.state)
+    && ['closed', 'restored', 'control', 'workerControl'].every(key => typeof summary.jul[key] === 'boolean') && ['records', 'warnings', 'errors'].every(key => integer(summary.jul[key], 100000))
+    && keys(summary.wire, 'layer attempts started closed connections allClosed settingsObserved orderObserved ioAbsent logWarnings expectedBootstrapWarnings logErrors maxPost maxParts maxPartHeader maxParameters maxSwallow continueTiming listenersClosed executorPairsTerminated contextsClosed joinedThreads tempRemoved')
+    && summary.wire.layer === 'TCP_TOMCAT_MOCK_BUSINESS' && ['attempts', 'started', 'closed'].every(key => integer(summary.wire[key], 8)) && integer(summary.wire.connections, 60)
+    && ['listenersClosed', 'executorPairsTerminated', 'contextsClosed', 'tempRemoved'].every(key => integer(summary.wire[key], 8)) && integer(summary.wire.joinedThreads, 100)
+    && ['allClosed', 'settingsObserved', 'orderObserved', 'ioAbsent'].every(key => typeof summary.wire[key] === 'boolean')
+    && ['logWarnings', 'expectedBootstrapWarnings', 'logErrors'].every(key => integer(summary.wire[key], 100000)) && summary.wire.expectedBootstrapWarnings <= summary.wire.logWarnings
+    && ['maxPost', 'maxParts', 'maxPartHeader', 'maxParameters', 'maxSwallow'].every(key => integer(summary.wire[key], 2147483647, -1))
+    && ['UNKNOWN', 'IMMEDIATELY', 'ON_REQUEST_BODY_READ', 'ALWAYS'].includes(summary.wire.continueTiming)
+    && keys(summary.wireDiagnostic, 'stage failureStage expectedStatus observedStatus category line')
+    && ['stage', 'failureStage'].every(key => integer(summary.wireDiagnostic[key], 8)) && integer(summary.wireDiagnostic.category, 5) && integer(summary.wireDiagnostic.line, 10000)
+    && ['expectedStatus', 'observedStatus'].every(key => summary.wireDiagnostic[key] === 0 || integer(summary.wireDiagnostic[key], 599, 100))
+    && keys(summary.wireCoverage, 'boundaries replays framing expects bootstrapFailures julControls frameOutcomes frameReached frameDownstream frameReads expectInterim')
+    && ['boundaries', 'replays', 'framing', 'expects', 'bootstrapFailures', 'julControls'].every(key => integer(summary.wireCoverage[key], 60))
+    && Array.isArray(summary.wireCoverage.frameOutcomes) && summary.wireCoverage.frameOutcomes.length <= 7
+    && summary.wireCoverage.frameOutcomes.every(status => status === 0 || integer(status, 599, 400))
+    && Array.isArray(summary.wireCoverage.frameReached) && summary.wireCoverage.frameReached.length === summary.wireCoverage.frameOutcomes.length && summary.wireCoverage.frameReached.every(value => typeof value === 'boolean')
+    && Array.isArray(summary.wireCoverage.frameDownstream) && summary.wireCoverage.frameDownstream.length === summary.wireCoverage.frameOutcomes.length && summary.wireCoverage.frameDownstream.every(value => typeof value === 'boolean')
+    && Array.isArray(summary.wireCoverage.frameReads) && summary.wireCoverage.frameReads.length === summary.wireCoverage.frameOutcomes.length && summary.wireCoverage.frameReads.every(value => integer(value, 262145))
+    && Array.isArray(summary.wireCoverage.expectInterim) && summary.wireCoverage.expectInterim.length <= 2 && summary.wireCoverage.expectInterim.every(value => typeof value === 'boolean');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);

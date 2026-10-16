@@ -2,6 +2,8 @@ package com.Guimero.GestionTotal;
 
 import com.Guimero.GestionTotal.Security.DatabaseUserDetailsService;
 import com.Guimero.GestionTotal.Security.JwtService;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterHeaders;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterConfiguration;
 import com.Guimero.GestionTotal.Security.RateLimiting.AuthenticatedRateLimitFilter;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitFilter;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
@@ -44,6 +46,7 @@ import java.util.UUID;
 
 @Configuration
 @EnableMethodSecurity
+@org.springframework.context.annotation.Import(HttpPerimeterConfiguration.class)
 public class SecurityConfig {
 
     @Bean
@@ -76,11 +79,13 @@ public class SecurityConfig {
             ObjectMapper objectMapper,
             RateLimitProperties rateLimitProperties,
             RateLimitService rateLimitService,
-            RateLimitRouteResolver rateLimitRouteResolver
+            RateLimitRouteResolver rateLimitRouteResolver,
+            HttpPerimeterHeaders perimeterHeaders
     ) throws Exception {
         http
                 .csrf(csrf -> csrf.disable())
                 .cors(Customizer.withDefaults())
+                .headers(headers -> headers.addHeaderWriter(perimeterHeaders))
                 .sessionManagement(session -> session.sessionCreationPolicy(
                         SessionCreationPolicy.STATELESS
                 ))

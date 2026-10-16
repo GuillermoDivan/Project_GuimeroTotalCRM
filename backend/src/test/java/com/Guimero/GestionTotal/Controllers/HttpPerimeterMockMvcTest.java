@@ -7,6 +7,7 @@ import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Exceptions.*;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.*;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.*;
 import com.Guimero.GestionTotal.Security.RateLimiting.*;
 import com.Guimero.GestionTotal.Services.*;
 import com.Guimero.GestionTotal.Services.Interfaces.*;
@@ -66,6 +67,10 @@ public class HttpPerimeterMockMvcTest {
     private static final String ORIGIN = "http://configured.example.invalid:4300";
     private static final UUID ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
     private static final AtomicInteger PERFORMED = new AtomicInteger();
+    private static final AtomicInteger POLICY_PERFORMED = new AtomicInteger();
+    private static int policyFailureOrdinal, policyExpectedStatus, policyObservedStatus;
+    private static int policyFailureCategory, policyFailureLine;
+    private static int policyReplayMask;
     private static ConfigurableApplicationContext observed;
     private static List<Lifecycle> schedulers = List.of();
     private static boolean ioAbsent;
@@ -75,6 +80,8 @@ public class HttpPerimeterMockMvcTest {
     @Autowired ObjectMapper json;
     @Autowired ConfigurableApplicationContext context;
     @Autowired FilterChainProxy security;
+    @Autowired org.springframework.boot.web.servlet.FilterRegistrationBean<HttpPerimeterFilter> httpPerimeterRegistration;
+    @Autowired CorsFilter corsFilter;
     @MockitoBean AuthService auth;
     @MockitoBean EmailVerificationService verification;
     @MockitoBean IUserService users;
@@ -89,16 +96,35 @@ public class HttpPerimeterMockMvcTest {
     @RestController
     public static class MappingSeams {
         static final AtomicInteger calls = new AtomicInteger();
+        static Map<String, String[]> expectedParameters = Map.of();
         @RequestMapping(value = {"/swagger-ui/index.html", "/swagger-ui.html", "/v3/api-docs", "/v3/api-docs/fixture", "/actuator/metrics", "/actuator/metrics/fixture", "/actuator/health"},
                 method = {RequestMethod.GET, RequestMethod.OPTIONS})
         public org.springframework.http.ResponseEntity<Void> seam() {
             calls.incrementAndGet(); return org.springframework.http.ResponseEntity.noContent().header("X-CRM-Test-Layer", "MOCKMVC_AUTHORIZATION_SEAM").build();
+        }
+        @RequestMapping(value = "/api/auth/login/replay", method = {RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
+        public org.springframework.http.ResponseEntity<Void> replay(jakarta.servlet.http.HttpServletRequest request) throws Exception {
+            policyReplayMask = 0;
+            var same = request.getParameterValues("same");
+            if (same != null) for (var value : same) {
+                if ("query".equals(value)) policyReplayMask |= 1;
+                if ("body".equals(value)) policyReplayMask |= 2;
+                if ("second".equals(value)) policyReplayMask |= 4;
+            }
+            if ("é".equals(request.getParameter("encoded"))) policyReplayMask |= 8;
+            for (var entry : expectedParameters.entrySet()) require(Arrays.equals(entry.getValue(), request.getParameterValues(entry.getKey())));
+            require(request.getParameterMap().size() == expectedParameters.size());
+            if (Objects.toString(request.getContentType(), "").startsWith("multipart/")) {
+                require(request.getParts().size() == 2 && request.getPart("file").getSize() == 5);
+            }
+            return org.springframework.http.ResponseEntity.noContent().header("X-CRM-Test-Layer", "SERVLET_REPLAY_SEAM").build();
         }
     }
     @BeforeEach void setup() {
         point = "SETUP";
         c = new PrivacyCase();
         mvc = MockMvcBuilders.webAppContextSetup((org.springframework.web.context.WebApplicationContext) context)
+                .addFilters(httpPerimeterRegistration.getFilter(), new org.springframework.boot.web.servlet.filter.OrderedFormContentFilter())
                 .apply(org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity()).build();
         require("classpath:/application.properties".equals(System.getProperty("spring.config.location")));
         observed = context; MappingSeams.calls.set(0);
@@ -118,6 +144,7 @@ public class HttpPerimeterMockMvcTest {
             int headers = position(chain, HeaderWriterFilter.class), cors = position(chain, CorsFilter.class), pre = position(chain, RateLimitFilter.class);
             int bearer = position(chain, BearerTokenAuthenticationFilter.class), post = position(chain, AuthenticatedRateLimitFilter.class), authorization = position(chain, AuthorizationFilter.class);
             require(headers < cors && cors < pre && pre < bearer && bearer < post && post < authorization);
+            require(chain.get(cors) == corsFilter && httpPerimeterRegistration.getFilter().corsFilter() == corsFilter);
         }
     }
     private int position(List<jakarta.servlet.Filter> chain, Class<?> type) {
@@ -125,15 +152,108 @@ public class HttpPerimeterMockMvcTest {
         for (int i = 0; i < chain.size(); i++) if (type.isInstance(chain.get(i))) return i;
         throw new AssertionError("PERIMETER_CHAIN_MISSING");
     }
-    @AfterEach void cleanup() { if (c != null) c.close(); }
+    @AfterEach void cleanup() { MappingSeams.expectedParameters = Map.of(); if (c != null) c.close(); }
     public static Map<String, Object> stats() {
         return Map.of("performed", PERFORMED.get(), "ceiling", 35, "contextsClosed", observed != null && !observed.isActive(),
                 "schedulersStopped", schedulers.stream().noneMatch(Lifecycle::isRunning), "schedulerCount", schedulers.size(), "ioBeansAbsent", ioAbsent,
                 "layer", "MOCKMVC_SECURITY_COMPONENT_WITH_AUTHORIZATION_SEAMS");
     }
+    public static Map<String, Object> policyStats() {
+        var result = new HashMap<>(stats()); result.put("performed", POLICY_PERFORMED.get()); result.put("ceiling", 80);
+        result.put("layer", "MOCKMVC_POLICY_COMPONENT_WITH_REPLAY_SEAMS"); return result;
+    }
+    public static Map<String, Integer> policyDiagnostic() {
+        return Map.of("ordinal", policyFailureOrdinal, "expectedStatus", policyExpectedStatus, "observedStatus", policyObservedStatus, "category", policyFailureCategory, "line", policyFailureLine, "replayMask", policyReplayMask);
+    }
+    private MvcResult policy(MockHttpServletRequestBuilder request, int status) throws Exception {
+        require(POLICY_PERFORMED.incrementAndGet() <= 80);
+        var result = mvc.perform(request.with(value -> { value.setServerName("api-fixture.invalid"); value.setServerPort(8080); parserSettings(value); return value; })).andReturn();
+        if (result.getResponse().getStatus() != status) {
+            policyFailureOrdinal = POLICY_PERFORMED.get(); policyExpectedStatus = status; policyObservedStatus = result.getResponse().getStatus();
+            Throwable failure = result.getResolvedException();
+            for (int depth = 0; failure != null && depth < 8; depth++, failure = failure.getCause()) {
+                if (failure instanceof AssertionError) policyFailureCategory = 1;
+                else if (failure instanceof IllegalStateException) policyFailureCategory = 2;
+                else if (failure instanceof NullPointerException) policyFailureCategory = 3;
+                else if (failure instanceof jakarta.servlet.ServletException) policyFailureCategory = 4;
+                else policyFailureCategory = 5;
+                for (var frame : failure.getStackTrace()) if (frame.getClassName().startsWith("com.Guimero.GestionTotal.") && !frame.getMethodName().equals("require")) { policyFailureLine = Math.max(0, frame.getLineNumber()); break; }
+            }
+        }
+        point = "STATUS"; require(result.getResponse().getStatus() == status); headers(result, false); return result;
+    }
+    private void noAdmissionCollaborators() { verifyNoInteractions(limiter, auth, verification, users, clients, contacts, jwt, decoder, details, userRepository); }
+    @Test void b04AllApiBodyTypesAndAliasesShareTheBudget() throws Exception {
+        var paths = List.of("/api/auth/register", "/api/auth/login", "/api/auth/login/", "/api/auth/refresh", "/api/auth/logout", "/api/auth/verify-email", "/api/auth/resend-verification",
+                "/api/users", "/api/companies", "/api/clients", "/api/tasks", "/api/contact-message", "/api/users/fixture", "/api/companies/fixture", "/api/clients/fixture", "/api/tasks/fixture", "/api/unknown");
+        var types = Arrays.asList(null, "application/json", "application/problem+json", "application/x-www-form-urlencoded", "multipart/form-data; boundary=fixture", "application/octet-stream", "text/plain");
+        var payload = (c.body + "x".repeat(262144)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        for (int i = 0; i < paths.size(); i++) {
+            var request = request(i < 12 ? org.springframework.http.HttpMethod.POST : org.springframework.http.HttpMethod.PUT, paths.get(i)).content(payload);
+            if (types.get(i % types.size()) != null) request.contentType(types.get(i % types.size()));
+            policy(role(request, i % 3 == 0 ? null : i % 3 == 1 ? "USER" : "ADMIN"), 413);
+        }
+        for (String method : List.of("GET", "DELETE", "PATCH", "HEAD")) policy(request(org.springframework.http.HttpMethod.valueOf(method), "/api/unknown").content(payload), 413);
+        noAdmissionCollaborators();
+    }
+    @Test void b05CorsAndAdmissionPrecedenceIsExplicit() throws Exception {
+        var processed = new AtomicInteger(); var processor = new org.springframework.web.cors.DefaultCorsProcessor();
+        corsFilter.setCorsProcessor((configuration, request, response) -> { processed.incrementAndGet(); return processor.processRequest(configuration, request, response); });
+        try {
+            var payload = new byte[262145];
+            rejectedCors(policy(post("/api/contact-message").content(payload).header("Origin", "http://foreign.example.invalid"), 403));
+            rejectedCors(policy(origin(options("/api/users")).content(payload).header("Access-Control-Request-Method", "TRACE"), 403));
+            policy(origin(options("/api/users")).content(payload).header("Access-Control-Request-Method", "GET"), 200);
+            var accepted = policy(origin(post("/api/contact-message")).content(payload), 413); cors(accepted);
+            policy(post("/api/contact-message").header("Origin", "http://api-fixture.invalid:8080").content(payload), 413);
+            require(processed.get() == 5); noAdmissionCollaborators();
+            for (String role : Arrays.asList(null, "USER", "ADMIN")) policy(role(options("/actuator/metrics").content(payload), role), role == null ? 401 : role.equals("USER") ? 403 : 204);
+            require(processed.get() == 8); noAdmissionCollaborators();
+        } finally { corsFilter.setCorsProcessor(new org.springframework.web.cors.DefaultCorsProcessor()); }
+    }
+    @Test void b06OversizeStopsBeforeRateAuthenticationAndBusiness() throws Exception {
+        doThrow(new RateLimitExceededException(7)).when(limiter).checkGlobal("application-global");
+        c.registry.register(PrivacyCanaries.Kind.ACCESS, "fixture-invalid-token");
+        policy(origin(post("/api/contact-message")).header("Authorization", "Bearer fixture-invalid-token").content(new byte[262145]), 413); noAdmissionCollaborators();
+        var limited = policy(origin(body(post("/api/contact-message"), contact())), 429); retry(limited, 7); finalizePre();
+        reset(limiter); when(limiter.modeFor("application")).thenReturn(RateLimitProperties.Mode.ENFORCE); when(limiter.enter(RateLimitProperties.Mode.ENFORCE)).thenReturn(true);
+        when(contacts.create(any())).thenReturn(new ContactResponseDTO(ID, "Fixture", c.email, null, "Consulta", c.body, null));
+        policy(origin(body(post("/api/contact-message"), contact())), 201); verify(contacts).create(any());
+        when(decoder.decode("fixture-invalid-token")).thenThrow(new BadJwtException("Invalid fixture"));
+        policy(get("/api/users").header("Authorization", "Bearer fixture-invalid-token"), 401); verify(decoder).decode("fixture-invalid-token");
+    }
+    @Test void b08RealFormFilterCannotReadBeyondBudgetBeforeSecurity() throws Exception {
+        for (String method : List.of("POST", "PUT", "PATCH", "DELETE")) {
+            policy(request(org.springframework.http.HttpMethod.valueOf(method), "/api/auth/login/replay").contentType("application/x-www-form-urlencoded").content(new byte[262145]), 413);
+        }
+        policy(post("/api/auth/login/replay").contentType("multipart/form-data; boundary=fixture").content(new byte[262145]), 413); noAdmissionCollaborators();
+        MappingSeams.expectedParameters = Map.of("same", new String[]{"query", "body", "second"}, "encoded", new String[]{"é"});
+        for (String method : List.of("POST", "PUT", "PATCH", "DELETE")) {
+            var r = policy(role(request(org.springframework.http.HttpMethod.valueOf(method), "/api/auth/login/replay?same=query").contentType("application/x-www-form-urlencoded").characterEncoding("UTF-8").content("same=body&same=second&encoded=%C3%A9")
+                    .with(value -> {
+                        // Builder parses form eagerly. A drained native Tomcat request exposes query only.
+                        require(Arrays.equals(value.getParameterValues("same"), new String[]{"query", "body", "second"}));
+                        require("é".equals(value.getParameter("encoded")));
+                        value.removeAllParameters(); value.addParameter("same", "query"); return value;
+                    }), "USER"), 204);
+            require("SERVLET_REPLAY_SEAM".equals(r.getResponse().getHeader("X-CRM-Test-Layer")));
+        }
+        MappingSeams.expectedParameters = Map.of("field", new String[]{"value"});
+        var multipart = "--fixture\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue\r\n--fixture\r\nContent-Disposition: form-data; name=\"file\"; filename=\"fixture.txt\"\r\n\r\nbytes\r\n--fixture--\r\n";
+        var r = policy(post("/api/auth/login/replay").contentType("multipart/form-data; boundary=fixture").content(multipart), 204);
+        require("SERVLET_REPLAY_SEAM".equals(r.getResponse().getHeader("X-CRM-Test-Layer")));
+    }
+    @Test void b16BackendHeadersExcludeDocsHtmlAndOpenApiFromCsp() throws Exception {
+        for (String path : List.of("/swagger-ui/index.html", "/swagger-ui.html", "/v3/api-docs", "/actuator/metrics", "/actuator/health")) policy(role(get(path), "ADMIN"), 204);
+        for (String context : List.of("", "/api")) {
+            policy(get(context + "/swagger-ui/index.html").contextPath(context).servletPath("/swagger-ui/index.html").content(new byte[262145]), 204);
+            policy(post(context + "/api/contact-message").contextPath(context).servletPath("/api/contact-message").content(new byte[262145]), 413);
+        }
+        noBusiness();
+    }
     private MvcResult perform(MockHttpServletRequestBuilder request, int status) throws Exception {
         require(PERFORMED.incrementAndGet() <= 35);
-        var result = mvc.perform(request.with(value -> { value.setServerName("api-fixture.invalid"); value.setServerPort(8080); return value; })).andReturn();
+        var result = mvc.perform(request.with(value -> { value.setServerName("api-fixture.invalid"); value.setServerPort(8080); parserSettings(value); return value; })).andReturn();
         point = "STATUS"; require(result.getResponse().getStatus() == status); headers(result, false); return result;
     }
     private MockHttpServletRequestBuilder origin(MockHttpServletRequestBuilder request) { return request.header("Origin", ORIGIN); }
@@ -146,7 +266,8 @@ public class HttpPerimeterMockMvcTest {
         var response = result.getResponse();
         require("nosniff".equals(response.getHeader("X-Content-Type-Options")) && "DENY".equals(response.getHeader("X-Frame-Options")) && "0".equals(response.getHeader("X-XSS-Protection")));
         require("no-cache, no-store, max-age=0, must-revalidate".equals(response.getHeader("Cache-Control")) && "no-cache".equals(response.getHeader("Pragma")) && "0".equals(response.getHeader("Expires")));
-        require(response.getHeader("Content-Security-Policy") == null && response.getHeader("Content-Security-Policy-Report-Only") == null);
+        require(HttpPerimeterPaths.isApi(result.getRequest()) ? HttpPerimeterHeaders.API_CSP.equals(response.getHeader("Content-Security-Policy")) : response.getHeader("Content-Security-Policy") == null);
+        require("no-referrer".equals(response.getHeader("Referrer-Policy")) && response.getHeader("Content-Security-Policy-Report-Only") == null);
         if (!secure) require(response.getHeader("Strict-Transport-Security") == null);
         else require("max-age=31536000;includeSubDomains".equals(Objects.toString(response.getHeader("Strict-Transport-Security"), "").replace(" ", "")));
     }
@@ -233,9 +354,12 @@ public class HttpPerimeterMockMvcTest {
         when(users.getAll(any())).thenReturn(new PageResponseDTO<>(List.of(), 0, 10, 0, 0));
         for (boolean secure : List.of(false, true)) {
             require(PERFORMED.incrementAndGet() <= 35);
-            var r = mvc.perform(role(origin(get("/api/users").secure(secure)), "USER").with(value -> { value.setServerName("api-fixture.invalid"); value.setServerPort(8080); return value; })).andReturn();
+            var r = mvc.perform(role(origin(get("/api/users").secure(secure)), "USER").with(value -> { value.setServerName("api-fixture.invalid"); value.setServerPort(8080); parserSettings(value); return value; })).andReturn();
             point = "STATUS"; require(r.getResponse().getStatus() == 200); headers(r, secure); cors(r); handler(r, UserController.class);
         }
         verify(users, times(2)).getAll(any());
+    }
+    private static void parserSettings(jakarta.servlet.http.HttpServletRequest request) {
+        ReplayParserSettings.from(new org.apache.catalina.connector.Connector(), new jakarta.servlet.MultipartConfigElement("", 1048576, 10485760, 0)).attach(request);
     }
 }

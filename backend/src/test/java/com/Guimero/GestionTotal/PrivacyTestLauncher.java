@@ -21,6 +21,39 @@ public final class PrivacyTestLauncher {
     private static String key(Selection selection) { return selection.className() + "#" + selection.method(); }
     static List<Selection> perimeterSelections(String mode) {
         String base = "com.Guimero.GestionTotal.";
+        if (mode.equals("perimeter-lifecycle")) return List.of(
+                new Selection("B24", base + "HttpPerimeterLifecycleTest", "b24NativeCatalinaHomeRecreationIsBoundToOwnBases"),
+                new Selection("B25", base + "HttpPerimeterLifecycleTest", "b25ErrorRemovesOnlyOwnCspValuesInEitherOrder"));
+        if (mode.equals("perimeter-contract-edge")) return List.of(
+                new Selection("B22", base + "HttpPerimeterContractWireTest", "b22ParserFailuresRespectNativeLimitsWithLargerBodyBudget"),
+                new Selection("B23", base + "HttpPerimeterContractWireTest", "b23PathsLazyFirewallResetErrorAndAsyncHaveRealScopes"));
+        if (mode.equals("perimeter-contract-wire")) return List.of(
+                new Selection("B20", base + "HttpPerimeterContractWireTest", "b20MultipartBudgetMatchesNativeBothAccessOrders"),
+                new Selection("B21", base + "HttpPerimeterContractWireTest", "b21MultipartFieldsCharsetReadersAndFilenameMatchNative"));
+        if (mode.equals("perimeter-body-wire")) return List.of(
+                new Selection("B09", base + "HttpPerimeterBodyWireTest", "b09FixedLengthBoundaryOverLoopback"),
+                new Selection("B10", base + "HttpPerimeterBodyWireTest", "b10ChunkedBoundaryOverLoopback"));
+        if (mode.equals("perimeter-replay-wire")) return List.of(
+                new Selection("B11", base + "HttpPerimeterBodyWireTest", "b11MalformedFramingRemainsAConnectorOutcome"),
+                new Selection("B12", base + "HttpPerimeterBodyWireTest", "b12OwnedServerAndResourcesCloseWithoutResidue"));
+        if (mode.equals("perimeter-policy-mvc")) return List.of(
+                new Selection("B04", base + "Controllers.HttpPerimeterMockMvcTest", "b04AllApiBodyTypesAndAliasesShareTheBudget"),
+                new Selection("B05", base + "Controllers.HttpPerimeterMockMvcTest", "b05CorsAndAdmissionPrecedenceIsExplicit"),
+                new Selection("B06", base + "Controllers.HttpPerimeterMockMvcTest", "b06OversizeStopsBeforeRateAuthenticationAndBusiness"),
+                new Selection("B08", base + "Controllers.HttpPerimeterMockMvcTest", "b08RealFormFilterCannotReadBeyondBudgetBeforeSecurity"),
+                new Selection("B16", base + "Controllers.HttpPerimeterMockMvcTest", "b16BackendHeadersExcludeDocsHtmlAndOpenApiFromCsp"));
+        if (mode.equals("perimeter-body-unit")) return List.of(
+                new Selection("B01", base + "HttpPerimeterAdmissionTest", "b01DeclaredOversizeRejectsBeforeReadAndChain"),
+                new Selection("B02", base + "HttpPerimeterAdmissionTest", "b02UnknownLengthBudgetIsCumulativeAndBounded"),
+                new Selection("B03", base + "HttpPerimeterAdmissionTest", "b03ReplayedBodyPreservesOriginalJson"),
+                new Selection("B07", base + "HttpPerimeterAdmissionTest", "b07RejectionHasExactSafeApiErrorAndNoLeak"),
+                new Selection("B13", base + "HttpPerimeterAdmissionTest", "b13PropertyBoundsFailBeforeResourceInitialization"),
+                new Selection("B14", base + "HttpPerimeterAdmissionTest", "b14LookupPathsRespectContextServletAndSegmentBoundaries"),
+                new Selection("B15", base + "HttpPerimeterAdmissionTest", "b15HeadersUseLogicalApiResponseScope"),
+                new Selection("B17", base + "HttpPerimeterAdmissionTest", "b17LazyFirewallRejectionIsHandledBeforeAdmission"),
+                new Selection("B18", base + "HttpPerimeterAdmissionTest", "b18MultipartFieldsSurviveLaterReadersAndCharset"),
+                new Selection("B19", base + "HttpPerimeterAdmissionTest", "b19MultipartRespectsCombinedParameterBudget"),
+                new Selection("B26", base + "HttpPerimeterAdmissionTest", "b26ZeroBulkThenEofRetainsPartialReplay"));
         if (mode.equals("perimeter-config")) return List.of(
                 new Selection("P01", base + "SecurityConfigTest", "corsConfigurationAllowsLocalOriginsAndExpectedMethods"),
                 new Selection("P02", base + "HttpPerimeterConfigTest", "p02LocalPatternsAndAdversaries"),
@@ -36,6 +69,7 @@ public final class PrivacyTestLauncher {
     }
     private static String failureCode(Throwable failure, int depth) {
         if (failure == null || depth > 16) return "FAIL";
+        if (failure instanceof HttpPerimeterWireFixture.Failure wire) return "FAIL_" + wire.code.name();
         if (failure.getMessage() != null && Set.of("PERIMETER_SETUP", "PERIMETER_CHAIN", "PERIMETER_STATUS", "PERIMETER_HEADERS", "PERIMETER_CORS", "PERIMETER_HANDLER", "PERIMETER_ERROR_BODY").contains(failure.getMessage())) return "FAIL_" + failure.getMessage();
         if (failure instanceof PrivacyCase.Rejection rejection) return "FAIL_" + rejection.code.name();
         for (var item : failure.getSuppressed()) { String code = failureCode(item, depth + 1); if (!code.equals("FAIL")) return code; }
@@ -47,7 +81,7 @@ public final class PrivacyTestLauncher {
             for (int i = 0; i < METHODS.size(); i++) list.add(new Selection("D%02d".formatted(i + 1), PrivacyCanaryTest.class.getName(), METHODS.get(i)));
             return List.copyOf(list);
         }
-        boolean perimeter = mode.equals("perimeter-config") || mode.equals("perimeter-mvc");
+        boolean perimeter = mode.equals("perimeter-config") || mode.equals("perimeter-mvc") || mode.equals("perimeter-body-unit") || mode.equals("perimeter-policy-mvc") || isWire(mode);
         if (!perimeter && !Set.of("auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics").contains(mode)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
         try (var stream = PrivacyTestLauncher.class.getResourceAsStream("/privacy-selectors.json")) {
             var node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(stream).get(mode.equals("conflicts") ? "auth-mail" : mode.equals("wire-framing") ? "wire-components" : mode);
@@ -129,6 +163,7 @@ public final class PrivacyTestLauncher {
         Outcome outcome = new Outcome(0, 1, 0, false, false);
         boolean safe = false;
         PrivacyLogCapture logs = null;
+        PerimeterJulCapture jul = null;
         String mode = "detector";
         List<Selection> selections = List.of();
         Map<String, String> results = new LinkedHashMap<>();
@@ -136,15 +171,16 @@ public final class PrivacyTestLauncher {
             capture.installSystemStreams();
             if (args.length > 1) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
             String requested = args.length == 0 ? "detector" : args[0];
-            if (!Set.of("detector", "auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics", "perimeter-config", "perimeter-mvc").contains(requested)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
+            if (!Set.of("detector", "auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics", "perimeter-config", "perimeter-mvc", "perimeter-body-unit", "perimeter-policy-mvc", "perimeter-body-wire", "perimeter-replay-wire", "perimeter-contract-wire", "perimeter-contract-edge", "perimeter-lifecycle").contains(requested)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
             if (requested.startsWith("perimeter-")) PrivacyCase.require("classpath:/application.properties".equals(System.getProperty("spring.config.location")));
             mode = requested; selections = manifest(mode);
             QaBoundary.requireFixtureLayer("default");
             if (!mode.equals("detector")) logs = new PrivacyLogCapture();
+            if (isWire(mode)) jul = new PerimeterJulCapture();
             outcome = executeSelections(selections, null, false, results);
         } catch (Throwable failure) { outcome = new Outcome(0, 1, 0, false, false); }
         finally {
-            try { if (logs != null) logs.close(); capture.close(); safe = capture.safeForPublication() && (logs == null || logs.safeForPublication()); }
+            try { if (jul != null) jul.close(); if (logs != null) logs.close(); capture.close(); safe = capture.safeForPublication() && (logs == null || logs.safeForPublication()) && (jul == null || jul.safe()); }
             catch (Throwable failure) { safe = false; }
         }
         boolean passed = !outcome.rejected() && safe;
@@ -155,15 +191,46 @@ public final class PrivacyTestLauncher {
         summary.put("closed", outcome.complete()); summary.put("captureSafe", safe); summary.put("passed", passed);
         if (!mode.equals("detector")) summary.put("cases", selections.stream().map(selection -> Map.of("id", selection.id(), "className", selection.className(), "method", selection.method(), "status", results.getOrDefault(selection.id(), "MISSING"))).toList());
         if (mode.equals("runtime-diagnostics")) summary.put("component", PrivacyRuntimeDiagnosticsTest.component());
-        if (mode.equals("perimeter-mvc")) {
+        if (mode.equals("perimeter-policy-mvc")) summary.put("policyDiagnostic", com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest.policyDiagnostic());
+        if (isWire(mode)) {
             var registry = new PrivacyCanaries();
             summary.put("captureStates", Map.of("streams", capture.evaluateOperation(registry).state().name(), "logging", logs == null ? "INCOMPLETE" : logs.evaluateOperation(registry).state().name()));
-            var stats = com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest.stats(); summary.put("perimeter", stats);
-            passed &= Boolean.TRUE.equals(stats.get("contextsClosed")) && Boolean.TRUE.equals(stats.get("schedulersStopped")) && Boolean.TRUE.equals(stats.get("ioBeansAbsent")) && Integer.valueOf(35).equals(stats.get("performed"));
+            summary.put("jul", jul == null ? Map.of("state", "INCOMPLETE", "closed", false, "restored", false, "control", false, "workerControl", false, "records", 0, "warnings", 0, "errors", 0) : jul.summary());
+            var stats = HttpPerimeterWireFixture.stats(); var coverage = HttpPerimeterBodyWireTest.coverage();
+            summary.put("wire", stats); summary.put("wireCoverage", coverage); summary.put("wireDiagnostic", HttpPerimeterWireFixture.diagnostic());
+            boolean body = mode.equals("perimeter-body-wire");
+            if(mode.equals("perimeter-lifecycle")){
+                var lifecycle=HttpPerimeterLifecycleTest.coverage();summary.put("lifecycle",lifecycle);
+                passed &= Boolean.TRUE.equals(stats.get("allClosed"))&&Integer.valueOf(2).equals(stats.get("started"))&&Integer.valueOf(3).equals(stats.get("attempts"))&&Integer.valueOf(3).equals(stats.get("closed"))&&Integer.valueOf(4).equals(stats.get("connections"))&&Boolean.TRUE.equals(lifecycle.get("causeRecreated"))&&Boolean.TRUE.equals(lifecycle.get("initializationClosed"))&&Boolean.TRUE.equals(lifecycle.get("identityRejected"))&&Boolean.TRUE.equals(lifecycle.get("causeSubstitutionRejected"))&&Integer.valueOf(3).equals(lifecycle.get("cspCases"));
+            } else if (mode.equals("perimeter-contract-wire") || mode.equals("perimeter-contract-edge")) {
+                var contract = HttpPerimeterContractWireTest.coverage(); summary.put("contract", contract);
+                boolean edge = mode.equals("perimeter-contract-edge");
+                passed &= Boolean.TRUE.equals(stats.get("allClosed")) && Integer.valueOf(edge ? 3 : 2).equals(stats.get("started")) && Integer.valueOf(edge ? 3 : 2).equals(stats.get("listenersClosed"))
+                        && Integer.valueOf(edge ? 36 : 34).equals(stats.get("connections")) && Integer.valueOf(edge ? 7 : 17).equals(contract.get("comparisons")) && Integer.valueOf(edge ? 22 : 0).equals(contract.get("scopeChecks"))
+                        && Integer.valueOf(0).equals(contract.get("scopeFailure")) && Boolean.TRUE.equals(stats.get("settingsObserved")) && Boolean.TRUE.equals(stats.get("orderObserved")) && Boolean.TRUE.equals(stats.get("ioAbsent"))
+                        && List.of("attempts", "closed", "contextsClosed", "executorPairsTerminated", "tempRemoved").stream().allMatch(key -> Integer.valueOf(edge ? 3 : 2).equals(stats.get(key))) && ((Integer) stats.get("joinedThreads")) > 0;
+            } else {
+            passed &= Boolean.TRUE.equals(stats.get("allClosed")) && Boolean.TRUE.equals(stats.get("settingsObserved")) && Boolean.TRUE.equals(stats.get("orderObserved")) && Boolean.TRUE.equals(stats.get("ioAbsent"))
+                    && Integer.valueOf(3).equals(stats.get("started")) && Integer.valueOf(body ? 3 : 4).equals(stats.get("attempts")) && Integer.valueOf(body ? 23 : 41).equals(stats.get("connections"))
+                    && Integer.valueOf(3).equals(stats.get("listenersClosed")) && Integer.valueOf(body ? 3 : 4).equals(stats.get("contextsClosed"))
+                    && Integer.valueOf(body ? 3 : 4).equals(stats.get("executorPairsTerminated")) && Integer.valueOf(body ? 3 : 4).equals(stats.get("tempRemoved")) && ((Integer) stats.get("joinedThreads")) > 0
+                    && Integer.valueOf(body ? 12 : 11).equals(coverage.get("boundaries")) && Integer.valueOf(body ? 0 : 20).equals(coverage.get("replays"))
+                    && Integer.valueOf(body ? 0 : 7).equals(coverage.get("framing")) && Integer.valueOf(body ? 0 : 2).equals(coverage.get("expects")) && Integer.valueOf(body ? 0 : 1).equals(coverage.get("bootstrapFailures"))
+                    && Integer.valueOf(body ? 0 : 9).equals(coverage.get("julControls"));
+            }
+            summary.put("passed", passed);
+        }
+        if (mode.equals("perimeter-mvc") || mode.equals("perimeter-policy-mvc")) {
+            var registry = new PrivacyCanaries();
+            summary.put("captureStates", Map.of("streams", capture.evaluateOperation(registry).state().name(), "logging", logs == null ? "INCOMPLETE" : logs.evaluateOperation(registry).state().name()));
+            var stats = mode.equals("perimeter-mvc") ? com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest.stats() : com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest.policyStats(); summary.put("perimeter", stats);
+            passed &= Boolean.TRUE.equals(stats.get("contextsClosed")) && Boolean.TRUE.equals(stats.get("schedulersStopped")) && Boolean.TRUE.equals(stats.get("ioBeansAbsent"))
+                    && (mode.equals("perimeter-mvc") ? Integer.valueOf(35).equals(stats.get("performed")) : Integer.valueOf(52).equals(stats.get("performed")));
             summary.put("passed", passed);
         }
         try { output.println(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(summary)); }
         catch (Throwable failure) { output.println("{\"schema\":1,\"passed\":false}"); passed = false; }
         System.exit(passed ? 0 : 1);
     }
+    private static boolean isWire(String mode) { return Set.of("perimeter-body-wire", "perimeter-replay-wire", "perimeter-contract-wire", "perimeter-contract-edge", "perimeter-lifecycle").contains(mode); }
 }
