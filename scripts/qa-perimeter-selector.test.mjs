@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { root } from './qa-runtime.mjs';
 import { perimeterEntries, detector } from './qa-privacy.mjs';
 const manifestPath = 'backend/src/test/resources/privacy-selectors.json';
@@ -16,16 +16,50 @@ const prefix = source.slice(source.indexOf('  if (!modes.includes(mode))'), sour
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 const admit = new AsyncFunction('mode', 'modes', 'perimeterEntries', 'readFile', 'owned', 'path', 'root', prefix + '\nreturn count;');
 const count = (mode, data = manifest) => admit(mode, modes, perimeterEntries, async () => JSON.stringify(data), async value => value, path, root);
-test('existing manifest entries remain exactly at HEAD', () => {
-  const result = spawnSync('git', ['show', `HEAD:${manifestPath}`], { cwd: root, encoding: 'utf8', windowsHide: true });
-  assert.equal(result.status, 0); assert.equal(result.stderr, '');
-  const previous = JSON.parse(result.stdout), current = { ...manifest };
-  delete current['perimeter-body-unit']; delete current['perimeter-policy-mvc'];
-  delete current['perimeter-body-wire']; delete current['perimeter-replay-wire'];
-  delete current['perimeter-contract-wire'];
-  delete current['perimeter-contract-edge'];
-  delete current['perimeter-lifecycle'];
-  assert.deepEqual(current, previous);
+// Stable content baseline of the original eight modes / 87 ordered bindings, NOT a Git OID.
+// Normalize JSON object-key order only; retain every field, value, type and array position.
+// Never derive the expected digest from the manifest under test or the moving HEAD.
+const historicalModes = ['perimeter-config', 'perimeter-mvc', 'auth-mail', 'capture-controls',
+  'wire-components', 'runtime-admission', 'runtime-diagnostics', 'regression'];
+const historicalSha256 = '8e6ccb3c213802cee57a707f550e95900efefba74d0fb047ed6cef73ab12496c';
+const canonical = value => Array.isArray(value) ? value.map(canonical)
+  : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+const historicalBytes = data => Buffer.from(JSON.stringify(canonical(Object.fromEntries(historicalModes.map(mode => [mode, data[mode]])))), 'utf8');
+const assertHistoricalBaseline = data => assert.equal(createHash('sha256').update(historicalBytes(data)).digest('hex'), historicalSha256);
+test('historical manifest bindings match a stable closed content baseline', t => {
+  assert.deepEqual(Object.keys(manifest).sort(), [...new Set([...historicalModes, ...Object.keys(entries)])].sort());
+  assertHistoricalBaseline(manifest);
+  t.diagnostic(`historical modes=8 bindings=87 canonicalBytes=${historicalBytes(manifest).length} sha256=${historicalSha256}`);
+});
+test('historical baseline is independent of perimeter additions and JSON object formatting', () => {
+  const historicalOnly = Object.fromEntries(historicalModes.map(mode => [mode, manifest[mode]]));
+  assertHistoricalBaseline(historicalOnly); // Before adding the seven B selections.
+  assertHistoricalBaseline(manifest); // After publication, with every B selection still present.
+  const reorderedObjects = Object.fromEntries(Object.entries(historicalOnly).reverse().map(([mode, rows]) =>
+    [mode, rows.map(row => Object.fromEntries(Object.entries(row).reverse()))]));
+  assert.deepEqual(historicalBytes(reorderedObjects), historicalBytes(manifest));
+});
+test('historical baseline rejects missing extra duplicate reordered and altered complete bindings', () => {
+  for (const mode of historicalModes) {
+    const original = manifest[mode];
+    const variants = [original.slice(1), [...original, original[0]], [original[0], ...original.slice(0, -1)], [...original].reverse()];
+    for (const field of ['id', 'className', 'method']) variants.push(original.map((row, i) => i ? row : { ...row, [field]: 'changed' }));
+    variants.push(original.map((row, i) => i ? row : { ...row, extra: true }));
+    for (const rows of variants) assert.throws(() => assertHistoricalBaseline({ ...manifest, [mode]: rows }), { code: 'ERR_ASSERTION' });
+    const missingMode = { ...manifest }; delete missingMode[mode];
+    assert.throws(() => assertHistoricalBaseline(missingMode), { code: 'ERR_ASSERTION' });
+  }
+});
+test('historical content baseline catches same-size method substitutions beyond current parser checks', async () => {
+  // Non-perimeter parsers validate IDs/shape/classes/uniqueness and method syntax, not literal method bindings.
+  // Demonstrate that limitation instead of claiming rejection based only on their admitted counts.
+  for (const mode of historicalModes.filter(mode => !perimeterEntries(mode))) {
+    const changed = structuredClone(manifest), method = changed[mode][0].method;
+    changed[mode][0].method = (method[0] === 'x' ? 'y' : 'x') + method.slice(1);
+    assert.equal(historicalBytes(changed).length, historicalBytes(manifest).length);
+    assert.equal(await count(mode, changed), manifest[mode].length);
+    assert.throws(() => assertHistoricalBaseline(changed), { code: 'ERR_ASSERTION' });
+  }
 });
 test('nine exact ordered perimeter selections admitted', async () => {
   for (const [mode, size] of Object.entries(entries)) { assert.deepEqual(manifest[mode], perimeterEntries(mode)); assert.equal(await count(mode), size); }

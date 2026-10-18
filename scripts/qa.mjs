@@ -11,6 +11,7 @@ import { acquireMaven } from './maven-artifacts.mjs';
 import { PROCESS_RUNNERS_PAUSED, BROWSER_FIXTURES_PAUSED, requireRunnerPhase } from './qa-process-ownership.mjs';
 import { writeJavaArguments, probeJavaLauncher, originalJavaUnicodeVector, nativeJavaVector } from './qa-java-arguments.mjs';
 import { requireProcessEffectsActive, openControlReceiver } from './qa-process-effects.mjs';
+import { requireBusinessApiRuntime, parseBusinessManifest } from './qa-business.mjs';
 import { root, backend, frontend, cache, windows, hash, shaFile, exists, owned, json, treeDigest, sourceSnapshot,
   environment, Processes, OriginalOutputCapture, parseIdentity, freePorts, wrapper, wrapperHome, mavenArgs, javaPreflight, nodePreflight, mavenPreflight, privacyGate, guardToolPaths, guardedPathSync, validateEvidence, command, safeLine } from './qa-runtime.mjs';
 
@@ -25,13 +26,20 @@ export const pureJavaMethods = Object.freeze({
   QaReportGateTest: Object.freeze(['exactInheritedInventoryAdmitted', 'skipsRejected', 'duplicatedIdentitiesRejected', 'missingAndZeroReportsRejected', 'staleReportsRejected']),
   QaBoundaryTest: Object.freeze(['runtimeAndEmptySessionDoNotOpenApp', 'fixtureHoldCannotBeBypassed']),
 });
+export const businessControlJavaMethods = Object.freeze({
+  BusinessApiContractTest: Object.freeze(['exactManifestBindsThreeMethodsNotRequests', 'alteredIdentityFieldsOrderAndTypesRejected',
+    'missingExtraDuplicateAndTrailingJsonRejected', 'exactSuccessfulTerminalsAcceptedOnlyAsTechnicalOutcome',
+    'zeroMissingExtraDuplicateAndForeignTerminalsRejected', 'failSkipAbortNeverBecomeAccepted',
+    'incompletePlanContainerFailureAndRerunStayRejected', 'nullObservationDoesNotManufactureSuccess']),
+});
 // Internal raw XML is private diagnostic evidence, NOT an export-safe report. Capture before the next Maven initialize.
-export async function preservePureJavaReports(reports, destination, startedAt, endedAt) {
-  const names = Object.keys(pureJavaMethods).map(name => `TEST-com.Guimero.GestionTotal.${name}.xml`).sort();
+export async function preservePureJavaReports(reports, destination, startedAt, endedAt, inventory = pureJavaMethods) {
+  if (inventory !== pureJavaMethods && inventory !== businessControlJavaMethods) throw new Error('Closed pure Java inventory only');
+  const names = Object.keys(inventory).map(name => `TEST-com.Guimero.GestionTotal.${name}.xml`).sort();
   const actual = (await readdir(await owned(reports))).filter(name => name.endsWith('.xml')).sort();
   if (JSON.stringify(actual) !== JSON.stringify(names)) throw new Error('Pure selector XML inventory missing/extra');
   const files = [];
-  for (const [name, methods] of Object.entries(pureJavaMethods)) {
+  for (const [name, methods] of Object.entries(inventory)) {
     const file = `TEST-com.Guimero.GestionTotal.${name}.xml`, source = await owned(path.join(reports, file));
     const mtimeMs = (await stat(source)).mtimeMs, bytes = await readFile(source), xml = bytes.toString('utf8');
     if (mtimeMs < startedAt || mtimeMs > endedAt) throw new Error('Pure selector stale/out-of-window XML');
@@ -42,13 +50,13 @@ export async function preservePureJavaReports(reports, destination, startedAt, e
       return { name: attributes.match(/\bname="([^"]+)"/)?.[1], classname: attributes.match(/\bclassname="([^"]+)"/)?.[1] };
     });
     if (attr('tests') !== methods.length || ['errors', 'failures', 'skipped'].some(key => attr(key) !== 0)
-      || /<(?:failure|error|skipped)\b/.test(xml) || cases.some(test => test.classname !== `com.Guimero.GestionTotal.${name}`)
+      || /<(?:failure|error|skipped|flakyFailure|flakyError|rerunFailure|rerunError)\b/.test(xml) || cases.some(test => test.classname !== `com.Guimero.GestionTotal.${name}`)
       || JSON.stringify(cases.map(test => test.name).sort()) !== JSON.stringify([...methods].sort())) throw new Error('Pure selector wrong count/method/failed/skipped XML');
     files.push({ file, sha256: hash(bytes), mtimeMs, cases: cases.map(test => `${test.classname}#${test.name}`).sort(), bytes });
   }
   await mkdir(await owned(destination)); // Fresh run only; never overwrite evidence from another selector.
   for (const file of files) await writeFile(await owned(path.join(destination, file.file)), file.bytes, { flag: 'wx' });
-  const evidence = { schema: 1, scope: 'fixed19-private-raw-XML-not-export-safe', startedAt, endedAt,
+  const evidence = { schema: 1, scope: inventory === businessControlJavaMethods ? 'fixed8-business-controls-private-raw-XML-not-export-safe' : 'fixed19-private-raw-XML-not-export-safe', startedAt, endedAt,
     tests: files.reduce((total, file) => total + file.cases.length, 0), failures: 0, errors: 0, skipped: 0,
     directory: path.relative(root, destination), files: files.map(({ bytes, ...file }) => file) };
   await writeFile(await owned(path.join(destination, 'selector.json')), JSON.stringify(evidence, null, 2) + '\n', { flag: 'wx' });
@@ -56,7 +64,7 @@ export async function preservePureJavaReports(reports, destination, startedAt, e
 }
 // Explicitly allowed during hold: bounded compiler / FIXED pure JUnit selection. Never routes to Processes/app.
 export async function pureJava(mode, javaHome, evidence = {}) {
-  if (!['compile', 'test', 'diagnose', 'classpath', 'privacy-classpath'].includes(mode) || !javaHome) throw new Error('Pure Java requires a fixed compiler/unit mode and existing JDK21');
+  if (!['compile', 'test', 'diagnose', 'classpath', 'privacy-classpath', 'business-test'].includes(mode) || !javaHome) throw new Error('Pure Java requires a fixed compiler/unit mode and existing JDK21');
   guardToolPaths();
   await mkdir(await owned(cache), { recursive: true });
   const settings = await owned(path.join(cache, 'settings.xml'));
@@ -71,9 +79,10 @@ export async function pureJava(mode, javaHome, evidence = {}) {
   env.TEMP = env.TMP = env.TMPDIR = jvmTmp;
   const java = path.join(javaHome, 'bin', windows ? 'java.exe' : 'java');
   evidence.launcher = probeJavaLauncher(java, env);
-  const fixedSelector = 'QaProcessCloseTest,QaJavaArgumentsTest,QaReportGateTest,QaBoundaryTest#runtimeAndEmptySessionDoNotOpenApp+fixtureHoldCannotBeBypassed';
+  const fixedSelector = mode === 'business-test' ? `BusinessApiContractTest#${businessControlJavaMethods.BusinessApiContractTest.join('+')}`
+    : 'QaProcessCloseTest,QaJavaArgumentsTest,QaReportGateTest,QaBoundaryTest#runtimeAndEmptySessionDoNotOpenApp+fixtureHoldCannotBeBypassed';
   const compiling = ['compile', 'classpath', 'privacy-classpath'].includes(mode);
-  const args = mavenArgs([...(mode === 'privacy-classpath' ? ['--offline'] : []), compiling ? 'test-compile' : 'test', `-Djava.io.tmpdir=${jvmTmp}`,
+  const args = mavenArgs([...(['privacy-classpath', 'business-test'].includes(mode) ? ['--offline'] : []), compiling ? 'test-compile' : 'test', `-Djava.io.tmpdir=${jvmTmp}`,
     ...(compiling ? ['-DskipTests'] : [`-Dtest=${fixedSelector}`]), ...(mode === 'diagnose' ? ['-X'] : []),
     ...(['classpath', 'privacy-classpath'].includes(mode) ? ['org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath', '-DincludeScope=test', '-DexcludeArtifactIds=spring-dotenv', '-Dmdep.outputFile=target/qa-classpath.txt'] : [])]);
   const adapted = command(wrapper().executable, args);
@@ -92,21 +101,22 @@ export async function pureJava(mode, javaHome, evidence = {}) {
   }
   if (compiling) { console.log('Pure Java test-compile completed; NO tests/PASS inferred'); return 0; }
   const reports = path.join(backend, 'target', 'surefire-reports');
-  evidence.selector = await preservePureJavaReports(reports, path.join(tmp, 'selector-xml'), startedAt, endedAt);
+  evidence.selector = await preservePureJavaReports(reports, path.join(tmp, 'selector-xml'), startedAt, endedAt,
+    mode === 'business-test' ? businessControlJavaMethods : pureJavaMethods);
   evidence.diagnostic = path.relative(root, diagnostic);
   console.log(`Pure Java fixed selector tests=${evidence.selector.tests} failures=0 errors=0 skipped=0 XML=${evidence.selector.directory} (private; not default/coverage/native acceptance)`);
   return 0;
 }
 export function options(args) {
   const result = { command: args.shift() ?? 'preflight', javaHome: process.env.JAVA_HOME, downloads: false };
-  if (!['preflight', 'prepare', 'backend', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'all', 'snapshot', 'docker-probe', 'tooling-tests', 'privacy-backend'].includes(result.command)) throw new Error('Unknown closed layer');
+  if (!['preflight', 'prepare', 'backend', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'all', 'snapshot', 'docker-probe', 'tooling-tests', 'privacy-backend', 'business-api'].includes(result.command)) throw new Error('Unknown closed layer');
   while (args.length) {
     const option = args.shift();
     if (option === '--java-home' && args[0]) result.javaHome = path.resolve(args.shift());
     else if (option === '--downloads' && result.command === 'prepare') result.downloads = true;
-    else if (option === '--docker-api' && /^(1\.(4[0-9]|5[0-6]))$/.test(args[0] ?? '')) result.dockerApi = args.shift();
-    else if (option === '--docker-host-alias' && args[0]) result.dockerHostAlias = args.shift();
-    else if (option === '--docker-socket' && args[0]) result.dockerSocket = args.shift();
+    else if (result.command !== 'business-api' && option === '--docker-api' && /^(1\.(4[0-9]|5[0-6]))$/.test(args[0] ?? '')) result.dockerApi = args.shift();
+    else if (result.command !== 'business-api' && option === '--docker-host-alias' && args[0]) result.dockerHostAlias = args.shift();
+    else if (result.command !== 'business-api' && option === '--docker-socket' && args[0]) result.dockerSocket = args.shift();
     else throw new Error('Unsupported argument; no free Maven/Spring/skip/shell flags accepted');
   }
   return result;
@@ -703,6 +713,10 @@ async function e2eRun(processes, config, directory, real) {
 export async function main(args = process.argv.slice(2)) {
   if (PROCESS_RUNNERS_PAUSED) throw Object.assign(new Error('P0 safety review required; no real runner or cleanup started'), { code: 'PROCESS_SAFETY_REVIEW_REQUIRED' });
   const config = options([...args]);
+  if (config.command === 'business-api') {
+    parseBusinessManifest(await readFile(path.join(backend, 'src', 'test', 'resources', 'business-selectors.json'), 'utf8'));
+    requireBusinessApiRuntime(); // Checkpoint: BEFORE control/reservation/tools; no fallthrough to PASS.
+  }
   requireRunnerPhase(config.command); // Before control binding, reservation, files, tools or application effects.
   const parentControl = process.env.CRM_QA_CONTROL_RESOURCE ? await nodeControl() : null;
   if (parentControl) {
@@ -847,13 +861,15 @@ export async function main(args = process.argv.slice(2)) {
   } finally { if (parentControl) await parentControl.receiver.close(); }
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === path.join(root, 'scripts', 'qa.mjs')) {
-  const pure = /^pure-java-(compile|test|diagnose|classpath)$/.exec(process.argv[2] ?? '');
+  const pure = /^pure-java-(compile|test|diagnose|classpath|business-test)$/.exec(process.argv[2] ?? '');
   const execution = pure && process.argv.length === 5 && process.argv[3] === '--java-home' ? pureJava(pure[1], path.resolve(process.argv[4]))
     : process.argv[2] === 'native-safety' && process.argv.length === 5 && process.argv[3] === '--java-home' ? nativeSafety(path.resolve(process.argv[4]))
     : process.argv[2] === '--native-control-dummy' && process.argv.length === 4 ? nativeControlDummy(process.argv[3]).then(() => 0, () => { console.error('CRM_QA_DUMMY_FAILURE cause=CONTROL_OR_LIFECYCLE_INVALID'); return 2; })
     : process.argv[2] === '--owned-angular' ? ownedAngular().then(() => 0) : process.argv[2] === '--owned-node' ? ownedNode().then(() => 0) : main();
   execution.then(code => { process.exitCode = code; }).catch(error => {
-    if (/^(?:UNICODE_UNREPRESENTABLE|UNSUPPORTED_LAUNCHER_CHARSET|INCONSISTENT_LAUNCHER_CHARSET|JDK21_LAUNCHER_PROBE_FAILED)$/.test(error.code ?? ''))
+    if (error.code === 'BUSINESS_RUNTIME_NOT_READY')
+      console.error('INCIDENCIA BUSINESS_RUNTIME_NOT_READY: contrato BA01-BA03 reconocido; fixture/captura/cierre pendientes, sin reserva ni inicio de negocio');
+    else if (/^(?:UNICODE_UNREPRESENTABLE|UNSUPPORTED_LAUNCHER_CHARSET|INCONSISTENT_LAUNCHER_CHARSET|JDK21_LAUNCHER_PROBE_FAILED)$/.test(error.code ?? ''))
       console.error(`INCIDENCIA ${error.code}: seleccione JDK21/entorno existente compatible; target no admitido, sin sustitución, retry ni modificación del host`);
     else console.error('INCIDENCIA: operación detenida; recurso/prerrequisito no válido, sin retry/instalación automática ni datos crudos');
     process.exitCode = 1;

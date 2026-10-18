@@ -1,0 +1,114 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import path from 'node:path';
+import { readFile, readdir } from 'node:fs/promises';
+import { businessApiEntries, validateBusinessManifest, parseBusinessManifest, requireBusinessApiRuntime } from './qa-business.mjs';
+import { options, main, businessControlJavaMethods, preservePureJavaReports } from './qa.mjs';
+import { root } from './qa-runtime.mjs';
+import { requireRunnerPhase } from './qa-process-ownership.mjs';
+
+const manifest = JSON.parse(await readFile(path.join(root, 'backend/src/test/resources/business-selectors.json'), 'utf8'));
+test('exact three method identities, not HTTP request count', () => {
+  assert.deepEqual(validateBusinessManifest(manifest), businessApiEntries);
+  assert.equal(businessApiEntries.length, 3);
+  assert.throws(() => businessApiEntries[0].method = 'other');
+});
+test('missing extra duplicate reordered and mutated bindings rejected', () => {
+  const original = manifest['business-api'];
+  const variants = [[], new Array(3), [null, original[1], original[2]], original.slice(1), [...original, original[0]], [...original].reverse(), [original[0], original[0], original[2]]];
+  for (const field of ['id', 'className', 'method']) variants.push(original.map((row, i) => i ? row : { ...row, [field]: 'changed' }));
+  variants.push(original.map((row, i) => i ? row : { ...row, extra: true }));
+  for (const rows of variants) assert.throws(() => validateBusinessManifest({ schema: 1, 'business-api': rows }), { code: 'BUSINESS_SELECTION_CHANGED' });
+});
+test('envelope and field types do not coerce arbitrary selections', () => {
+  for (const value of [null, [], {}, { ...manifest, schema: '1' }, { ...manifest, extra: true }, { ...manifest, 'business-browser': [] }])
+    assert.throws(() => validateBusinessManifest(value), { code: 'BUSINESS_MANIFEST_INVALID' });
+  assert.throws(() => validateBusinessManifest({ ...manifest, 'business-api': 'BA01' }), { code: 'BUSINESS_SELECTION_CHANGED' });
+});
+test('text parser accepts escaped keys and punctuation inside strings without inventing duplicates', () => {
+  const text = JSON.stringify(manifest);
+  assert.deepEqual(parseBusinessManifest(text), businessApiEntries);
+  assert.deepEqual(parseBusinessManifest(text.replace('"schema"', '"\\u0073chema"').replace('"id"', '"\\u0069d"')), businessApiEntries);
+  // These are string contents, not object members. Parsing must reach the semantic contract rejection.
+  for (const value of ['{"id":1,"id":1}', 'backslash\\ and quote" and comma, colon: brace}', '\\u0069d']) {
+    const changed = structuredClone(manifest); changed['business-api'][0].method = value;
+    assert.throws(() => parseBusinessManifest(JSON.stringify(changed)), { code: 'BUSINESS_SELECTION_CHANGED' });
+  }
+});
+test('text parser rejects duplicate root keys with identical conflicting typed and escaped values', () => {
+  const text = JSON.stringify(manifest);
+  for (const key of ['schema', 'business-api']) {
+    const value = JSON.stringify(manifest[key]), escaped = '\\u' + key.charCodeAt(0).toString(16).padStart(4, '0') + key.slice(1);
+    for (const first of [value, 'null', 'false', '"different"', '{}', '[]']) {
+      for (const [firstKey, repeated] of [[key, key], [key, escaped], [escaped, key], [escaped, escaped]]) {
+        const changed = text.replace(JSON.stringify(key) + ':', '"' + firstKey + '":' + first + ',"' + repeated + '":');
+        assert.throws(() => parseBusinessManifest(changed), { code: 'BUSINESS_DUPLICATE_KEY' });
+      }
+    }
+  }
+});
+test('text parser rejects repeated id className and method in every entry including escaped equivalent names', () => {
+  for (let ordinal = 0; ordinal < businessApiEntries.length; ordinal++) {
+    const row = businessApiEntries[ordinal];
+    for (const key of ['id', 'className', 'method']) {
+      const value = JSON.stringify(row[key]), escaped = '\\u' + key.charCodeAt(0).toString(16).padStart(4, '0') + key.slice(1);
+      for (const first of [value, 'null', 'false', '7', '"different"', '{}', '[]']) {
+        for (const [firstKey, repeated] of [[key, key], [key, escaped], [escaped, key], [escaped, escaped]]) {
+          const rows = businessApiEntries.map((entry, i) => i === ordinal
+            ? JSON.stringify(entry).replace(JSON.stringify(key) + ':', '"' + firstKey + '":' + first + ',"' + repeated + '":') : JSON.stringify(entry));
+          assert.throws(() => parseBusinessManifest('{"schema":1,"business-api":[' + rows.join(',') + ']}'), { code: 'BUSINESS_DUPLICATE_KEY' });
+        }
+      }
+    }
+  }
+});
+test('text parser checks unknown duplicate keys in all object scopes before semantic validation', () => {
+  for (const fields of ['"unknown":1,"unknown":1', '"unknown":null,"\\u0075nknown":{}']) {
+    assert.throws(() => parseBusinessManifest('{' + fields + ',"schema":1,"business-api":' + JSON.stringify(businessApiEntries) + '}'), { code: 'BUSINESS_DUPLICATE_KEY' });
+    for (let ordinal = 0; ordinal < businessApiEntries.length; ordinal++) {
+      const rows = businessApiEntries.map((row, i) => i === ordinal ? '{' + fields + ',' + JSON.stringify(row).slice(1) : JSON.stringify(row));
+      assert.throws(() => parseBusinessManifest('{"schema":1,"business-api":[' + rows.join(',') + ']}'), { code: 'BUSINESS_DUPLICATE_KEY' });
+    }
+    assert.throws(() => parseBusinessManifest('{"unknown":{"nested":[{' + fields + '}]}}'), { code: 'BUSINESS_DUPLICATE_KEY' });
+  }
+});
+test('text parser rejects malformed trailing and non-text inputs with a closed error', () => {
+  for (const input of [null, {}, 1, '', '{', JSON.stringify(manifest) + '{}', '{"schema":1,}', '{"\\uZZZZ":1}'])
+    assert.throws(() => parseBusinessManifest(input), { code: 'BUSINESS_MANIFEST_INVALID', message: 'BUSINESS_MANIFEST_INVALID' });
+});
+test('business command accepts only existing JDK location, never free runtime overrides', () => {
+  assert.equal(options(['business-api', '--java-home', 'existing jdk']).javaHome, path.resolve('existing jdk'));
+  for (const flag of ['--docker-api', '--docker-host-alias', '--docker-socket', '--profile', '--jdbc', '--smtp', '--ttl', '--selector', '--browserExecutable', '--skip', '--fallback', '--downloads', '-Dtest'])
+    assert.throws(() => options(['business-api', flag, 'anything']));
+  assert.throws(() => options(['business-browser']));
+});
+test('runtime is unconditionally held: no metadata flag is a capability', () => {
+  assert.throws(() => requireBusinessApiRuntime(), { code: 'BUSINESS_RUNTIME_NOT_READY' });
+  assert.throws(() => requireBusinessApiRuntime({ ready: true, admitted: true }), { code: 'BUSINESS_RUNTIME_NOT_READY' });
+});
+test('pure XML gate rejects arbitrary inventories before reading or creating evidence', async () => {
+  await assert.rejects(preservePureJavaReports('not-read', 'not-created', 0, 0, { OtherTest: ['method'] }), /Closed pure Java inventory only/);
+});
+test('held business command cannot reserve, spawn or silently pass as an unknown requested layer', async () => {
+  const reports = path.join(root, 'reports');
+  const inventory = async () => {
+    try { return (await readdir(reports)).sort(); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  };
+  const before = await inventory();
+  await assert.rejects(main(['business-api']), { code: 'BUSINESS_RUNTIME_NOT_READY' });
+  assert.deepEqual(await inventory(), before);
+});
+test('old holds and active backend phase stay unchanged', () => {
+  for (const command of ['mysql-it', 'all', 'frontend', 'e2e-mock', 'e2e-h2', 'business-api', 'business-browser'])
+    assert.throws(() => requireRunnerPhase(command), { code: 'FIXTURE_PHASE_HELD' });
+  for (const command of ['backend', 'preflight', 'prepare', 'snapshot', 'privacy-backend']) assert.doesNotThrow(() => requireRunnerPhase(command));
+});
+test('Java literal bindings equal Node and JSON; technical selector is separate from business', async () => {
+  const java = await readFile(path.join(root, 'backend/src/test/java/com/Guimero/GestionTotal/BusinessApiContract.java'), 'utf8');
+  const rows = [...java.matchAll(/new Selection\("(BA\d+)", "([^"]+)", "([^"]+)"\)/g)]
+    .map(([, id, className, method]) => ({ id, className, method }));
+  assert.deepEqual(rows, businessApiEntries);
+  assert.deepEqual(Object.keys(businessControlJavaMethods), ['BusinessApiContractTest']);
+  assert.equal(businessControlJavaMethods.BusinessApiContractTest.length, 8);
+  assert.equal(rows.some(row => row.className.endsWith('BusinessApiContractTest')), false);
+});

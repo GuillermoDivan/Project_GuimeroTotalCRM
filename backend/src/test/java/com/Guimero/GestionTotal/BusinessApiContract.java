@@ -1,0 +1,73 @@
+package com.Guimero.GestionTotal;
+
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.InputStream;
+import java.util.*;
+
+/** Pure closed inventory/gate for CRM-054. Neither a fixture capability nor an executable suite.
+ * Business methods must still be implemented and discovered by a controlled launcher.
+ * This class never opens a LauncherSession, app, socket, container or JDBC connection. */
+final class BusinessApiContract {
+    record Selection(String id, String className, String method) { }
+    static final List<Selection> SELECTIONS = List.of(
+            new Selection("BA01", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "publicRegistrationRequiresCapturedConfirmation"),
+            new Selection("BA02", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "adminCreationRemainsPendingUserUntilConfirmation"),
+            new Selection("BA03", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "relatedCrudPreservesGlobalVisibilityRolesAndRows"));
+    enum Status { SUCCESSFUL, FAILED, ABORTED, SKIPPED }
+    record Execution(Selection selection, Status status) { }
+    // Technical outcome only. No claim of runtime/capture/disposal readiness or business PASS.
+    record Outcome(int tests, int failed, int skipped, boolean complete) {
+        boolean accepted() { return complete && failed == 0 && skipped == 0; }
+    }
+
+    static List<Selection> manifest(InputStream stream) throws java.io.IOException {
+        require(stream != null, "BUSINESS_MANIFEST_MISSING");
+        var mapper = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+                .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+        JsonNode root = mapper.readTree(stream);
+        require(fields(root, Set.of("schema", "business-api")) && root.get("schema").isInt()
+                && root.get("schema").intValue() == 1, "BUSINESS_MANIFEST_INVALID");
+        JsonNode entries = root.get("business-api");
+        require(entries.isArray() && entries.size() == SELECTIONS.size(), "BUSINESS_SELECTION_CHANGED");
+        for (int i = 0; i < entries.size(); i++) {
+            JsonNode row = entries.get(i);
+            Selection expected = SELECTIONS.get(i);
+            require(fields(row, Set.of("id", "className", "method")) && text(row, "id", expected.id())
+                    && text(row, "className", expected.className()) && text(row, "method", expected.method()),
+                    "BUSINESS_SELECTION_CHANGED");
+        }
+        return SELECTIONS;
+    }
+    private static boolean text(JsonNode row, String key, String expected) {
+        return row.get(key).isTextual() && expected.equals(row.get(key).textValue());
+    }
+    private static boolean fields(JsonNode node, Set<String> expected) {
+        if (node == null || !node.isObject()) return false;
+        Set<String> actual = new HashSet<>(); node.fieldNames().forEachRemaining(actual::add);
+        return actual.equals(expected);
+    }
+    static Outcome assess(List<Execution> executions, boolean planCompleted, boolean containerFailure) {
+        if (executions == null) return new Outcome(0, 0, 0, false);
+        Set<Selection> seen = new HashSet<>();
+        int failed = 0, skipped = 0;
+        boolean complete = planCompleted && !containerFailure && executions.size() == SELECTIONS.size();
+        for (Execution execution : executions) {
+            if (execution == null || execution.selection() == null || execution.status() == null) {
+                complete = false; continue;
+            }
+            if (!SELECTIONS.contains(execution.selection()) || !seen.add(execution.selection())) complete = false;
+            switch (execution.status()) {
+                case FAILED -> failed++;
+                case ABORTED, SKIPPED -> skipped++;
+                case SUCCESSFUL -> { }
+            }
+        }
+        return new Outcome(executions.size(), failed, skipped, complete && seen.equals(Set.copyOf(SELECTIONS)));
+    }
+    private static void require(boolean value, String code) {
+        if (!value) throw new IllegalStateException(code);
+    }
+    private BusinessApiContract() { }
+}

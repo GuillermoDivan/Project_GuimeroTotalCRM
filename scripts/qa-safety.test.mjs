@@ -7,7 +7,7 @@ import { OwnershipLedger as ProductionLedger, PROCESS_RUNNERS_PAUSED, BROWSER_FI
 import { samePhysicalPath, requirePhysicalPath } from './qa-path-identity.mjs';
 import { sourceSnapshotFor } from './qa-source-snapshot.mjs';
 import { javaArgumentFile, javaArgumentInvocation, writeJavaArguments, strictJavaBytes, javaEncodingProperties, nativeJavaVector, originalJavaUnicodeVector } from './qa-java-arguments.mjs';
-import { pureJavaMethods, preservePureJavaReports, nativeSafetyInventory } from './qa.mjs';
+import { pureJavaMethods, businessControlJavaMethods, preservePureJavaReports, nativeSafetyInventory } from './qa.mjs';
 import { createHash } from 'node:crypto';
 
 // SAFETY PHASE ONLY: no Processes, spawn, signals, applications, containers or real Java invocation.
@@ -170,9 +170,9 @@ test('writer rejects unrepresentable tokens/path BEFORE creating FD/directory/ta
   } finally { await rm(temporary, { recursive: true }); }
 });
 
-async function selectorFixture(directory, mtimeMs) {
+async function selectorFixture(directory, mtimeMs, inventory = pureJavaMethods) {
   await mkdir(directory);
-  for (const [name, methods] of Object.entries(pureJavaMethods)) {
+  for (const [name, methods] of Object.entries(inventory)) {
     const classname = `com.Guimero.GestionTotal.${name}`, file = path.join(directory, `TEST-${classname}.xml`);
     const xml = `<testsuite tests="${methods.length}" errors="0" failures="0" skipped="0">\n`
       + methods.map(method => `<testcase name="${method}" classname="${classname}"/>`).join('\n') + '\n</testsuite>\n';
@@ -214,6 +214,49 @@ test('fixed19 XML rejects stale, wrong method, duplicate and extra reports; neve
     const retained = await readFile(path.join(destination, 'selector.json'));
     await assert.rejects(preservePureJavaReports(reports, destination, now - 1, now + 1), { code: 'EEXIST' });
     assert.deepEqual(await readFile(path.join(destination, 'selector.json')), retained);
+  } finally { await rm(directory, { recursive: true }); }
+});
+test('fixed8 and fixed19 XML reject all flaky and rerun markers before retaining evidence', async () => {
+  const base = path.join(workspace, 'reports'); await mkdir(base, { recursive: true });
+  const directory = await mkdtemp(path.join(base, 'selector-retry-unit-'));
+  try {
+    for (const [label, inventory] of [['fixed8', businessControlJavaMethods], ['fixed19', pureJavaMethods]]) {
+      const parent = path.join(directory, label); await mkdir(parent);
+      const reports = path.join(parent, 'surefire-reports'), now = Date.now();
+      await selectorFixture(reports, now, inventory);
+      const file = path.join(reports, `TEST-com.Guimero.GestionTotal.${Object.keys(inventory)[0]}.xml`), original = await readFile(file, 'utf8');
+      for (const tag of ['flakyFailure', 'flakyError', 'rerunFailure', 'rerunError']) {
+        for (const element of [`<${tag}/>`, `<${tag}>synthetic diagnostic</${tag}>`]) {
+          const destination = path.join(parent, `${tag}-${element.endsWith('/>') ? 'empty' : 'paired'}`);
+          await writeFile(file, original.replace('/>', '>' + element + '</testcase>')); await utimes(file, now / 1000, now / 1000);
+          await assert.rejects(preservePureJavaReports(reports, destination, now - 1, now + 1, inventory), /XML/);
+          await assert.rejects(readdir(destination), { code: 'ENOENT' });
+        }
+      }
+    }
+  } finally { await rm(directory, { recursive: true }); }
+});
+test('fixed8 and fixed19 XML retain exact bytes and preserve count error failure and skip criteria', async () => {
+  const base = path.join(workspace, 'reports'); await mkdir(base, { recursive: true });
+  const directory = await mkdtemp(path.join(base, 'selector-stats-unit-'));
+  try {
+    for (const [label, inventory] of [['fixed8', businessControlJavaMethods], ['fixed19', pureJavaMethods]]) {
+      const parent = path.join(directory, label); await mkdir(parent);
+      const reports = path.join(parent, 'surefire-reports'), now = Date.now(), destination = path.join(parent, 'valid');
+      await selectorFixture(reports, now, inventory);
+      const evidence = await preservePureJavaReports(reports, destination, now - 1, now + 1, inventory);
+      assert.equal(evidence.tests, label === 'fixed8' ? 8 : 19);
+      for (const entry of evidence.files) assert.deepEqual(await readFile(path.join(destination, entry.file)), await readFile(path.join(reports, entry.file)));
+      const file = path.join(reports, evidence.files[0].file), original = await readFile(file, 'utf8');
+      const variants = [original.replace(/tests="\d+"/, 'tests="0"'), ...['errors', 'failures', 'skipped'].map(key => original.replace(`${key}="0"`, `${key}="1"`)),
+        ...['failure', 'error', 'skipped'].map(tag => original.replace('/>', `><${tag}/></testcase>`))];
+      for (const [ordinal, xml] of variants.entries()) {
+        const rejected = path.join(parent, `invalid-${ordinal}`);
+        await writeFile(file, xml); await utimes(file, now / 1000, now / 1000);
+        await assert.rejects(preservePureJavaReports(reports, rejected, now - 1, now + 1, inventory), /XML/);
+        await assert.rejects(readdir(rejected), { code: 'ENOENT' });
+      }
+    }
   } finally { await rm(directory, { recursive: true }); }
 });
 test('native inventory reconciles all 21 immutable IDs as 11 Node and 10 Java, including unexecuted cases', () => {
