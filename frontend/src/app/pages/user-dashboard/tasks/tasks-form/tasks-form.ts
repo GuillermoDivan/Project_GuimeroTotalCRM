@@ -1,4 +1,5 @@
-import { Component, inject, signal, input, output, OnInit } from '@angular/core';
+import { Component, DestroyRef, inject, signal, input, output, OnInit } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   AbstractControl,
   FormBuilder,
@@ -24,6 +25,7 @@ import { RateLimitService } from '../../../../services/rate-limit.service';
   styleUrl: './tasks-form.css',
 })
 export class TasksForm implements OnInit {
+  private readonly destroyRef = inject(DestroyRef);
   readonly limits = inject(RateLimitService);
   private fb = inject(FormBuilder);
   private taskService = inject(TaskService);
@@ -76,7 +78,7 @@ export class TasksForm implements OnInit {
   ngOnInit(): void {
     this.loadUsers();
     this.loadClients();
-    this.form.controls.status.valueChanges.subscribe(() => {
+    this.form.controls.status.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
       this.form.controls.dueDate.updateValueAndValidity();
     });
 
@@ -87,21 +89,21 @@ export class TasksForm implements OnInit {
   }
 
   loadUsers(): void {
-    this.userService.getUserOptions().subscribe({
+    this.userService.getUserOptions().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (data: User[]) => this.users.set(data),
       error: (error) => { if (error.status !== 429) this.serverError.set('No se pudieron cargar los usuarios disponibles.'); },
     });
   }
 
   loadClients(): void {
-    this.clientService.getClientOptions().subscribe({
+    this.clientService.getClientOptions().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (data: Client[]) => this.clients.set(data),
       error: (error) => { if (error.status !== 429) this.serverError.set('No se pudieron cargar los clientes disponibles.'); },
     });
   }
 
   loadTask(id: string): void {
-    this.taskService.getTaskById(id).subscribe({
+    this.taskService.getTaskById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (task: Task) => {
         this.form.patchValue({
           title: task.title,
@@ -147,7 +149,7 @@ export class TasksForm implements OnInit {
         status: data.status,
         enabled: this.editingEnabled(),
       };
-      this.taskService.updateTask(taskId, updateData).subscribe({
+      this.taskService.updateTask(taskId, updateData).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: () => {
           this.saved.emit();
           this.isCreating.set(false);
@@ -161,7 +163,7 @@ export class TasksForm implements OnInit {
       return;
     }
 
-    this.taskService.createTask(createData).subscribe({
+    this.taskService.createTask(createData).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: () => {
         this.saved.emit();
         this.form.reset({

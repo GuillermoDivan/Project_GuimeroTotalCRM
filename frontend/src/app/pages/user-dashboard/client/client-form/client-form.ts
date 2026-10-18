@@ -1,4 +1,5 @@
-import { Component, inject, signal, OnInit, input, output } from '@angular/core';
+import { Component, DestroyRef, inject, signal, OnInit, input, output } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, Validators, ReactiveFormsModule } from '@angular/forms';
 import { CommonModule } from '@angular/common';
 import { Router } from '@angular/router';
@@ -17,6 +18,7 @@ import { RateLimitService } from '../../../../services/rate-limit.service';
   templateUrl: './client-form.html',
 })
 export class ClientForm implements OnInit {
+  private readonly destroyRef = inject(DestroyRef);
   readonly limits = inject(RateLimitService);
   private fb = inject(FormBuilder);
   private clientService = inject(ClientService);
@@ -56,12 +58,12 @@ export class ClientForm implements OnInit {
   });
 
   ngOnInit(): void {
-    this.companyService.getCompanyOptions().subscribe({
+    this.companyService.getCompanyOptions().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (companies) => this.companies.set(companies),
       error: () => console.error('Error fetching companies')
     });
 
-    this.userService.getUserOptions().subscribe({
+    this.userService.getUserOptions().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (users) => this.users.set(users),
       error: () => console.error('Error fetching users')
     });
@@ -73,7 +75,7 @@ export class ClientForm implements OnInit {
     }
     this.isEditMode = true;
 
-    this.clientService.getClientById(id).subscribe({
+    this.clientService.getClientById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (client: Client) => {
         this.form.patchValue({
           name: client.name,
@@ -120,7 +122,7 @@ export class ClientForm implements OnInit {
         status: data.status,
         enabled: this.editingEnabled(),
       };
-      this.clientService.updateClient(this.clientIdInput()!, clientData).subscribe({
+      this.clientService.updateClient(this.clientIdInput()!, clientData).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: () => {
           this.saved.emit();
           this.router.navigate(['/dashboard/clientes']);
@@ -146,7 +148,7 @@ export class ClientForm implements OnInit {
       companyId: data.companyId,
       responsibleUserId: data.responsibleUserId!,
     };
-    this.clientService.createClient(clientData).subscribe({
+    this.clientService.createClient(clientData).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: () => {
         this.saved.emit();
         this.form.reset();
