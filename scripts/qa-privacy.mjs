@@ -103,6 +103,7 @@ export async function detector(javaHome, mode = 'detector') {
     'scripts/qa-runtime.mjs', 'scripts/qa-java-arguments.mjs', 'scripts/qa-process-ownership.mjs', 'scripts/qa-path-identity.mjs',
     'backend/pom.xml', 'backend/src/test/java/com/Guimero/GestionTotal/QaRuntimeListener.java',
     'backend/src/test/java/com/Guimero/GestionTotal/QaBoundary.java',
+    'backend/src/test/java/com/Guimero/GestionTotal/BusinessFixtureOutput.java',
     'backend/src/test/resources/META-INF/services/org.junit.platform.launcher.LauncherSessionListener', manifestPath,
     'backend/src/test/java/com/Guimero/GestionTotal/PrivacyLogCapture.java', 'backend/src/test/java/com/Guimero/GestionTotal/PrivacyCase.java',
     ...['Services/DiagnosticPrivacyTest', 'Security/RateLimiting/RateLimitPrivacyTest', 'Services/AuthServiceTest', 'Services/UserServiceTest',

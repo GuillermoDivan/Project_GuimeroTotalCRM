@@ -19,7 +19,12 @@ final class BusinessFixtureOutput implements AutoCloseable {
         }
     }
 
-    enum Notice { RUNTIME_NOT_READY, CONTROL_REJECTED, BOOTSTRAP_REJECTED, FINALIZATION_INCOMPLETE }
+    enum Notice {
+        RUNTIME_NOT_READY, CONTROL_REJECTED, BOOTSTRAP_REJECTED, FINALIZATION_INCOMPLETE,
+        RUNTIME_OBSERVED, CONTROL_BOUND, CONTROL_CLOSED, CONTEXT_REGISTERED, CONTEXT_CLOSED,
+        CONTAINER_POOLS_CLOSED, SESSION_INTENT, RESOURCE_INTENT, RESOURCE_OBSERVED,
+        SQL_IDENTITY_OBSERVED, DATABASE_OBSERVED, BOUNDARY_OBSERVED, CONTAINER_STOPPED
+    }
     // Stream-only observations: never a fixture readiness, cleanup or business PASS verdict.
     record Snapshot(PrivacyCanaries.State streams, boolean restored, boolean metadataHealthy, int observedSinks) { }
 
@@ -61,6 +66,22 @@ final class BusinessFixtureOutput implements AutoCloseable {
                 output.close();
                 throw new IllegalStateException("BUSINESS_OUTPUT_INSTALL_INCOMPLETE");
             }
+        }
+    }
+
+    /** Bind once when QaBoundary initializes. This is an output route, never runtime admission.
+     * A closed/invalid scope rejects later events; it cannot fall back to a raw process stream. */
+    static final class BoundarySink {
+        private final BusinessFixtureOutput owner;
+        private BoundarySink(BusinessFixtureOutput owner) { this.owner = owner; }
+        void notice(Notice notice) { owner.notice(notice); }
+    }
+
+    static BoundarySink bindBoundarySink() {
+        synchronized (LOCK) {
+            if (active == null) return null; // Legacy runs retain their existing protocol destination.
+            active.requireInstalled();
+            return new BoundarySink(active);
         }
     }
 
@@ -120,6 +141,15 @@ final class BusinessFixtureOutput implements AutoCloseable {
     Snapshot snapshot() {
         synchronized (LOCK) {
             if (!closed) throw new IllegalStateException("BUSINESS_OUTPUT_NOT_CLOSED");
+            // Retained PrintStreams may still be written by a late worker after close. Capture
+            // irreversibly records that violation; never return a stale CLEAN verdict for it.
+            try {
+                var result = capture.evaluateOperation(registry);
+                if (result.state() != snapshot.streams() && snapshot.streams() != PrivacyCanaries.State.INCOMPLETE)
+                    snapshot = new Snapshot(result.state(), snapshot.restored(), snapshot.metadataHealthy(), result.observedSinks());
+            } catch (Throwable failure) {
+                snapshot = new Snapshot(PrivacyCanaries.State.INCOMPLETE, snapshot.restored(), snapshot.metadataHealthy(), snapshot.observedSinks());
+            }
             return snapshot;
         }
     }
