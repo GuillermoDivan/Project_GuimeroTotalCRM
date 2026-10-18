@@ -14,6 +14,7 @@ final class BusinessFixtureSession implements AutoCloseable {
     private final QaDirectShutdown.Receiver control;
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private final AtomicBoolean controlCancelled = new AtomicBoolean();
+    private final java.util.concurrent.CountDownLatch stopReceived = new java.util.concurrent.CountDownLatch(1);
     private final Thread watcher;
     private volatile LauncherSession junit;
     private AutoCloseable resource;
@@ -26,7 +27,7 @@ final class BusinessFixtureSession implements AutoCloseable {
             try {
                 while (!cancelled.get()) {
                     if (control.stopped() || !control.bootstrapAllowed()) {
-                        controlCancelled.set(true); cancelled.set(true); closeResources(); return;
+                        controlCancelled.set(true); cancelled.set(true); stopReceived.countDown(); closeResources(); return;
                     }
                     Thread.sleep(100);
                 }
@@ -98,5 +99,6 @@ final class BusinessFixtureSession implements AutoCloseable {
         synchronized (BusinessFixtureSession.class) { require(current == this); current = null; }
     }
     boolean cancelledByControl() { return controlCancelled.get(); }
+    boolean awaitBoundStop() throws InterruptedException { return stopReceived.await(10, java.util.concurrent.TimeUnit.SECONDS); }
     static void require(boolean value) { if (!value) throw new IllegalStateException("BUSINESS_SESSION_REJECTED"); }
 }

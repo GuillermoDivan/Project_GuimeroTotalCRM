@@ -106,7 +106,7 @@ export async function detector(javaHome, mode = 'detector') {
     'backend/src/test/java/com/Guimero/GestionTotal/BusinessFixtureOutput.java',
     'backend/src/test/java/com/Guimero/GestionTotal/BusinessFixtureSession.java',
     'backend/src/test/java/com/Guimero/GestionTotal/BusinessApiContract.java',
-    ...['BusinessFixtureMain', 'BusinessMysql', 'BusinessAcceptanceFixture', 'BusinessApiMySqlIT', 'BusinessFixtureControlIT'].map(name => `backend/src/test/java/com/Guimero/GestionTotal/${name}.java`),
+    ...['BusinessFixtureMain', 'BusinessAdmissionMain', 'BusinessMysql', 'BusinessAcceptanceFixture', 'BusinessApiMySqlIT', 'BusinessFixtureControlIT'].map(name => `backend/src/test/java/com/Guimero/GestionTotal/${name}.java`),
     'backend/src/test/resources/META-INF/services/org.junit.platform.launcher.LauncherSessionListener', manifestPath,
     'backend/src/test/java/com/Guimero/GestionTotal/PrivacyLogCapture.java', 'backend/src/test/java/com/Guimero/GestionTotal/PrivacyCase.java',
     ...['Services/DiagnosticPrivacyTest', 'Security/RateLimiting/RateLimitPrivacyTest', 'Services/AuthServiceTest', 'Services/UserServiceTest',

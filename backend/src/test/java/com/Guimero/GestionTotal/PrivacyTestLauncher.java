@@ -117,6 +117,11 @@ public final class PrivacyTestLauncher {
                 new Selection("BC03", BusinessFixtureControlIT.class.getName(), "failureAfterSmtpClosesSocketAndDatabase"));
         return executeSelections(readyOnly ? selections.subList(0, 1) : selections, null, false, results);
     }
+    static Outcome executeBusinessStop(Map<String, String> results) {
+        BusinessFixtureSession.current();
+        return executeSelections(List.of(new Selection("BC04", BusinessFixtureControlIT.class.getName(),
+                "boundStopAfterFirstSqlRejectsFurtherResourcesAndClosesDatabase")), null, false, results);
+    }
     static Outcome discoveryFailureControl() {
         return execute(PrivacyCanaryTest.BenignControl.class, List.of("exercise"), null, true);
     }

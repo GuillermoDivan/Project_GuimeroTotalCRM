@@ -14,6 +14,10 @@ class BusinessFixtureControlIT {
     }
     @Test void failureAfterFirstSqlClosesOwnedDatabase() throws Exception { reject(BusinessAcceptanceFixture.FailurePoint.AFTER_SQL); }
     @Test void failureAfterSmtpClosesSocketAndDatabase() throws Exception { reject(BusinessAcceptanceFixture.FailurePoint.AFTER_SMTP); }
+    @Test void boundStopAfterFirstSqlRejectsFurtherResourcesAndClosesDatabase() throws Exception {
+        reject(BusinessAcceptanceFixture.FailurePoint.AWAIT_BOUND_STOP);
+        check(BusinessFixtureSession.current().cancelledByControl());
+    }
     private void reject(BusinessAcceptanceFixture.FailurePoint point) throws Exception {
         boolean rejected = false;
         try (var unexpected = BusinessAcceptanceFixture.open(point)) { throw new IllegalStateException("BUSINESS_CONTROL_NOT_INDUCED"); }

@@ -23,7 +23,7 @@ final class BusinessFixtureOutput implements AutoCloseable {
         RUNTIME_NOT_READY, CONTROL_REJECTED, BOOTSTRAP_REJECTED, FINALIZATION_INCOMPLETE,
         RUNTIME_OBSERVED, CONTROL_BOUND, CONTROL_CLOSED, CONTEXT_REGISTERED, CONTEXT_CLOSED,
         CONTAINER_POOLS_CLOSED, SESSION_INTENT, RESOURCE_INTENT, RESOURCE_OBSERVED,
-        SQL_IDENTITY_OBSERVED, DATABASE_OBSERVED, BOUNDARY_OBSERVED, CONTAINER_STOPPED
+        SQL_IDENTITY_OBSERVED, DATABASE_OBSERVED, BOUNDARY_OBSERVED, CONTAINER_STOPPED, STOP_PROBE_READY
     }
     // Stream-only observations: never a fixture readiness, cleanup or business PASS verdict.
     record Snapshot(PrivacyCanaries.State streams, boolean restored, boolean metadataHealthy, int observedSinks) { }

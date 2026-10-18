@@ -45,7 +45,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     private final PrintStream debug = new PrintStream(mailDebug.stream(PrivacyCanaries.Sink.MAIL_DEBUG), true, StandardCharsets.UTF_8);
     private String stage = "ADMISSION";
     private int expectedStatus, observedStatus;
-    enum FailurePoint { NONE, AFTER_SQL, AFTER_SMTP }
+    enum FailurePoint { NONE, AFTER_SQL, AFTER_SMTP, AWAIT_BOUND_STOP }
     private final FailurePoint failurePoint;
 
     private BusinessAcceptanceFixture(BusinessFixtureSession owner, FailurePoint failurePoint) { this.owner = owner; this.failurePoint = failurePoint; }
@@ -67,6 +67,12 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         stage = "MYSQL_START"; mysql.start();
         stage = "SQL_IDENTITY"; try (var connection = mysql.firstConnection()) { check(connection.isValid(2)); }
         if (failurePoint == FailurePoint.AFTER_SQL) throw new IllegalStateException("BUSINESS_CONTROL_FAILURE");
+        if (failurePoint == FailurePoint.AWAIT_BOUND_STOP) {
+            BusinessFixtureMain.stopProbeReady();
+            check(owner.awaitBoundStop());
+            active(); // A received STOP must reject here, before the next resource factory.
+            throw new IllegalStateException("BUSINESS_STOP_NOT_REJECTED");
+        }
         active(); stage = "SMTP"; smtp = new LoopbackSmtpFixture(LoopbackSmtpFixture.Mode.ACCEPT);
         sender = smtp.privacySender(debug); owner.registry.register(PrivacyCanaries.Kind.PASSWORD, sender.getPassword());
         if (failurePoint == FailurePoint.AFTER_SMTP) throw new IllegalStateException("BUSINESS_CONTROL_FAILURE");

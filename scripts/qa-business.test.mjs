@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { businessAdmissionModes } from './qa-business-admission.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { readFile, readdir } from 'node:fs/promises';
@@ -85,6 +86,10 @@ test('business command accepts only existing JDK location, never free runtime ov
 test('unbound runtime rejects: no metadata flag is a capability', () => {
   assert.throws(() => requireBusinessApiRuntime(), { code: 'BUSINESS_RUNTIME_NOT_READY' });
   assert.throws(() => requireBusinessApiRuntime({ ready: true, admitted: true }), { code: 'BUSINESS_RUNTIME_NOT_READY' });
+});
+test('native admission inventory covers real binding, early rejections and disposed scope without aliases', () => {
+  assert.deepEqual(businessAdmissionModes, ['bound', 'no-control', 'partial-control', 'early-stop', 'foreign-resource', 'foreign-operation', 'second-session', 'after-close']);
+  assert.ok(Object.isFrozen(businessAdmissionModes));
 });
 test('pure XML gate rejects arbitrary inventories before reading or creating evidence', async () => {
   await assert.rejects(preservePureJavaReports('not-read', 'not-created', 0, 0, { OtherTest: ['method'] }), /Closed pure Java inventory only/);
