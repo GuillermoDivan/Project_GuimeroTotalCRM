@@ -1,7 +1,7 @@
 import { Component, computed, inject, OnDestroy, OnInit, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { CompanyService } from '../../../../services/company/company-service';
-import { catchError, debounceTime, distinctUntilChanged, EMPTY, finalize, Subject, switchMap, takeUntil } from 'rxjs';
+import { catchError, EMPTY, finalize, Subject, switchMap, takeUntil, timer } from 'rxjs';
 import { Company } from '../../../../model/company.model';
 import { CompanyForm } from '../company-form/company-form';
 import { Toast } from '../../../../shared/toast/toast';
@@ -91,8 +91,7 @@ export class CompanyListView implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.searchSubject
       .pipe(
-        debounceTime(100),
-        switchMap(({ term, page }) => {
+        switchMap(({ term, page }) => timer(100).pipe(switchMap(() => {
           this.loadingCompanies.set(true);
           const request = term
             ? this.companyService.searchCompanies(term, page - 1, this.pageSize)
@@ -109,7 +108,7 @@ export class CompanyListView implements OnInit, OnDestroy {
               return EMPTY;
             })
           );
-        }),
+        }))),
         takeUntil(this.destroy$)
       )
       .subscribe((response) => {

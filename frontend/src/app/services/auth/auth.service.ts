@@ -1,4 +1,4 @@
-import { Injectable, inject, signal } from '@angular/core';
+import { computed, Injectable, inject, signal } from '@angular/core';
 import { HttpClient } from '@angular/common/http';
 import { Router } from '@angular/router';
 import { Observable, tap } from 'rxjs';
@@ -16,15 +16,13 @@ export class AuthService {
   private http = inject(HttpClient);
   private router = inject(Router);
 
-  private _isAdmin = signal<boolean>(false);
-  isAdmin = this._isAdmin.asReadonly();
+  private _role = signal<string | null>(null);
+  readonly role = this._role.asReadonly();
+  readonly isAdmin = computed(() => this.role() === 'admin');
 
   constructor() {
     if (typeof localStorage !== 'undefined') {
-      const role = localStorage.getItem(AuthService.ROLE_KEY);
-      if (role === 'admin') {
-        this._isAdmin.set(true);
-      }
+      this._role.set(localStorage.getItem(AuthService.ROLE_KEY));
     }
   }
 
@@ -52,7 +50,7 @@ export class AuthService {
     localStorage.removeItem(this.TOKEN_KEY);
     localStorage.removeItem(this.REFRESH_KEY);
     localStorage.removeItem(AuthService.ROLE_KEY);
-    this._isAdmin.set(false);
+    this._role.set(null);
   }
 
   getRefreshToken(): string | null {
@@ -68,7 +66,7 @@ export class AuthService {
     localStorage.setItem(this.REFRESH_KEY, refresh);
     const normalizedRole = role.toLowerCase();
     localStorage.setItem(AuthService.ROLE_KEY, normalizedRole);
-    this._isAdmin.set(normalizedRole === 'admin');
+    this._role.set(normalizedRole);
   }
 
   logoutAndRedirect(): void {

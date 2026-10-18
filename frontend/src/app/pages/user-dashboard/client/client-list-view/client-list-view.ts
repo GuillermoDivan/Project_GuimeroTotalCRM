@@ -8,7 +8,7 @@ import { Company } from '../../../../model/company.model';
 import { Modal } from '../../../../shared/modal/modal';
 import { ClientForm } from '../client-form/client-form';
 import { Toast } from '../../../../shared/toast/toast';
-import { catchError, debounceTime, distinctUntilChanged, EMPTY, finalize, Subject, switchMap, takeUntil } from 'rxjs';
+import { catchError, EMPTY, finalize, Subject, switchMap, takeUntil, timer } from 'rxjs';
 import { TableColumn } from '../../../../model/table-column.model';
 import { DataTable } from '../../../../shared/data-table/data-table';
 import { TableTemplateDirective } from '../../../../shared/data-table/table-template.directive';
@@ -117,8 +117,7 @@ export class ClientListView implements OnInit {
     this.loadCompanies();
     this.searchSubject
       .pipe(
-        debounceTime(100),
-        switchMap(({ term, page }) => {
+        switchMap(({ term, page }) => timer(100).pipe(switchMap(() => {
           this.loadingClients.set(true);
           const request = term
             ? this.clientService.searchClients(term, page - 1, this.pageSize)
@@ -135,7 +134,7 @@ export class ClientListView implements OnInit {
               return EMPTY;
             })
           );
-        }),
+        }))),
         takeUntil(this.destroy$)
       )
       .subscribe((response) => {
