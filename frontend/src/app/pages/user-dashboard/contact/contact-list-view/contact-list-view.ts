@@ -10,13 +10,12 @@ import { TableColumn } from '../../../../model/table-column.model';
 import { TableTemplateDirective } from '../../../../shared/data-table/table-template.directive';
 import {
   catchError,
-  debounceTime,
-  distinctUntilChanged,
   EMPTY,
   finalize,
   Subject,
   switchMap,
   takeUntil,
+  timer,
 } from 'rxjs';
 
 @Component({
@@ -65,8 +64,7 @@ export class ContactListView implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.searchSubject
       .pipe(
-        debounceTime(250),
-        switchMap(({ term, page }) => {
+        switchMap(({ term, page }) => timer(250).pipe(switchMap(() => {
           this.loadingContacts.set(true);
           const request = term
             ? this.contactService.searchContacts(term, page - 1, this.pageSize)
@@ -84,7 +82,7 @@ export class ContactListView implements OnInit, OnDestroy {
               return EMPTY;
             })
           );
-        }),
+        }))),
         takeUntil(this.destroy$)
       )
       .subscribe((response) => {

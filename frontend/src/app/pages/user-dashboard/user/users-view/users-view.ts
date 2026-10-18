@@ -9,7 +9,7 @@ import { UserForm } from '../user-form/user-form';
 import { TableColumn } from '../../../../model/table-column.model';
 import { DataTable } from '../../../../shared/data-table/data-table';
 import { TableTemplateDirective } from '../../../../shared/data-table/table-template.directive';
-import { catchError, debounceTime, distinctUntilChanged, EMPTY, finalize, Subject, switchMap, takeUntil } from 'rxjs';
+import { catchError, EMPTY, finalize, Subject, switchMap, takeUntil, timer } from 'rxjs';
 import { HasRoleDirective } from '../../../../shared/directives/has-role.directive';
 import { AuthService } from '../../../../services/auth/auth.service';
 import { RateLimitService } from '../../../../services/rate-limit.service';
@@ -71,8 +71,7 @@ export class UsersView implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.searchSubject
       .pipe(
-        debounceTime(100),
-        switchMap(({ term, page }) => {
+        switchMap(({ term, page }) => timer(100).pipe(switchMap(() => {
           this.loadingUsers.set(true);
           return this.UserService.getUserList(term || undefined, page - 1, this.pageSize).pipe(
             finalize(() => this.loadingUsers.set(false)),
@@ -86,7 +85,7 @@ export class UsersView implements OnInit, OnDestroy {
               return EMPTY;
             })
           );
-        }),
+        }))),
         takeUntil(this.destroy$)
       )
       .subscribe((response) => {
