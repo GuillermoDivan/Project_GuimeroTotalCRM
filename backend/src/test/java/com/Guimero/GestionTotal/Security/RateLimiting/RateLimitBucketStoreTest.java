@@ -134,7 +134,7 @@ class RateLimitBucketStoreTest {
         } finally { resume.countDown(); }
     }
 
-    @org.springframework.context.annotation.Configuration
+    @org.springframework.boot.test.context.TestConfiguration
     @org.springframework.scheduling.annotation.EnableScheduling
     static class CleanupFixture {
         @org.springframework.context.annotation.Bean RateLimitProperties fixtureProperties() {

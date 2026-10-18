@@ -18,6 +18,7 @@ test('missing EOF and malformed UTF8 cannot be interpreted as a clean capture', 
   assert.ok(!missing.verified()); assert.throws(() => missing.text('stderr'), /ORIGINAL_CAPTURE_NOT_COMPLETE/);
   const malformed = new OriginalOutputCapture(); malformed.write('stdout', Buffer.from([0xc3]));
   assert.throws(() => malformed.end('stdout'), /ORIGINAL_CAPTURE_UTF8_INVALID/); assert.ok(!malformed.verified());
+  assert.equal(malformed.failureCode, 'OUTPUT_UTF8');
 });
 test('combined reservation rejects overflow irreversibly before retaining rejected bytes', () => {
   const capture = new OriginalOutputCapture(8);
@@ -25,6 +26,7 @@ test('combined reservation rejects overflow irreversibly before retaining reject
   assert.throws(() => capture.write('stdout', Buffer.from('x')), /ORIGINAL_CAPTURE_INCOMPLETE/);
   assert.throws(() => capture.write('stderr', Buffer.alloc(0)), /ORIGINAL_CAPTURE_INCOMPLETE/);
   assert.ok(capture.bytes === 8 && capture.failed);
+  assert.equal(capture.failureCode, 'OUTPUT_LIMIT'); // The second rejection preserves the original cause.
 });
 test('writes after EOF fail and cannot be recovered as verified', () => {
   const capture = new OriginalOutputCapture(); capture.end('stdout'); capture.end('stderr');

@@ -352,7 +352,7 @@ public final class DiagnosticPrivacyRuntimeIT {
                     && diagnostic.evaluateOperation(scope.registry).state() == State.CLEAN);
         }
     }
-    private static final class BoundedBody implements HttpResponse.BodySubscriber<String> {
+    static final class BoundedBody implements HttpResponse.BodySubscriber<String> {
         final CompletableFuture<String> result = new CompletableFuture<>(); final ByteArrayOutputStream bytes = new ByteArrayOutputStream(); Flow.Subscription subscription;
         @Override public CompletionStage<String> getBody() { return result; }
         @Override public void onSubscribe(Flow.Subscription subscription) { this.subscription = subscription; subscription.request(1); }

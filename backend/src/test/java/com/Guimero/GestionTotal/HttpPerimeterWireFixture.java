@@ -95,7 +95,7 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
         volatile boolean limitsChanged;
         State(Path base) { this.base = base; }
     }
-    @Configuration(proxyBeanMethods = false)
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
     @EnableWebMvc @EnableWebSecurity
     @org.springframework.data.web.config.EnableSpringDataWebSupport
     @EnableConfigurationProperties({ServerProperties.class, MultipartProperties.class})
@@ -247,6 +247,7 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
         var page = new org.apache.tomcat.util.descriptor.web.ErrorPage(); page.setErrorCode(400); page.setLocation("/error");
         if (enabled) nativeContext.addErrorPage(page); else nativeContext.removeErrorPage(page);
     }
+    @org.springframework.boot.test.context.TestComponent
     @RestController
     public static class ReplaySeam {
         private final State state;

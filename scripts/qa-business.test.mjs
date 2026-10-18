@@ -82,21 +82,31 @@ test('business command accepts only existing JDK location, never free runtime ov
     assert.throws(() => options(['business-api', flag, 'anything']));
   assert.throws(() => options(['business-browser']));
 });
-test('runtime is unconditionally held: no metadata flag is a capability', () => {
+test('unbound runtime rejects: no metadata flag is a capability', () => {
   assert.throws(() => requireBusinessApiRuntime(), { code: 'BUSINESS_RUNTIME_NOT_READY' });
   assert.throws(() => requireBusinessApiRuntime({ ready: true, admitted: true }), { code: 'BUSINESS_RUNTIME_NOT_READY' });
 });
 test('pure XML gate rejects arbitrary inventories before reading or creating evidence', async () => {
   await assert.rejects(preservePureJavaReports('not-read', 'not-created', 0, 0, { OtherTest: ['method'] }), /Closed pure Java inventory only/);
 });
-test('held business command cannot reserve, spawn or silently pass as an unknown requested layer', async () => {
-  const reports = path.join(root, 'reports');
+test('unbound business command cannot reserve, spawn or silently pass as an unknown requested layer', async () => {
+  // Observe the runner's namespace and reservation, not temporary reports from concurrent suites.
+  const reports = path.join(root, 'reports', 'test-runs');
   const inventory = async () => {
     try { return (await readdir(reports)).sort(); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   };
   const before = await inventory();
-  await assert.rejects(main(['business-api']), { code: 'BUSINESS_RUNTIME_NOT_READY' });
+  const reservation = async () => {
+    try { return await readFile(path.join(root, 'reports', 'qa-reservation.lock'), 'utf8'); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  };
+  const lock = await reservation();
+  const savedJavaHome = process.env.JAVA_HOME;
+  delete process.env.JAVA_HOME;
+  try { await assert.rejects(main(['business-api']), { code: 'BUSINESS_RUNTIME_NOT_READY' }); }
+  finally { if (savedJavaHome !== undefined) process.env.JAVA_HOME = savedJavaHome; }
   assert.deepEqual(await inventory(), before);
+  assert.equal(await reservation(), lock);
 });
 test('old holds and active backend phase stay unchanged', () => {
   for (const command of ['mysql-it', 'all', 'frontend', 'e2e-mock', 'e2e-h2', 'business-api', 'business-browser'])

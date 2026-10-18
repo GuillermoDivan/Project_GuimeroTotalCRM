@@ -208,8 +208,15 @@
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.4</version>
 				<configuration>
-					<argLine>@{argLine} -Dspring.dotenv.enabled=false -Dspring.config.location=classpath:/application.properties -Dspring.devtools.restart.enabled=false</argLine>
-					<excludes><exclude>**/*IT.java</exclude></excludes>
+					<argLine>@{argLine} -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dspring.dotenv.enabled=false -Dspring.config.location=classpath:/application.properties -Dspring.devtools.restart.enabled=false</argLine>
+					<excludes>
+						<exclude>**/*IT.java</exclude>
+						<!-- Run these ten native cases through qa-privacy's five closed selectors.
+						     They require parent-owned temporary reservations; never remove that guard. -->
+						<exclude>**/HttpPerimeterBodyWireTest.java</exclude>
+						<exclude>**/HttpPerimeterContractWireTest.java</exclude>
+						<exclude>**/HttpPerimeterLifecycleTest.java</exclude>
+					</excludes>
 					<failIfNoTests>true</failIfNoTests><enablePropertiesElement>false</enablePropertiesElement>
 					<classpathDependencyExcludes><classpathDependencyExclude>me.paulschwarz:spring-dotenv</classpathDependencyExclude></classpathDependencyExcludes>
 					<systemPropertyVariables><user.home>${project.build.directory}/qa-home</user.home></systemPropertyVariables>
@@ -351,7 +358,7 @@
 					<groupId>org.apache.maven.plugins</groupId><artifactId>maven-failsafe-plugin</artifactId><version>3.5.4</version>
 					<configuration>
 						<includes><include>**/RateLimitMySqlIT.java</include><include>**/RateLimitHttpMySqlIT.java</include></includes>
-						<argLine>@{itArgLine} -Dspring.dotenv.enabled=false -Dspring.config.location=classpath:/application.properties -Dspring.devtools.restart.enabled=false</argLine>
+						<argLine>@{itArgLine} -Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dspring.dotenv.enabled=false -Dspring.config.location=classpath:/application.properties -Dspring.devtools.restart.enabled=false</argLine>
 						<failIfNoTests>true</failIfNoTests><enablePropertiesElement>false</enablePropertiesElement>
 						<classpathDependencyExcludes><classpathDependencyExclude>me.paulschwarz:spring-dotenv</classpathDependencyExclude></classpathDependencyExcludes>
 						<systemPropertyVariables><user.home>${project.build.directory}/qa-home</user.home></systemPropertyVariables>

@@ -12,6 +12,7 @@ public final class PerimeterJulCapture implements AutoCloseable {
     private final List<Saved> saved = new ArrayList<>();
     private final PrivacyCanaries.Capture capture;
     private final boolean requireWorker;
+    private final String workerSource;
     private boolean invalid, closed, control, workerControl, restored;
     private final long installingThread = Thread.currentThread().threadId();
     private int records, warnings, errors;
@@ -19,7 +20,13 @@ public final class PerimeterJulCapture implements AutoCloseable {
 
     public PerimeterJulCapture() { this(1024 * 1024, true, true); }
     private PerimeterJulCapture(int limit, boolean controls, boolean requireWorker) {
+        this(limit, controls, requireWorker, HttpPerimeterWireFixture.class.getName());
+    }
+    static PerimeterJulCapture businessBootstrap() { return new PerimeterJulCapture(1024 * 1024, true, false, BusinessAcceptanceFixture.class.getName()); }
+    static PerimeterJulCapture businessRuntime() { return new PerimeterJulCapture(1024 * 1024, true, true, BusinessAcceptanceFixture.class.getName()); }
+    private PerimeterJulCapture(int limit, boolean controls, boolean requireWorker, String workerSource) {
         this.capture = new PrivacyCanaries.Capture(Set.of(PrivacyCanaries.Sink.DIAGNOSTIC), limit); this.requireWorker = requireWorker;
+        this.workerSource = workerSource;
         try {
             for (var logger : loggers()) {
                 var handlers = List.of(logger.getHandlers());
@@ -67,7 +74,7 @@ public final class PerimeterJulCapture implements AutoCloseable {
             try {
                 records++; boolean bootstrapControl = CONTROL.equals(record.getMessage());
                 boolean threadControl = "PERIMETER_JUL_THREAD_CONTROL".equals(record.getMessage())
-                        && HttpPerimeterWireFixture.class.getName().equals(record.getLoggerName()) && record.getLongThreadID() != installingThread;
+                        && workerSource.equals(record.getLoggerName()) && record.getLongThreadID() != installingThread;
                 boolean isControl = bootstrapControl || threadControl; control |= bootstrapControl; workerControl |= threadControl;
                 if (!isControl && record.getLevel().intValue() >= Level.SEVERE.intValue()) errors++;
                 else if (!isControl && record.getLevel().intValue() >= Level.WARNING.intValue()) warnings++;

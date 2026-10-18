@@ -54,7 +54,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 @TestPropertySource(locations = "classpath:/application.properties", properties = {
         "security.cors.allowed-origin=http://configured.example.invalid:4300", "server.forward-headers-strategy=none"})
 public class HttpPerimeterMockMvcTest {
-    @Configuration(proxyBeanMethods = false)
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
     @EnableWebMvc
     @EnableWebSecurity
     @org.springframework.data.web.config.EnableSpringDataWebSupport
@@ -93,6 +93,7 @@ public class HttpPerimeterMockMvcTest {
     @MockitoBean UserRepository userRepository;
     @MockitoBean RateLimitService limiter;
     private PrivacyCase c;
+    @org.springframework.boot.test.context.TestComponent
     @RestController
     public static class MappingSeams {
         static final AtomicInteger calls = new AtomicInteger();

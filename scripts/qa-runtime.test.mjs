@@ -58,9 +58,11 @@ test('owned child exit code preserved and unrelated sentinel process survives', 
   const env = environment(undefined, 'test');
   const processes = new Processes(env);
   const sentinel = new Processes(env);
-  const alive = await sentinel.start(process.execPath, [path.join(root, 'scripts', 'qa.mjs'), '--owned-node'], root, undefined, { controlled: true });
+  await assert.rejects(processes.run(process.execPath, ['-e', 'process.exit(7)'], root), error => error.exitCode === 7);
+  // owned-node is deliberately held with browser fixtures. Use the existing closed,
+  // no-business native receiver; start it after the exit probe, inside its real deadline.
+  const alive = await sentinel.start(process.execPath, [path.join(root, 'scripts', 'qa.mjs'), '--native-control-dummy', 'normal'], root, undefined, { controlled: true });
   try {
-    await assert.rejects(processes.run(process.execPath, ['-e', 'process.exit(7)'], root), error => error.exitCode === 7);
     const cleanup = await processes.cleanup();
     assert.equal(cleanup.verified, true);
     await assert.rejects(processes.run(process.execPath, ['-e', 'process.exit(0)'], root), /no new child/);
@@ -82,7 +84,9 @@ test('privacy gate rejects fixture credentials and admits summaries', async () =
 });
 test('source inventory excludes private/generated files and includes new public tooling', async () => {
   const snapshot = await sourceSnapshot();
-  assert.equal(snapshot.files.some(item => /(?:\.idea|\.opencode|node_modules|target|reports|\/\.env)/.test(item.file)), false);
+  assert.equal(snapshot.files.some(item => /(?:\.idea|\.opencode|node_modules|target|reports)/.test(item.file)
+    || /\/\.env/.test(item.file) && item.file !== 'backend/.env.example'), false);
+  assert.equal(snapshot.files.some(item => item.file === 'backend/.env.example'), true); // Exact tracked public product contract.
   assert.equal(snapshot.files.some(item => item.file === 'scripts/qa.mjs'), true);
   assert.equal(snapshot.files.some(item => item.file === 'backend/.mvn/wrapper/maven-wrapper.properties'), true);
 });

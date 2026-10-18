@@ -188,6 +188,8 @@ public final class QaBoundary implements ContextCustomizerFactory {
         require21();
         if (STOP_REQUESTED.get()) throw new IllegalStateException("QA cancelled before new context startup");
         watchStop(context); // Register BEFORE refresh/bean creation, not at ContextRefreshedEvent.
+        if (!context.getBeanFactory().containsSingleton("qaMockMvcParserBinding"))
+            context.getBeanFactory().registerSingleton("qaMockMvcParserBinding", new MockMvcParserBinding());
         // Test mail beans are mocks/no-op. Port zero prevents accidentally using an unrelated loopback SMTP service.
         context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("qa-mail-boundary", Map.of(
                 "spring.mail.host", "127.0.0.1", "spring.mail.port", "0", "management.health.mail.enabled", "false")));
@@ -207,6 +209,20 @@ public final class QaBoundary implements ContextCustomizerFactory {
                     + " java=21 layer=" + (h2 ? layer : "mysql-it") + " db=" + (h2 ? "H2-memory" : "MySQL-owned") + " mail=mock-noop-loopback-owned");
         });
     }
+    /** MockMvc has no Catalina pipeline. Bind the same test connector defaults explicitly,
+     * before the product filters, without inventing a fallback for real Servlet requests. */
+    private static final class MockMvcParserBinding implements org.springframework.boot.test.autoconfigure.web.servlet.MockMvcBuilderCustomizer,
+            org.springframework.core.Ordered {
+        @Override public int getOrder() { return HIGHEST_PRECEDENCE; }
+        @Override public void customize(org.springframework.test.web.servlet.setup.ConfigurableMockMvcBuilder<?> builder) {
+            var settings = com.Guimero.GestionTotal.Security.HttpPerimeter.ReplayParserSettings.from(
+                    new org.apache.catalina.connector.Connector(), new jakarta.servlet.MultipartConfigElement("", 1048576, 10485760, 0));
+            builder.addFilters((jakarta.servlet.Filter) (request, response, chain) -> {
+                settings.attach((jakarta.servlet.http.HttpServletRequest) request);
+                chain.doFilter(request, response);
+            });
+        }
+    }
     public static void watchStop(ConfigurableApplicationContext context) {
         if (PROCESS_SAFETY_REVIEW_REQUIRED) throw new IllegalStateException("P0 context watcher held before initialization");
         String identity = OWNED_CONTEXTS.computeIfAbsent(context, ignored -> UUID.randomUUID().toString());
@@ -224,6 +240,7 @@ public final class QaBoundary implements ContextCustomizerFactory {
                 () -> "CRM_QA_CONTAINER_CLOSED run=" + runId() + " pid=" + ProcessHandle.current().pid() + " container=" + id + " pools=closed");
     }
     public static void closeOwnedContexts() throws Exception {
+        if (BusinessFixtureSession.present()) { BusinessFixtureSession.current().closeResources(); return; }
         if (PRIVACY_CLOSE != null) { PRIVACY_CLOSE.close(); return; }
         if (OWNED_CONTEXTS.isEmpty() && OWNED_CONTAINERS.isEmpty()) return; // Pure JUnit session: no app effects, even during fixture hold.
         if (PROCESS_SAFETY_REVIEW_REQUIRED) throw new IllegalStateException("P0 context close held; no close/exit effects");

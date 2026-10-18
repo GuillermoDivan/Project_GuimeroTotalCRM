@@ -19,7 +19,8 @@ class BusinessFixtureOutputTest {
     static final List<String> METHODS = List.of("benignOriginalStreamsStayPrivateAndRestore", "canariesAndSplitUtf8AreObserved",
             "missingMalformedAndOverflowStayIncomplete", "invalidIdsCannotInstall", "overlappingScopesAndPrematureSnapshotsReject",
             "replacedStreamsAndInvalidNoticesReject", "metadataQuotaIncludesInstallationAndClosure",
-            "transportFailuresStayPrivateAndReleaseRestoredScope", "closeIsIdempotentAndClosedScopeCannotPublish");
+            "transportFailuresStayPrivateAndReleaseRestoredScope", "closeIsIdempotentAndClosedScopeCannotPublish",
+            "lateWritersCannotKeepCachedCleanSnapshot", "boundarySinkCannotFollowAnotherScope", "resourceMetadataRejectsUnboundValues");
     private PrintStream previousOut, previousErr;
     private ByteArrayOutputStream metadata, diagnostics;
     private BusinessFixtureOutput scope;
@@ -152,6 +153,33 @@ class BusinessFixtureOutputTest {
         check(scope.snapshot() == result && metadata.size() == length && result.streams() == CLEAN);
     }); }
 
+    @Test void lateWritersCannotKeepCachedCleanSnapshot() { safe(() -> {
+        open(new PrivacyCanaries()); var retained = System.out; benign(); scope.close();
+        check(scope.snapshot().streams() == CLEAN);
+        retained.print("late-worker");
+        check(scope.snapshot().streams() == INCOMPLETE && scope.snapshot().restored());
+        check(!metadata.toString(StandardCharsets.UTF_8).contains("late-worker"));
+    }); }
+
+    @Test void boundarySinkCannotFollowAnotherScope() { safe(() -> {
+        check(BusinessFixtureOutput.bindBoundarySink() == null);
+        open(new PrivacyCanaries()); var sink = BusinessFixtureOutput.bindBoundarySink();
+        check(sink != null); sink.notice(BusinessFixtureOutput.Notice.RUNTIME_OBSERVED); benign(); scope.close();
+        open(new PrivacyCanaries()); benign();
+        rejects(() -> sink.notice(BusinessFixtureOutput.Notice.RUNTIME_OBSERVED));
+        scope.close(); check(scope.snapshot().streams() == CLEAN);
+    }); }
+
+    @Test void resourceMetadataRejectsUnboundValues() { safe(() -> {
+        var identity = ids(); scope = BusinessFixtureOutput.install(identity, new PrivacyCanaries()); benign();
+        rejects(() -> scope.requireActive(ids()));
+        rejects(() -> scope.resource(ids(), "a".repeat(64), UUID.randomUUID().toString(), List.of(), "CREATED"));
+        rejects(() -> scope.resource(identity, "raw-data", UUID.randomUUID().toString(), List.of(), "CREATED"));
+        rejects(() -> scope.resource(identity, "a".repeat(64), UUID.randomUUID().toString(), List.of(), "raw-data"));
+        scope.close(); check(scope.snapshot().streams() == CLEAN);
+        check(!metadata.toString(StandardCharsets.UTF_8).contains("raw-data"));
+    }); }
+
     /** Fixed technical selection, reusing the existing private JUnit executor; no XML/raw reporters. */
     public static void main(String[] args) {
         PrintStream output = System.out;
@@ -167,7 +195,7 @@ class BusinessFixtureOutputTest {
                     "zeroMissingExtraDuplicateAndForeignTerminalsRejected", "failSkipAbortNeverBecomeAccepted",
                     "incompletePlanContainerFailureAndRerunStayRejected", "nullObservationDoesNotManufactureSuccess"), null);
             tests = current.tests() + regression.tests(); failed = current.failed() + regression.failed(); skipped = current.skipped() + regression.skipped();
-            complete = current.complete() && regression.complete() && !current.secondaryFailure() && !regression.secondaryFailure() && tests == 17;
+            complete = current.complete() && regression.complete() && !current.secondaryFailure() && !regression.secondaryFailure() && tests == 20;
         } catch (Throwable failure) { failed++; }
         finally { try { capture.close(); safeOutput = capture.safeForPublication(); } catch (Throwable failure) { safeOutput = false; } }
         boolean passed = complete && failed == 0 && skipped == 0 && safeOutput;

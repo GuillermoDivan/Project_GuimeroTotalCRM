@@ -85,6 +85,81 @@ final class BusinessFixtureOutput implements AutoCloseable {
         }
     }
 
+    void requireActive(Ids expected) {
+        synchronized (LOCK) {
+            requireInstalled();
+            if (active != this || !ids.equals(expected)) throw new IllegalStateException("BUSINESS_OUTPUT_BINDING_REJECTED");
+        }
+    }
+
+    void control(QaDirectShutdown.Receiver receiver, boolean finished) {
+        synchronized (LOCK) {
+            requireInstalled();
+            if (!ids.run().equals(receiver.run) || !ids.resource().toString().equals(receiver.resource)
+                    || receiver.controlHash == null || !receiver.controlHash.matches("[a-f0-9]{64}"))
+                throw new IllegalStateException("BUSINESS_CONTROL_OUTPUT_REJECTED");
+            try {
+                if (++metadataEvents > MAX_METADATA_EVENTS || originalOut.checkError()) throw new IllegalStateException();
+                originalOut.println(receiver.ack(finished ? "CLOSED" : "BOUND"));
+                if (originalOut.checkError()) throw new IllegalStateException();
+            } catch (Throwable failure) {
+                invalid = true; metadataHealthy = false;
+                throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE");
+            }
+        }
+    }
+
+    void resource(Ids expected, String container, String session, java.util.List<String> volumes, String phase) {
+        synchronized (LOCK) {
+            requireActive(expected);
+            if (container == null || !container.matches("[a-f0-9]{64}") || session == null
+                    || !session.matches("[a-f0-9-]{36}") || volumes == null || volumes.size() > 1
+                    || volumes.stream().anyMatch(value -> !value.matches("[a-f0-9]{64}"))
+                    || !Set.of("CREATED", "INVENTORIED", "STARTING", "CLOSED").contains(phase))
+                throw new IllegalStateException("BUSINESS_RESOURCE_OUTPUT_REJECTED");
+            try {
+                if (++metadataEvents > MAX_METADATA_EVENTS || originalOut.checkError()) throw new IllegalStateException();
+                originalOut.println("CRM_QA_BUSINESS_RESOURCE run=" + ids.run() + " container=" + container
+                        + " session=" + session + " volumes=" + (volumes.isEmpty() ? "none" : volumes.getFirst()) + " phase=" + phase);
+                if (originalOut.checkError()) throw new IllegalStateException();
+            } catch (Throwable failure) {
+                invalid = true; metadataHealthy = false;
+                throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE");
+            }
+        }
+    }
+
+    void session(Ids expected, String session) {
+        synchronized (LOCK) {
+            requireActive(expected);
+            if (session == null || !session.matches("[a-f0-9-]{36}")) throw new IllegalStateException("BUSINESS_SESSION_OUTPUT_REJECTED");
+            try {
+                if (++metadataEvents > MAX_METADATA_EVENTS || originalOut.checkError()) throw new IllegalStateException();
+                originalOut.println("CRM_QA_BUSINESS_SESSION run=" + ids.run() + " session=" + session);
+                if (originalOut.checkError()) throw new IllegalStateException();
+            } catch (Throwable failure) {
+                invalid = true; metadataHealthy = false;
+                throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE");
+            }
+        }
+    }
+
+    void auxiliary(Ids expected, String id, String session) {
+        synchronized (LOCK) {
+            requireActive(expected);
+            if (id == null || !id.matches("[a-f0-9]{64}") || session == null || !session.matches("[a-f0-9-]{36}"))
+                throw new IllegalStateException("BUSINESS_AUXILIARY_OUTPUT_REJECTED");
+            try {
+                if (++metadataEvents > MAX_METADATA_EVENTS || originalOut.checkError()) throw new IllegalStateException();
+                originalOut.println("CRM_QA_BUSINESS_AUXILIARY run=" + ids.run() + " container=" + id + " session=" + session + " kind=RYUK");
+                if (originalOut.checkError()) throw new IllegalStateException();
+            } catch (Throwable failure) {
+                invalid = true; metadataHealthy = false;
+                throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE");
+            }
+        }
+    }
+
     void notice(Notice notice) {
         synchronized (LOCK) {
             if (notice == null) {

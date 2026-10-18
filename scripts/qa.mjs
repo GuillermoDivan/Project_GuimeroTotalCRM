@@ -252,7 +252,7 @@ async function launchMaven(processes, args, onLine) {
   const executable = path.join(processes.env.JAVA_HOME, 'bin', windows ? 'java.exe' : 'java');
   const launcher = probeJavaLauncher(executable, processes.env);
   const argumentsFile = await writeJavaArguments(path.join(cache, 'tmp', processes.env.CRM_QA_RUN_ID, 'maven-arguments'), [
-    '-Dspring.dotenv.enabled=false', '-Dspring.devtools.restart.enabled=false',
+    '-Dstdout.encoding=UTF-8', '-Dstderr.encoding=UTF-8', '-Dspring.dotenv.enabled=false', '-Dspring.devtools.restart.enabled=false',
     `-Dmaven.home=${home}`, `-Dmaven.multiModuleProjectDirectory=${backend}`, `-Dclassworlds.conf=${path.join(home, 'bin', 'm2.conf')}`,
     '-cp', path.join(home, 'boot', jars[0]), 'org.codehaus.plexus.classworlds.launcher.Launcher', ...mavenArgs(args).slice(wrapper().args.length),
   ], launcher);
@@ -715,7 +715,11 @@ export async function main(args = process.argv.slice(2)) {
   const config = options([...args]);
   if (config.command === 'business-api') {
     parseBusinessManifest(await readFile(path.join(backend, 'src', 'test', 'resources', 'business-selectors.json'), 'utf8'));
-    requireBusinessApiRuntime(); // Checkpoint: BEFORE control/reservation/tools; no fallthrough to PASS.
+    if (!config.javaHome) requireBusinessApiRuntime(); // Unbound call still rejects before reservation/tools.
+    // Dedicated closed path: native controls -> actual bound JUnit/fixture -> BA01-03 -> post-exit gates.
+    // Never fall through the legacy layer loop, which has no business selector implementation.
+    const { runBusinessApi } = await import('./qa-business-runtime.mjs');
+    return (await runBusinessApi(config.javaHome)).passed ? 0 : 1;
   }
   requireRunnerPhase(config.command); // Before control binding, reservation, files, tools or application effects.
   const parentControl = process.env.CRM_QA_CONTROL_RESOURCE ? await nodeControl() : null;
@@ -868,7 +872,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.join(root, 'script
     : process.argv[2] === '--owned-angular' ? ownedAngular().then(() => 0) : process.argv[2] === '--owned-node' ? ownedNode().then(() => 0) : main();
   execution.then(code => { process.exitCode = code; }).catch(error => {
     if (error.code === 'BUSINESS_RUNTIME_NOT_READY')
-      console.error('INCIDENCIA BUSINESS_RUNTIME_NOT_READY: contrato BA01-BA03 reconocido; fixture/captura/cierre pendientes, sin reserva ni inicio de negocio');
+      console.error('INCIDENCIA BUSINESS_RUNTIME_NOT_READY: entrada sin JDK21 explícito; no reserva ni inicio de negocio');
     else if (/^(?:UNICODE_UNREPRESENTABLE|UNSUPPORTED_LAUNCHER_CHARSET|INCONSISTENT_LAUNCHER_CHARSET|JDK21_LAUNCHER_PROBE_FAILED)$/.test(error.code ?? ''))
       console.error(`INCIDENCIA ${error.code}: seleccione JDK21/entorno existente compatible; target no admitido, sin sustitución, retry ni modificación del host`);
     else console.error('INCIDENCIA: operación detenida; recurso/prerrequisito no válido, sin retry/instalación automática ni datos crudos');
