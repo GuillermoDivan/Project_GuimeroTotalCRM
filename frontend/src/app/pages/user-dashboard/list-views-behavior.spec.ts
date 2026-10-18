@@ -1,4 +1,4 @@
-import { signal, Type } from '@angular/core';
+import { computed, signal, Type } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { ClientListView } from './client/client-list-view/client-list-view';
@@ -21,7 +21,7 @@ describe('active list views', () => {
     const fixture = createListFixture(ClientListView, [
       { provide: ClientService, useValue: clientService },
       { provide: CompanyService, useValue: companyService },
-      { provide: AuthService, useValue: { isAdmin: role } },
+      { provide: AuthService, useValue: { isAdmin: role, role: computed(() => role() ? 'admin' : 'user') } },
     ]);
     const view = fixture.componentInstance;
     view.clientList.set([{ id: 'c1', name: 'Ana', lastname: 'Lopez', enabled: true, companyId: null, responsibleUsername: 'ana' } as any, { id: 'c2', enabled: false } as any]);
@@ -43,7 +43,7 @@ describe('active list views', () => {
     const companyService = { deleteCompany: vi.fn().mockReturnValue(of(undefined)) };
     const fixture = createListFixture(CompanyListView, [
       { provide: CompanyService, useValue: companyService },
-      { provide: AuthService, useValue: { isAdmin: role } },
+      { provide: AuthService, useValue: { isAdmin: role, role: computed(() => role() ? 'admin' : 'user') } },
     ]);
     const view = fixture.componentInstance;
     view.companyList.set([{ id: 'co1', name: 'Acme', enabled: true } as any, { id: 'co2', enabled: false } as any]);
@@ -60,7 +60,7 @@ describe('active list views', () => {
     const taskService = { deleteTask: vi.fn().mockReturnValue(of(undefined)) };
     const fixture = createListFixture(TasksView, [
       { provide: TaskService, useValue: taskService },
-      { provide: AuthService, useValue: { isAdmin: role } },
+      { provide: AuthService, useValue: { isAdmin: role, role: computed(() => role() ? 'admin' : 'user') } },
     ]);
     const view = fixture.componentInstance;
     view.tasks.set([{ id: 't1', enabled: true } as any, { id: 't2', enabled: false } as any]);
@@ -80,7 +80,7 @@ describe('active list views', () => {
     };
     const fixture = createListFixture(UsersView, [
       { provide: UserService, useValue: userService },
-      { provide: AuthService, useValue: { isAdmin: role } },
+      { provide: AuthService, useValue: { isAdmin: role, role: computed(() => role() ? 'admin' : 'user') } },
     ]);
     const view = fixture.componentInstance;
     view.users.set([{ id: 'u1', enabled: true } as any]);

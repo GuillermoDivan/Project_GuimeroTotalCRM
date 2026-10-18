@@ -1,0 +1,89 @@
+package com.Guimero.GestionTotal;
+
+import org.junit.jupiter.api.Test;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+import static org.junit.jupiter.api.Assertions.*;
+import static com.Guimero.GestionTotal.BusinessApiContract.*;
+
+/** Synthetic controls only: no business methods, fixture, DB, SMTP or application. */
+class BusinessApiContractTest {
+    private static String json() throws Exception {
+        try (var stream = BusinessApiContractTest.class.getResourceAsStream("/business-selectors.json")) {
+            assertNotNull(stream); return new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+    private static List<Selection> read(String input) throws Exception {
+        return manifest(new ByteArrayInputStream(input.getBytes(StandardCharsets.UTF_8)));
+    }
+    private static List<Execution> successful() {
+        return SELECTIONS.stream().map(selection -> new Execution(selection, Status.SUCCESSFUL)).toList();
+    }
+    @Test void exactManifestBindsThreeMethodsNotRequests() throws Exception {
+        assertEquals(SELECTIONS, read(json()));
+        assertEquals(3, SELECTIONS.size());
+        assertThrows(UnsupportedOperationException.class, () -> SELECTIONS.clear());
+    }
+    @Test void alteredIdentityFieldsOrderAndTypesRejected() throws Exception {
+        String original = json();
+        for (String changed : List.of(original.replace("BA01", "BA99"), original.replace("BusinessApiMySqlIT", "RateLimitMySqlIT"),
+                original.replace("publicRegistrationRequiresCapturedConfirmation", "arbitrary"),
+                original.replace("\"schema\": 1", "\"schema\": \"1\""), original.replace("\"schema\": 1", "\"extra\": true, \"schema\": 1"),
+                original.replace("\"id\": \"BA01\"", "\"extra\": true, \"id\": \"BA01\""))) {
+            assertThrows(Exception.class, () -> read(changed));
+        }
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var tree = mapper.readTree(original); var rows = (com.fasterxml.jackson.databind.node.ArrayNode) tree.get("business-api");
+        var first = rows.remove(0); rows.add(first);
+        assertThrows(IllegalStateException.class, () -> read(tree.toString()));
+    }
+    @Test void missingExtraDuplicateAndTrailingJsonRejected() throws Exception {
+        String original = json();
+        assertThrows(IllegalStateException.class, () -> manifest(null));
+        assertThrows(Exception.class, () -> read(original + " {}"));
+        assertThrows(Exception.class, () -> read(original.replace("\"schema\": 1", "\"schema\": 1, \"schema\": 1")));
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        for (int variant = 0; variant < 3; variant++) {
+            var tree = mapper.readTree(original); var rows = (com.fasterxml.jackson.databind.node.ArrayNode) tree.get("business-api");
+            if (variant == 0) rows.remove(0);
+            if (variant == 1) rows.add(rows.get(0).deepCopy());
+            if (variant == 2) rows.set(1, rows.get(0).deepCopy());
+            assertThrows(IllegalStateException.class, () -> read(tree.toString()));
+        }
+    }
+    @Test void exactSuccessfulTerminalsAcceptedOnlyAsTechnicalOutcome() {
+        var outcome = assess(successful(), true, false);
+        assertTrue(outcome.accepted()); assertEquals(3, outcome.tests());
+        assertEquals(0, outcome.failed()); assertEquals(0, outcome.skipped());
+    }
+    @Test void zeroMissingExtraDuplicateAndForeignTerminalsRejected() {
+        List<List<Execution>> variants = new ArrayList<>();
+        variants.add(List.of()); variants.add(successful().subList(1, 3));
+        var extra = new ArrayList<>(successful()); extra.add(extra.getFirst()); variants.add(extra);
+        var duplicate = new ArrayList<>(successful()); duplicate.set(1, duplicate.getFirst()); variants.add(duplicate);
+        var foreign = new ArrayList<>(successful());
+        foreign.set(1, new Execution(new Selection("BA02", "OtherClass", SELECTIONS.get(1).method()), Status.SUCCESSFUL)); variants.add(foreign);
+        for (var rows : variants) assertFalse(assess(rows, true, false).accepted());
+    }
+    @Test void failSkipAbortNeverBecomeAccepted() {
+        for (Status status : List.of(Status.FAILED, Status.SKIPPED, Status.ABORTED)) {
+            var rows = new ArrayList<>(successful()); rows.set(1, new Execution(SELECTIONS.get(1), status));
+            var outcome = assess(rows, true, false);
+            assertFalse(outcome.accepted()); assertEquals(1, outcome.failed() + outcome.skipped());
+        }
+    }
+    @Test void incompletePlanContainerFailureAndRerunStayRejected() {
+        assertFalse(assess(successful(), false, false).accepted());
+        assertFalse(assess(successful(), true, true).accepted());
+        var rerun = new ArrayList<>(successful()); rerun.add(0, new Execution(SELECTIONS.getFirst(), Status.FAILED));
+        assertFalse(assess(rerun, true, false).accepted());
+    }
+    @Test void nullObservationDoesNotManufactureSuccess() {
+        assertFalse(assess(null, true, false).accepted());
+        var rows = new ArrayList<>(successful()); rows.set(0, null);
+        assertFalse(assess(rows, true, false).accepted());
+        rows.set(0, new Execution(SELECTIONS.getFirst(), null));
+        assertFalse(assess(rows, true, false).accepted());
+    }
+}

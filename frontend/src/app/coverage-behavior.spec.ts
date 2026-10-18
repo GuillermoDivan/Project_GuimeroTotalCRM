@@ -1,6 +1,7 @@
 import { Component, Type, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
+import { provideHttpClient } from '@angular/common/http';
 import { provideRouter, Router } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
 import { ClientListView } from './pages/user-dashboard/client/client-list-view/client-list-view';
@@ -135,14 +136,14 @@ describe('coverage behavior for tables and modals', () => {
   });
 });
 
-// HasRoleDirective se evalúa al montar; el flujo válido llega con la sesión y el
-// rol persistidos, y los cambios de rol invalidan ambos tokens en backend.
+// El montaje restaura la sesión persistida; las transiciones reactivas requieren
+// casos dedicados adicionales, pendientes de ejecución autorizada.
 describe('role mounted behavior', () => {
   afterEach(() => localStorage.clear());
 
   it('shows the mounted admin action for the persisted valid admin session', () => {
     localStorage.setItem(AuthService.ROLE_KEY, 'admin');
-    const adminFixture = createFixture(RoleHost, []);
+    const adminFixture = createFixture(RoleHost, [provideHttpClient(), provideRouter([])]);
     adminFixture.detectChanges();
     expect(adminFixture.nativeElement.textContent).toContain('acción administrativa');
   });
@@ -150,7 +151,7 @@ describe('role mounted behavior', () => {
   it('hides the mounted admin action for a persisted user session', () => {
     TestBed.resetTestingModule();
     localStorage.setItem(AuthService.ROLE_KEY, 'user');
-    const userFixture = createFixture(RoleHost, []);
+    const userFixture = createFixture(RoleHost, [provideHttpClient(), provideRouter([])]);
     userFixture.detectChanges();
     expect(userFixture.nativeElement.textContent).not.toContain('acción administrativa');
   });
@@ -164,7 +165,7 @@ describe('list view behavior', () => {
       deleteClient: vi.fn().mockReturnValue(of(undefined)),
     };
     const companies = { getCompanyOptions: vi.fn().mockReturnValue(of([company])) };
-    const auth = { isAdmin: signal(true) };
+    const auth = { isAdmin: signal(true), role: signal('admin') };
     const fixture = createFixture(ClientListView, [
       { provide: ClientService, useValue: clientService },
       { provide: CompanyService, useValue: companies },
@@ -217,7 +218,7 @@ describe('list view behavior', () => {
       searchCompanies: vi.fn().mockReturnValue(of(response([company]))),
       deleteCompany: vi.fn().mockReturnValue(of(undefined)),
     };
-    const auth = { isAdmin: signal(false) };
+    const auth = { isAdmin: signal(false), role: signal('user') };
     const fixture = createFixture(CompanyListView, [
       { provide: CompanyService, useValue: companyService },
       { provide: AuthService, useValue: auth },
@@ -253,7 +254,7 @@ describe('list view behavior', () => {
       searchTasks: vi.fn().mockReturnValue(of(response([task]))),
       deleteTask: vi.fn().mockReturnValue(of(undefined)),
     };
-    const auth = { isAdmin: signal(true) };
+    const auth = { isAdmin: signal(true), role: signal('admin') };
     const fixture = createFixture(TasksView, [
       { provide: TaskService, useValue: taskService },
       { provide: AuthService, useValue: auth },
@@ -298,7 +299,7 @@ describe('list view behavior', () => {
       softDeleteUser: vi.fn().mockReturnValue(of(undefined)),
       hardDeleteUser: vi.fn().mockReturnValue(of(undefined)),
     };
-    const auth = { isAdmin: signal(true) };
+    const auth = { isAdmin: signal(true), role: signal('admin') };
     const fixture = createFixture(UsersView, [
       { provide: UserService, useValue: userService },
       { provide: AuthService, useValue: auth },

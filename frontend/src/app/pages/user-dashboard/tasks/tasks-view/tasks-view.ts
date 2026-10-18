@@ -9,7 +9,7 @@ import { Task } from '../../../../model/task.model';
 import { TasksForm } from '../tasks-form/tasks-form';
 import { DataTable } from '../../../../shared/data-table/data-table';
 import { TableTemplateDirective } from '../../../../shared/data-table/table-template.directive';
-import { catchError, debounceTime, distinctUntilChanged, EMPTY, finalize, Subject, switchMap, takeUntil } from 'rxjs';
+import { catchError, EMPTY, finalize, Subject, switchMap, takeUntil, timer } from 'rxjs';
 import { HasRoleDirective } from '../../../../shared/directives/has-role.directive';
 import { AuthService } from '../../../../services/auth/auth.service';
 import { RateLimitService } from '../../../../services/rate-limit.service';
@@ -82,8 +82,7 @@ export class TasksView implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.searchSubject
       .pipe(
-        debounceTime(100),
-        switchMap(({ term, page }) => {
+        switchMap(({ term, page }) => timer(100).pipe(switchMap(() => {
           this.loadingTasks.set(true);
           const request = term
             ? this.taskService.searchTasks(term, page - 1, this.pageSize)
@@ -92,7 +91,7 @@ export class TasksView implements OnInit, OnDestroy {
             finalize(() => this.loadingTasks.set(false)),
             catchError((error) => {
               if (error.status === 429) return EMPTY;
-              console.error(error);
+              console.error('No se pudo cargar la lista de tareas.');
               this.showToast(
                 'No se pudo cargar la lista de tareas. Comuníquese con administración si el error persiste.',
                 'error'
@@ -100,7 +99,7 @@ export class TasksView implements OnInit, OnDestroy {
               return EMPTY;
             })
           );
-        }),
+        }))),
         takeUntil(this.destroy$)
       )
       .subscribe((response) => {
