@@ -78,7 +78,7 @@ export class UsersView implements OnInit, OnDestroy {
             finalize(() => this.loadingUsers.set(false)),
             catchError((error) => {
               if (error.status === 429) return EMPTY;
-              console.error(error);
+              console.error('No se pudo cargar la lista de usuarios.');
               this.showToast(
                 'No se pudo cargar la lista de usuarios. Comuníquese con administración si el error persiste.',
                 'error'
@@ -167,7 +167,7 @@ export class UsersView implements OnInit, OnDestroy {
         },
         error: (error) => {
           if (error.status === 429) return;
-          console.error(error);
+          console.error('No se pudo eliminar el usuario.');
           this.showToast(
             `Error al eliminar usuario ${error.error?.message ?? ''}`.trim(),
             'error'
@@ -184,7 +184,7 @@ export class UsersView implements OnInit, OnDestroy {
       },
       error: (error) => {
         if (error.status === 429) return;
-        console.error(error);
+        console.error('No se pudo ocultar el usuario.');
         this.showToast(`Error al ocultar usuario ${error.error?.message ?? ''}`.trim(), 'error');
       },
     });

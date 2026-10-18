@@ -126,7 +126,7 @@ export class ClientListView implements OnInit {
             finalize(() => this.loadingClients.set(false)),
             catchError((error) => {
               if (error.status === 429) return EMPTY;
-              console.error(error);
+              console.error('No se pudo cargar la lista de clientes.');
               this.showToast(
                 'No se pudo cargar la lista de clientes. Comuníquese con administración si el error persiste.',
                 'error'

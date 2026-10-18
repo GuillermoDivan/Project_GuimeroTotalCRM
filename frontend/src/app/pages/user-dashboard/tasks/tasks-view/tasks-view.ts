@@ -91,7 +91,7 @@ export class TasksView implements OnInit, OnDestroy {
             finalize(() => this.loadingTasks.set(false)),
             catchError((error) => {
               if (error.status === 429) return EMPTY;
-              console.error(error);
+              console.error('No se pudo cargar la lista de tareas.');
               this.showToast(
                 'No se pudo cargar la lista de tareas. Comuníquese con administración si el error persiste.',
                 'error'

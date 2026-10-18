@@ -76,7 +76,7 @@ export class ContactListView implements OnInit, OnDestroy {
             finalize(() => this.loadingContacts.set(false)),
             catchError((error) => {
               if (error.status === 429) return EMPTY;
-              console.error(error);
+              console.error('No se pudieron cargar los mensajes de contacto.');
               this.showToast(
                 'No se pudieron cargar los mensajes de contacto.',
                 'error'

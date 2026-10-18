@@ -65,7 +65,7 @@ export class Contact {
         },
         error: (error) => {
           if (error.status === 429) return;
-          console.error(error);
+          console.error('No se pudo enviar el mensaje de contacto.');
           this.showToast(
             'No se pudo enviar el mensaje. Intentá nuevamente más tarde.',
             'error'

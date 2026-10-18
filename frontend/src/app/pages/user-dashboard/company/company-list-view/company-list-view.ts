@@ -100,7 +100,7 @@ export class CompanyListView implements OnInit, OnDestroy {
             finalize(() => this.loadingCompanies.set(false)),
             catchError((error) => {
               if (error.status === 429) return EMPTY;
-              console.error(error);
+              console.error('No se pudo cargar la lista de empresas.');
               this.showToast(
                 'No se pudo cargar la lista de empresas. Comuníquese con administración si el error persiste.',
                 'error'
