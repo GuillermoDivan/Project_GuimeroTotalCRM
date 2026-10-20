@@ -66,6 +66,33 @@ describe('429 dashboard actions and confirmation remount', () => {
     ['users', UsersView, 'loadingUsers', 'loadUsers', 'users', 'deleteUser'],
     ['contact-message', ContactListView, 'loadingContacts', 'loadContacts', 'contacts', ''],
   ];
+  it.each([
+    ['clients', ClientForm, 'clientIdInput', 'companyId', 'companies'],
+    ['clients', ClientForm, 'clientIdInput', 'responsibleUserId', 'users'],
+    ['tasks', TasksForm, 'taskIdInput', 'assignedUserId', 'users'],
+    ['tasks', TasksForm, 'taskIdInput', 'clientId', 'clients'],
+  ] as const)('keeps %s.%s detail429 local state unverified with one shared notice and no retry/logout', (resource, component, input, field, target) => {
+    const fixture = create(component as Type<any>); const view = fixture.componentInstance;
+    const related = '22222222-2222-4222-8222-222222222222';
+    fixture.componentRef.setInput(input, id);
+    const notice = vi.spyOn(TestBed.inject(ToastService), 'info');
+    fixture.detectChanges();
+    // Satisfy the other relation, leaving only the selected out-of-page ID for detail lookup.
+    http.match(request => request.params.get('size') === '1000').forEach(request => request.flush({ content: [{ id, enabled: true, name: 'Ana', lastname: 'Gomez' }] }));
+    const values = resource === 'clients'
+      ? { name: 'Ana', lastname: 'Gomez', email: 'ana@example.test', dni: '12345678', dateOfBirth: '1990-01-01', phone: '1234567890', companyId: null, responsibleUserId: id, status: 'LEAD' }
+      : { title: 'Fixture', description: 'Fixture', dueDate: '2099-01-01', clientId: id, assignedUserId: id, status: 'PENDING' };
+    http.expectOne(`${api}/${resource}/${id}`).flush({ ...values, [field]: related, enabled: true });
+    limited(http.expectOne(`${api}/${target}/${related}`)); fixture.detectChanges();
+    expect(notice).toHaveBeenCalledOnce(); expect(view.serverError()).toBe('');
+    expect(fixture.nativeElement.querySelector(`[formControlName="${field}"]`).selectedOptions[0].textContent).toContain('sin verificar');
+    expect(fixture.nativeElement.querySelector('button[type="submit"]').disabled).toBe(true);
+    view[resource === 'clients' ? 'submit' : 'saveTask']();
+    http.expectNone(request => request.method === 'PUT');
+    vi.advanceTimersByTime(60000); http.expectNone(`${api}/${target}/${related}`);
+    http.expectNone(`${api}/auth/refresh`); expect(localStorage.getItem('crm_access_token')).toBe('synthetic-access');
+    fixture.destroy();
+  });
   it.each(lists)('handles %s collection/search 429 with actual HTTP pipeline and manual retry', (resource, component, loading, load, data) => {
     const fixture = create(component); const view: any = fixture.componentInstance;
     const notice = vi.spyOn(TestBed.inject(ToastService), 'info');
@@ -119,7 +146,7 @@ describe('429 dashboard actions and confirmation remount', () => {
     };
     fixture.detectChanges();
     http.match(request => request.method === 'GET').forEach(request => request.flush(
-      request.request.url === `${api}/${resource}/${id}` ? { ...values[resource], id, enabled: true } : { content: [], totalPages: 0, totalElements: 0 }));
+      request.request.url === `${api}/${resource}/${id}` ? { ...values[resource], id, enabled: true } : { content: [{ id, enabled: true, name: 'Ana', lastname: 'Gomez' }], totalPages: 1, totalElements: 1 }));
     view.form.setValue(values[resource]); expect(view.form.valid).toBe(true);
     const save = resource === 'tasks' ? 'saveTask' : resource === 'users' ? 'saveUser' : 'submit';
     const saved = vi.spyOn(view.saved, 'emit');

@@ -14,7 +14,7 @@ export interface User {
 
 export interface CreateUserRequest {
     username: string;
-    password?: string;
+    password: string;
     name: string;
     lastname: string;
     email: string;

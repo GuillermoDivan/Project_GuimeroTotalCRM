@@ -81,6 +81,10 @@ describe('429 UI loading and shared notification ownership', () => {
     user.form.setValue({ name: 'Ana', lastname: 'Gomez', username: 'user', password: 'secret123', email: 'user@example.test', role: 'USER' });
     const task = instance(TasksForm);
     task.form.setValue({ title: 'Tarea', description: 'Descripción', dueDate: '2099-01-01', assignedUserId: '11111111-1111-1111-1111-111111111111', clientId: '22222222-2222-2222-2222-222222222222', status: 'PENDING' });
+    // This method-level test must satisfy relation eligibility before reaching the 429 write stub.
+    const eligibleUser = { id: '11111111-1111-1111-1111-111111111111', enabled: true } as any;
+    client.users.set([eligibleUser]); task.users.set([eligibleUser]);
+    task.clients.set([{ id: '22222222-2222-2222-2222-222222222222', enabled: true } as any]);
     for (const form of [client, company, user, task]) {
       expect(form.form.valid).toBe(true);
       vi.spyOn(form.saved, 'emit');

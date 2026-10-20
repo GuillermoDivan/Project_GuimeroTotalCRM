@@ -114,6 +114,9 @@ describe('CRM-056 form lifecycle', () => {
       if (edit) fixture.componentRef.setInput(config.input, 'editing-id');
       fixture.detectChanges();
       const view = fixture.componentInstance;
+      // Eligibility now requires the actual edit entity and enabled options, not just patched IDs.
+      if (edit) loading.next({ ...config.values, id: 'editing-id', enabled: true });
+      options.next([{ id: 'u1', enabled: true }, { id: 'c1', enabled: true }]);
       view.form.patchValue(config.values); expect(view.form.valid).toBe(true);
       const saved = vi.fn(); view.saved.subscribe(saved);
       view[config.save](); expect(saving.observed).toBe(true);

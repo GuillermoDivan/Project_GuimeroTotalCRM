@@ -36,6 +36,9 @@ export class ClientForm implements OnInit {
   users = signal<User[]>([]);
   serverError = signal<string>('');
   editingEnabled = signal(true);
+  private companiesLoaded = false;
+  private usersLoaded = false;
+  private readonly relationsLoaded = signal(false);
 
   form = this.fb.nonNullable.group({
     name: [
@@ -59,13 +62,25 @@ export class ClientForm implements OnInit {
 
   ngOnInit(): void {
     this.companyService.getCompanyOptions().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (companies) => this.companies.set(companies),
-      error: () => console.error('Error fetching companies')
+      next: (companies) => {
+        this.companies.set(companies);
+        this.companiesLoaded = true;
+        this.loadCurrentCompanyOption();
+      },
+      error: () => {
+        console.error('Error fetching companies');
+      }
     });
 
     this.userService.getUserOptions().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (users) => this.users.set(users),
-      error: () => console.error('Error fetching users')
+      next: (users) => {
+        this.users.set(users);
+        this.usersLoaded = true;
+        this.loadCurrentUserOption();
+      },
+      error: () => {
+        console.error('Error fetching users');
+      }
     });
 
     const id = this.clientIdInput();
@@ -82,18 +97,71 @@ export class ClientForm implements OnInit {
           lastname: client.lastname,
           email: client.email,
           dni: client.dni,
-          dateOfBirth: client.dateOfBirth,
+          // The API returns a Date timestamp; the date input needs its calendar part.
+          dateOfBirth: client.dateOfBirth.slice(0, 10),
           phone: client.phone ?? '',
           companyId: client.companyId,
           responsibleUserId: client.responsibleUserId,
           status: client.status,
         });
         this.editingEnabled.set(client.enabled);
+        this.relationsLoaded.set(true);
+        this.loadCurrentCompanyOption();
+        this.loadCurrentUserOption();
       },
       error: (error) => {
         if (error.status === 429) return;
         this.serverError.set('No se pudo cargar el cliente. Intentá de nuevo.');
       }
+    });
+  }
+
+  hasCompanyOption(id: string | null): boolean {
+    return this.companies().some((company) => company.id === id);
+  }
+
+  hasUserOption(id: string | null): boolean {
+    return this.users().some((user) => user.id === id);
+  }
+
+  companyEligible(): boolean {
+    if (this.isEditMode && !this.relationsLoaded()) return false;
+    const id = this.form.controls.companyId.value;
+    return id === null || this.companies().some((company) => company.id === id && company.enabled);
+  }
+
+  responsibleUserEligible(): boolean {
+    if (this.isEditMode && !this.relationsLoaded()) return false;
+    const id = this.form.controls.responsibleUserId.value;
+    return this.users().some((user) => user.id === id && user.enabled);
+  }
+
+  private loadCurrentCompanyOption(): void {
+    const id = this.form.controls.companyId.value;
+    if (!this.companiesLoaded || !id || this.hasCompanyOption(id)) return;
+    this.companyService.getCompanyById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (company) => this.companies.update((options) =>
+        options.some((option) => option.id === company.id) ? options : [...options, company]),
+      // Absence/denial is not evidence of enabled=false. Keep the visible, unverified ID.
+      error: (error) => {
+        if (error.status !== 429 && this.form.controls.companyId.value === id) {
+          this.serverError.set('No se pudo verificar la empresa actual. Elegí una habilitada o quitá explícitamente la empresa.');
+        }
+      },
+    });
+  }
+
+  private loadCurrentUserOption(): void {
+    const id = this.form.controls.responsibleUserId.value;
+    if (!this.usersLoaded || !id || this.hasUserOption(id)) return;
+    this.userService.getUserById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
+      next: (user) => this.users.update((options) =>
+        options.some((option) => option.id === user.id) ? options : [...options, user]),
+      error: (error) => {
+        if (error.status !== 429 && this.form.controls.responsibleUserId.value === id) {
+          this.serverError.set('No se pudo verificar el responsable actual. Elegí un usuario habilitado.');
+        }
+      },
     });
   }
 
@@ -103,6 +171,11 @@ export class ClientForm implements OnInit {
 
     if (this.form.invalid) {
       this.form.markAllAsTouched();
+      return;
+    }
+
+    if (!this.companyEligible() || !this.responsibleUserEligible()) {
+      this.serverError.set('Revisá las relaciones no disponibles: elegí opciones habilitadas o quitá explícitamente la empresa.');
       return;
     }
 

@@ -21,8 +21,8 @@ describe('TasksForm', () => {
     taskService.getTaskById.mockReset();
     taskService.createTask.mockReset();
     taskService.updateTask.mockReset();
-    userService.getUserOptions.mockReset().mockReturnValue(of([]));
-    clientService.getClientOptions.mockReset().mockReturnValue(of([]));
+    userService.getUserOptions.mockReset().mockReturnValue(of([{ id: 'u1', enabled: true }]));
+    clientService.getClientOptions.mockReset().mockReturnValue(of([{ id: 'c1', enabled: true }]));
     await TestBed.configureTestingModule({
       imports: [TasksForm],
       providers: [
@@ -45,7 +45,7 @@ describe('TasksForm', () => {
     });
     expect(component.form.controls.dueDate.hasError('minDate')).toBe(true);
     component.form.controls.status.setValue('DONE');
-    expect(component.form.controls.dueDate.hasError('minDate')).toBe(false);
+    expect(component.form.controls.dueDate.hasError('minDate')).toBe(true); // Create is always PENDING.
   });
 
   it('creates a task, resets the form and emits saved', () => {
@@ -93,6 +93,10 @@ describe('TasksForm', () => {
     clientService.getClientOptions.mockReturnValue(throwError(() => new Error('clients')));
     fixture.detectChanges();
     expect(component.serverError()).toContain('clientes disponibles');
+    // Failed option loads cannot authorize a write. Explicitly reload successful enabled options.
+    userService.getUserOptions.mockReturnValue(of([{ id: 'u1', enabled: true }]));
+    clientService.getClientOptions.mockReturnValue(of([{ id: 'c1', enabled: true }]));
+    component.loadUsers(); component.loadClients();
     component.form.setValue({
       title: 'Follow up', description: 'Call client', dueDate: futureDate(),
       status: 'PENDING', assignedUserId: 'u1', clientId: 'c1',

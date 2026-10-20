@@ -17,9 +17,9 @@ export interface CreateCompanyRequest {
 }
 
 export interface UpdateCompanyRequest {
-  name?: string;
-  cuit?: string;
-  email?: string;
+  name: string;
+  cuit: string;
+  email: string;
   phone?: string;
   enabled?: boolean;
 }
