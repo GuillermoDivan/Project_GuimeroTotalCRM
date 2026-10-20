@@ -104,6 +104,24 @@ public final class PrivacyTestLauncher {
     static Outcome execute(Class<?> selection, List<String> methods, LauncherSessionListener extra) {
         return execute(selection, methods, extra, false);
     }
+    static Outcome executeBusiness(Map<String, String> results) {
+        BusinessFixtureSession.current();
+        return executeSelections(BusinessApiContract.SELECTIONS.stream().map(entry ->
+                new Selection(entry.id(), entry.className(), entry.method())).toList(), null, false, results);
+    }
+    static Outcome executeBusinessControls(Map<String, String> results, boolean readyOnly) {
+        BusinessFixtureSession.current();
+        var selections = List.of(
+                new Selection("BC01", BusinessFixtureControlIT.class.getName(), "migratedSchemaAndPoolCloseAreReal"),
+                new Selection("BC02", BusinessFixtureControlIT.class.getName(), "failureAfterFirstSqlClosesOwnedDatabase"),
+                new Selection("BC03", BusinessFixtureControlIT.class.getName(), "failureAfterSmtpClosesSocketAndDatabase"));
+        return executeSelections(readyOnly ? selections.subList(0, 1) : selections, null, false, results);
+    }
+    static Outcome executeBusinessStop(Map<String, String> results) {
+        BusinessFixtureSession.current();
+        return executeSelections(List.of(new Selection("BC04", BusinessFixtureControlIT.class.getName(),
+                "boundStopAfterFirstSqlRejectsFurtherResourcesAndClosesDatabase")), null, false, results);
+    }
     static Outcome discoveryFailureControl() {
         return execute(PrivacyCanaryTest.BenignControl.class, List.of("exercise"), null, true);
     }

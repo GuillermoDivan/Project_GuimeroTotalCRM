@@ -87,8 +87,11 @@ describe('domain HTTP services', () => {
     request = http.expectOne('http://localhost:8080/api/companies');
     expect(request.request.method).toBe('POST');
     request.flush(company);
-    companies.updateCompany('co1', {}).subscribe();
+    const update = { name: 'Acme', cuit: '20123456789', email: 'acme@example.invalid' };
+    companies.updateCompany('co1', update).subscribe();
     request = http.expectOne('http://localhost:8080/api/companies/co1');
+    expect(request.request.method).toBe('PUT');
+    expect(request.request.body).toEqual(update);
     request.flush(company);
     companies.deleteCompany('co1').subscribe();
     request = http.expectOne((r) => r.url.endsWith('/companies/co1') && r.params.get('hardDelete') === 'false');

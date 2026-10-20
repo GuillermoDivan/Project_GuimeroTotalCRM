@@ -38,7 +38,12 @@ class AuthServiceTest {
     @Mock JwtService jwtService;
     @Mock Claims refreshClaims;
     @Mock com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService rateLimitService;
+    @Mock java.time.Clock clock;
     @InjectMocks AuthService service;
+
+    @org.junit.jupiter.api.BeforeEach void currentClock() {
+        lenient().when(clock.instant()).thenAnswer(ignored -> Instant.now());
+    }
 
     private final User user = TestFixtures.user(RoleEnum.USER, true);
     private final AuthTokenResponseDTO tokens = new AuthTokenResponseDTO("access", "refresh", "USER");
@@ -182,6 +187,35 @@ class AuthServiceTest {
 
         assertTrue(service.isCurrentUserAdmin());
         assertEquals(user.getEmail(), service.currentUserEmail());
+    }
+
+    @Test
+    void registeredRefreshExpiresAfterClockAdvanceEvenWhenParserStillAcceptsIt() {
+        var now = new java.util.concurrent.atomic.AtomicReference<>(Instant.parse("2030-01-01T00:00:00Z"));
+        when(clock.instant()).thenAnswer(ignored -> now.get());
+        when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
+        stubClaims("live-id", user);
+        when(refreshClaims.getExpiration()).thenReturn(Date.from(now.get().plusSeconds(172800)));
+        when(jwtService.issueTokens(user)).thenReturn(tokens);
+        when(jwtService.extractRefreshClaims(tokens.refresh())).thenReturn(refreshClaims);
+        service.login(new LoginRequestDTO(user.getEmail(), "password")); // Register while active, do NOT consume.
+        now.set(now.get().plusSeconds(172801));
+        assertSame(refreshClaims, jwtService.extractRefreshClaims(tokens.refresh())); // Isolate the map, not JJWT expiration.
+        assertThrows(AuthenticationException.class, () -> service.refresh(new RefreshTokenRequestDTO(tokens.refresh())));
+        verify(jwtService, times(1)).issueTokens(user);
+        verify(userRepository, never()).save(any());
+    }
+
+    @Test
+    void newServiceInstanceLosesRefreshRegistryButOriginalInstanceStillRotatesOnce() {
+        when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
+        stubClaims("live-id", user);
+        when(jwtService.issueTokens(user)).thenReturn(tokens);
+        when(jwtService.extractRefreshClaims(tokens.refresh())).thenReturn(refreshClaims);
+        service.login(new LoginRequestDTO(user.getEmail(), "password"));
+        var restarted = new AuthService(authenticationManager, userRepository, jwtService, rateLimitService, clock);
+        assertThrows(AuthenticationException.class, () -> restarted.refresh(new RefreshTokenRequestDTO(tokens.refresh())));
+        assertSame(tokens, service.refresh(new RefreshTokenRequestDTO(tokens.refresh())));
     }
 
     private void stubIssuedRefresh(String id) {

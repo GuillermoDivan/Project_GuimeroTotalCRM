@@ -19,7 +19,7 @@ describe('active CRUD forms', () => {
       updateClient: vi.fn(),
     };
     const companyService = { getCompanyOptions: vi.fn().mockReturnValue(of([])) };
-    const userService = { getUserOptions: vi.fn().mockReturnValue(of([])) };
+    const userService = { getUserOptions: vi.fn().mockReturnValue(of([{ id: 'u1', enabled: true }])) };
     const fixture = createFixture(ClientForm, [
       { provide: ClientService, useValue: clientService },
       { provide: CompanyService, useValue: companyService },

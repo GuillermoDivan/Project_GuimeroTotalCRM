@@ -388,6 +388,7 @@ describe('form behavior and templates', () => {
     expect(clientService.createClient).toHaveBeenCalled();
     fixture.componentRef.setInput('clientIdInput', 'c1');
     form.isEditMode = true;
+    form.ngOnInit(); // Load the edit entity; setting a flag is not relationship verification.
     fixture.detectChanges();
     form.form.setValue({ name: 'Ana', lastname: 'Lopez', email: 'ana@test.local', dni: '12345678', dateOfBirth: '1990-01-01', phone: '3513513513', companyId: 'co1', responsibleUserId: 'u1', status: 'ACTIVE' });
     form.submit();
@@ -455,11 +456,12 @@ describe('form behavior and templates', () => {
     form.form.patchValue({ title: 'Seguimiento', description: 'Llamar', dueDate: '2000-01-01', status: 'PENDING', assignedUserId: 'u1', clientId: 'c1' });
     expect(form.form.controls.dueDate.hasError('minDate')).toBe(true);
     form.form.controls.status.setValue('DONE');
-    expect(form.form.controls.dueDate.hasError('minDate')).toBe(false);
+    expect(form.form.controls.dueDate.hasError('minDate')).toBe(true); // Creation remains PENDING.
     form.form.controls.dueDate.setValue('2099-01-01');
     form.saveTask();
     expect(taskService.createTask).toHaveBeenCalled();
     fixture.componentRef.setInput('taskIdInput', 't1');
+    form.loadTask('t1');
     fixture.detectChanges();
     form.form.setValue({ title: 'Actualizada', description: 'Llamar', dueDate: '2099-01-01', status: 'DONE', assignedUserId: 'u1', clientId: 'c1' });
     form.saveTask();

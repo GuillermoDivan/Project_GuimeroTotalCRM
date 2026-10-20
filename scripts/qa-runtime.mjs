@@ -144,7 +144,7 @@ export function environment(javaHome, runId, stopFile) {
   env.PATH = [javaHome && path.join(javaHome, 'bin'), path.dirname(process.execPath), env.PATH].filter(Boolean).join(path.delimiter);
   if (javaHome) env.JAVA_HOME = javaHome;
   env.MAVEN_USER_HOME = path.join(cache, 'maven');
-  env.MAVEN_OPTS = '-Dspring.dotenv.enabled=false -Dspring.devtools.restart.enabled=false';
+  env.MAVEN_OPTS = '-Dstdout.encoding=UTF-8 -Dstderr.encoding=UTF-8 -Dspring.dotenv.enabled=false -Dspring.devtools.restart.enabled=false';
   env.PLAYWRIGHT_BROWSERS_PATH = path.join(cache, 'browsers');
   env.npm_config_cache = path.join(cache, 'npm');
   env.npm_config_userconfig = path.join(cache, 'npmrc');
@@ -325,28 +325,30 @@ function processObservation() {
 export class OriginalOutputCapture {
   constructor(limit = 1024 * 1024) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 16 * 1024 * 1024) throw new Error('ORIGINAL_CAPTURE_LIMIT_INVALID');
-    this.limit = limit; this.bytes = 0; this.failed = false;
+    this.limit = limit; this.bytes = 0; this.failed = false; this.failureCode = 'NONE';
     this.channels = Object.fromEntries(['stdout', 'stderr'].map(channel => [channel,
       { decoder: new TextDecoder('utf-8', { fatal: true }), chunks: [], ended: false, bytes: 0 }]));
   }
   write(channel, bytes) {
     const state = this.channels[channel];
     if (!state || state.ended || this.failed || !Buffer.isBuffer(bytes) || bytes.length > this.limit - this.bytes) {
-      this.failed = true; throw new Error('ORIGINAL_CAPTURE_INCOMPLETE');
+      this.failed = true;
+      if (this.failureCode === 'NONE') this.failureCode = Buffer.isBuffer(bytes) && bytes.length > this.limit - this.bytes ? 'OUTPUT_LIMIT' : 'OUTPUT_STATE';
+      throw new Error('ORIGINAL_CAPTURE_INCOMPLETE');
     }
     // Reserve before copying/decoding; a rejected chunk is never accepted as a clean prefix.
     this.bytes += bytes.length; state.bytes += bytes.length;
     state.chunks.push(Buffer.from(bytes));
     try { return state.decoder.decode(bytes, { stream: true }); }
-    catch { this.failed = true; throw new Error('ORIGINAL_CAPTURE_UTF8_INVALID'); }
+    catch { this.failed = true; this.failureCode = 'OUTPUT_UTF8'; throw new Error('ORIGINAL_CAPTURE_UTF8_INVALID'); }
   }
   end(channel) {
     if (this.failed) throw new Error('ORIGINAL_CAPTURE_INCOMPLETE');
     const state = this.channels[channel];
-    if (!state || state.ended) { this.failed = true; throw new Error('ORIGINAL_CAPTURE_EOF_INVALID'); }
+    if (!state || state.ended) { this.failed = true; this.failureCode = 'OUTPUT_EOF'; throw new Error('ORIGINAL_CAPTURE_EOF_INVALID'); }
     state.ended = true;
     try { return state.decoder.decode(); }
-    catch { this.failed = true; throw new Error('ORIGINAL_CAPTURE_UTF8_INVALID'); }
+    catch { this.failed = true; this.failureCode = 'OUTPUT_UTF8'; throw new Error('ORIGINAL_CAPTURE_UTF8_INVALID'); }
   }
   text(channel) {
     const state = this.channels[channel];
@@ -515,8 +517,9 @@ export class Processes {
       if (outputFailed) return;
       outputFailed = true;
       buffers.stdout = ''; buffers.stderr = ''; // Pending prefixes are not complete evidence; never promote them at EOF.
-      this.incidents.push({ at: new Date().toISOString(), type: 'original-output-incomplete' });
-      console.error('INCIDENCIA: original process capture incomplete; no clean prefix or raw export; cooperative stop requested');
+      const cause = ['OUTPUT_LIMIT', 'OUTPUT_STATE', 'OUTPUT_UTF8', 'OUTPUT_EOF'].includes(output.failureCode) ? output.failureCode : 'OUTPUT_STREAM_ERROR';
+      this.incidents.push({ at: new Date().toISOString(), type: 'original-output-incomplete', cause, counters: { total: output.bytes } });
+      console.error(`INCIDENCIA: original process capture incomplete cause=${cause} bytes=${output.bytes}; no clean prefix or raw export; cooperative stop requested`);
       // Same captured capability; no PID/tree/signal fallback. Keep the failure even after orderly close.
       void registry.stop(capability).catch(() => { this.identityInventoryComplete = false; });
     };

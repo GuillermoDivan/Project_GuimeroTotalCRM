@@ -1,4 +1,5 @@
-import { Component, inject, signal, input, output, OnInit } from '@angular/core';
+import { Component, DestroyRef, inject, signal, input, output, OnInit } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, Validators, ReactiveFormsModule } from '@angular/forms';
 import { CommonModule } from '@angular/common';
 import { UserService } from '../../../../services/users/user-service';
@@ -13,6 +14,7 @@ import { RateLimitService } from '../../../../services/rate-limit.service';
   styleUrl: './user-form.css',
 })
 export class UserForm implements OnInit {
+  private readonly destroyRef = inject(DestroyRef);
   readonly limits = inject(RateLimitService);
   private fb = inject(FormBuilder);
   private userService = inject(UserService);
@@ -77,7 +79,7 @@ export class UserForm implements OnInit {
         payload.password = data.password;
       }
 
-      this.userService.updateUser(userId, payload).subscribe({
+      this.userService.updateUser(userId, payload).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: () => {
           this.saved.emit();
           this.isCreating.set(false);
@@ -96,7 +98,7 @@ export class UserForm implements OnInit {
         username: data.username,
         password: data.password,
         email: data.email,
-       }).subscribe({
+       }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: () => {
           this.saved.emit();
           this.form.reset({ role: 'USER' });
@@ -112,7 +114,7 @@ export class UserForm implements OnInit {
   }
 
    loadUser(id: string): void {
-    this.userService.getUserById(id).subscribe({
+    this.userService.getUserById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (user: User) => {
         this.form.patchValue({
            name: user.name,

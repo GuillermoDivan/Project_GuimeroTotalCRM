@@ -34,12 +34,14 @@ class EmailVerificationServiceTest {
     @Mock JavaMailSender mailSender;
     @Mock com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService rateLimitService;
     @org.mockito.Spy BusinessTransactions transactions = TestTransactions.create();
+    @Mock java.time.Clock clock;
     @InjectMocks EmailVerificationService service;
 
     private User user;
 
     @BeforeEach
     void setUp() {
+        lenient().when(clock.instant()).thenAnswer(ignored -> Instant.now());
         user = TestFixtures.user(RoleEnum.USER, true);
         user.setEmailVerified(false);
         ReflectionTestUtils.setField(service, "sender", "sender@example.com");
@@ -151,5 +153,38 @@ class EmailVerificationServiceTest {
         token.setExpiresAt(expiresAt);
         ReflectionTestUtils.setField(token, "createdAt", Instant.now());
         return token;
+    }
+
+    @Test
+    void suppliedClockSetsCreationAndExpiryAndCooldownOpensExactlyAtItsBoundary() {
+        var start = Instant.parse("2030-01-01T00:00:00Z");
+        var now = new java.util.concurrent.atomic.AtomicReference<>(start);
+        when(clock.instant()).thenAnswer(ignored -> now.get());
+        var existing = token(start.plusSeconds(86400)); existing.setCreatedAt(start);
+        when(userRepository.findByEmailIgnoreCase(user.getEmail())).thenReturn(Optional.of(user));
+        when(tokenRepository.findByUser(user)).thenReturn(Optional.of(existing));
+        now.set(start.plusMillis(59999)); service.resend(user.getEmail());
+        verify(mailSender, never()).send(any(SimpleMailMessage.class));
+        now.set(start.plusMillis(60000)); service.resend(user.getEmail());
+        var saved = ArgumentCaptor.forClass(EmailVerificationToken.class);
+        verify(tokenRepository).saveAndFlush(saved.capture());
+        assertEquals(now.get(), saved.getValue().getCreatedAt());
+        assertEquals(now.get().plusSeconds(86400), saved.getValue().getExpiresAt());
+        verify(tokenRepository).delete(existing);
+        verify(mailSender).send(any(SimpleMailMessage.class));
+    }
+
+    @Test
+    void confirmationUsesClockAtExpiryAndRejectsAfterItWithoutSavingOrConsuming() {
+        var expires = Instant.parse("2030-01-02T00:00:00Z");
+        var now = new java.util.concurrent.atomic.AtomicReference<>(expires.plusMillis(1));
+        when(clock.instant()).thenAnswer(ignored -> now.get());
+        var existing = token(expires);
+        when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(existing));
+        assertThrows(EmailVerificationException.class, () -> service.verify("raw"));
+        assertNull(existing.getConsumedAt()); assertFalse(user.getEmailVerified());
+        verify(userRepository, never()).save(any()); verify(tokenRepository, never()).save(any());
+        now.set(expires); service.verify("raw");
+        assertTrue(user.getEmailVerified()); assertEquals(expires, existing.getConsumedAt());
     }
 }

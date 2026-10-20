@@ -1,4 +1,5 @@
-import { Component, inject, input, OnInit, output, signal } from '@angular/core';
+import { Component, DestroyRef, inject, input, OnInit, output, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormBuilder, Validators, ReactiveFormsModule } from '@angular/forms';
 import { CommonModule } from '@angular/common';
 import { CompanyService } from '../../../../services/company/company-service';
@@ -12,6 +13,7 @@ import { RateLimitService } from '../../../../services/rate-limit.service';
   templateUrl: './company-form.html',
 })
 export class CompanyForm implements OnInit {
+  private readonly destroyRef = inject(DestroyRef);
   readonly limits = inject(RateLimitService);
   private fb = inject(FormBuilder);
   private companyService = inject(CompanyService);
@@ -37,7 +39,7 @@ export class CompanyForm implements OnInit {
     }
     this.isEditMode = true;
 
-    this.companyService.getCompanyById(id).subscribe({
+    this.companyService.getCompanyById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: (company: Company) => {
         this.form.patchValue({
           name: company.name,
@@ -63,7 +65,7 @@ export class CompanyForm implements OnInit {
     this.isCreating.set(true);
     const companyData = this.form.getRawValue() as CreateCompanyRequest;
     if (this.isEditMode && this.companyIdInput() !== null) {
-      this.companyService.updateCompany(this.companyIdInput()!, companyData).subscribe({
+      this.companyService.updateCompany(this.companyIdInput()!, companyData).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: () => {
           this.saved.emit();
           this.isCreating.set(false);
@@ -78,7 +80,7 @@ export class CompanyForm implements OnInit {
     }
 
     const payload: CreateCompanyRequest = this.form.getRawValue();
-    this.companyService.createCompany(payload).subscribe({
+    this.companyService.createCompany(payload).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
       next: () => {
         this.saved.emit();
         this.form.reset();

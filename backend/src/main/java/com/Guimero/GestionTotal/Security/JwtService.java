@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import javax.crypto.SecretKey;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.Clock;
 import java.util.Date;
 import java.util.UUID;
 
@@ -22,15 +23,25 @@ public class JwtService {
     private final SecretKey signingKey;
     private final long accessTokenExpiration;
     private final long refreshTokenExpiration;
+    private final Clock clock;
 
+    public JwtService(
+            String secret, long accessTokenExpiration, long refreshTokenExpiration
+    ) {
+        this(secret, accessTokenExpiration, refreshTokenExpiration, Clock.systemUTC());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public JwtService(
             @Value("${security.jwt.secret}") String secret,
             @Value("${security.jwt.access-token-expiration}") long accessTokenExpiration,
-            @Value("${security.jwt.refresh-token-expiration}") long refreshTokenExpiration
+            @Value("${security.jwt.refresh-token-expiration}") long refreshTokenExpiration,
+            Clock clock
     ) {
         this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.accessTokenExpiration = accessTokenExpiration;
         this.refreshTokenExpiration = refreshTokenExpiration;
+        this.clock = java.util.Objects.requireNonNull(clock);
     }
 
     public AuthTokenResponseDTO issueTokens(User user) {
@@ -44,6 +55,7 @@ public class JwtService {
     public Claims extractRefreshClaims(String token) {
         Claims claims = Jwts.parser()
                 .verifyWith(signingKey)
+                .clock(() -> Date.from(clock.instant()))
                 .build()
                 .parseSignedClaims(token)
                 .getPayload();
@@ -59,9 +71,10 @@ public class JwtService {
     public SecretKey getSigningKey() {
         return signingKey;
     }
+    public Clock getClock() { return clock; }
 
     private String createToken(User user, long expiration, boolean refresh) {
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         var builder = Jwts.builder()
                 .id(UUID.randomUUID().toString())
                 .subject(user.getEmail())

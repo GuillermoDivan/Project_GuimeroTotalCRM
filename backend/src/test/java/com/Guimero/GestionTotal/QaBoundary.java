@@ -21,7 +21,12 @@ public final class QaBoundary implements ContextCustomizerFactory {
     private static final java.util.concurrent.atomic.AtomicBoolean STOP_REQUESTED = new java.util.concurrent.atomic.AtomicBoolean();
     private static final java.util.concurrent.atomic.AtomicBoolean RUNTIME_REPORTED = new java.util.concurrent.atomic.AtomicBoolean();
     private static QaDirectShutdown.Receiver CONTROL;
-    private static final java.io.PrintStream PROTOCOL = System.out; // Fixed metadata sink captured before real-fixture RAM hooks.
+    private static final BusinessFixtureOutput.BoundarySink BUSINESS_OUTPUT = BusinessFixtureOutput.bindBoundarySink();
+    private static final java.io.PrintStream PROTOCOL = BUSINESS_OUTPUT == null ? System.out : null;
+    private static void protocol(BusinessFixtureOutput.Notice notice, java.util.function.Supplier<String> legacy) {
+        if (BUSINESS_OUTPUT != null) BUSINESS_OUTPUT.notice(notice);
+        else PROTOCOL.println(legacy.get());
+    }
     private static PrivacyRuntime PRIVACY;
     interface PrivacyClose { void close() throws Exception; }
     private static PrivacyClose PRIVACY_CLOSE;
@@ -38,7 +43,8 @@ public final class QaBoundary implements ContextCustomizerFactory {
             Class.forName("me.paulschwarz.springdotenv.DotenvPropertySource", false, QaBoundary.class.getClassLoader());
             throw new IllegalStateException("QA requires spring-dotenv absent from TEST classpath before environment bootstrap");
         } catch (ClassNotFoundException expected) { /* Deliberately excluded only from test/fixture classpaths. */ }
-        if (RUNTIME_REPORTED.compareAndSet(false, true)) PROTOCOL.println("CRM_QA_RUNTIME run=" + runId() + " java=21 pid=" + ProcessHandle.current().pid());
+        if (RUNTIME_REPORTED.compareAndSet(false, true)) protocol(BusinessFixtureOutput.Notice.RUNTIME_OBSERVED,
+                () -> "CRM_QA_RUNTIME run=" + runId() + " java=21 pid=" + ProcessHandle.current().pid());
     }
     public static void requireFixtureEffectsActive() {
         if (PROCESS_SAFETY_REVIEW_REQUIRED) throw new IllegalStateException("P0 safety review required before fixture/app/DB effects");
@@ -46,15 +52,18 @@ public final class QaBoundary implements ContextCustomizerFactory {
     public static void require21() { requireRuntime21(); requireFixtureEffectsActive(); }
     public static void requireFixtureLayer(String layer) {
         requireFixtureEffectsActive();
+        if (BUSINESS_OUTPUT != null) throw new IllegalStateException("BUSINESS_RUNTIME_NOT_READY");
         if (!Set.of("default", "negative", "process").contains(layer)) throw new IllegalStateException("Fixture layer held in backend-default phase");
     }
     public static synchronized boolean bindControl() throws Exception {
         require21();
+        // Output binding is not a control/session/resource capability. No direct-local fallback054.
+        if (BUSINESS_OUTPUT != null) throw new IllegalStateException("BUSINESS_RUNTIME_NOT_READY");
         if (CONTROL != null) return !STOP_REQUESTED.get();
         String file = System.getenv("CRM_QA_STOP_FILE");
         if (file == null) return true; // Direct local Maven without a controller has no cancellation channel.
         CONTROL = QaDirectShutdown.Receiver.open(java.nio.file.Path.of(file), runId(), System.getenv("CRM_QA_CONTROL_RESOURCE"), System.getenv("CRM_QA_CONTROL_HASH"));
-        PROTOCOL.println(CONTROL.ack("BOUND"));
+        protocol(BusinessFixtureOutput.Notice.CONTROL_BOUND, () -> CONTROL.ack("BOUND"));
         if (CONTROL.stopped()) { STOP_REQUESTED.set(true); finishControl(); return false; }
         if (!CONTROL.bootstrapAllowed()) throw new IllegalStateException("Partial control frame before bootstrap");
         if (WATCHING_STOP.compareAndSet(false, true)) {
@@ -81,7 +90,7 @@ public final class QaBoundary implements ContextCustomizerFactory {
         if (CONTROL == null) return;
         if (!OWNED_CONTEXTS.isEmpty()) throw new IllegalStateException("Cannot acknowledge control closure with contexts remaining");
         if (PRIVACY != null && !PRIVACY.resourcesClosed) throw new IllegalStateException("Privacy resources not closed before control acknowledgement");
-        PROTOCOL.println(CONTROL.ack("CLOSED"));
+        protocol(BusinessFixtureOutput.Notice.CONTROL_CLOSED, () -> CONTROL.ack("CLOSED"));
         CONTROL.close(); CONTROL = null;
     }
     public static String runId() {
@@ -179,6 +188,8 @@ public final class QaBoundary implements ContextCustomizerFactory {
         require21();
         if (STOP_REQUESTED.get()) throw new IllegalStateException("QA cancelled before new context startup");
         watchStop(context); // Register BEFORE refresh/bean creation, not at ContextRefreshedEvent.
+        if (!context.getBeanFactory().containsSingleton("qaMockMvcParserBinding"))
+            context.getBeanFactory().registerSingleton("qaMockMvcParserBinding", new MockMvcParserBinding());
         // Test mail beans are mocks/no-op. Port zero prevents accidentally using an unrelated loopback SMTP service.
         context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("qa-mail-boundary", Map.of(
                 "spring.mail.host", "127.0.0.1", "spring.mail.port", "0", "management.health.mail.enabled", "false")));
@@ -198,20 +209,38 @@ public final class QaBoundary implements ContextCustomizerFactory {
                     + " java=21 layer=" + (h2 ? layer : "mysql-it") + " db=" + (h2 ? "H2-memory" : "MySQL-owned") + " mail=mock-noop-loopback-owned");
         });
     }
+    /** MockMvc has no Catalina pipeline. Bind the same test connector defaults explicitly,
+     * before the product filters, without inventing a fallback for real Servlet requests. */
+    private static final class MockMvcParserBinding implements org.springframework.boot.test.autoconfigure.web.servlet.MockMvcBuilderCustomizer,
+            org.springframework.core.Ordered {
+        @Override public int getOrder() { return HIGHEST_PRECEDENCE; }
+        @Override public void customize(org.springframework.test.web.servlet.setup.ConfigurableMockMvcBuilder<?> builder) {
+            var settings = com.Guimero.GestionTotal.Security.HttpPerimeter.ReplayParserSettings.from(
+                    new org.apache.catalina.connector.Connector(), new jakarta.servlet.MultipartConfigElement("", 1048576, 10485760, 0));
+            builder.addFilters((jakarta.servlet.Filter) (request, response, chain) -> {
+                settings.attach((jakarta.servlet.http.HttpServletRequest) request);
+                chain.doFilter(request, response);
+            });
+        }
+    }
     public static void watchStop(ConfigurableApplicationContext context) {
         if (PROCESS_SAFETY_REVIEW_REQUIRED) throw new IllegalStateException("P0 context watcher held before initialization");
         String identity = OWNED_CONTEXTS.computeIfAbsent(context, ignored -> UUID.randomUUID().toString());
-        PROTOCOL.println("CRM_QA_CONTEXT run=" + runId() + " pid=" + ProcessHandle.current().pid() + " context=" + identity + " phase=registered");
+        protocol(BusinessFixtureOutput.Notice.CONTEXT_REGISTERED,
+                () -> "CRM_QA_CONTEXT run=" + runId() + " pid=" + ProcessHandle.current().pid() + " context=" + identity + " phase=registered");
     }
     public static void contextClosed(ConfigurableApplicationContext context) {
         if (context.isActive()) throw new IllegalStateException("Pool close marker requires completed context.close");
         String identity = OWNED_CONTEXTS.remove(context);
-        if (identity != null) PROTOCOL.println("CRM_QA_CLOSED run=" + runId() + " pid=" + ProcessHandle.current().pid() + " context=" + identity + " pools=closed");
+        if (identity != null) protocol(BusinessFixtureOutput.Notice.CONTEXT_CLOSED,
+                () -> "CRM_QA_CLOSED run=" + runId() + " pid=" + ProcessHandle.current().pid() + " context=" + identity + " pools=closed");
     }
     public static void containerPoolsClosed(String id) {
-        PROTOCOL.println("CRM_QA_CONTAINER_CLOSED run=" + runId() + " pid=" + ProcessHandle.current().pid() + " container=" + id + " pools=closed");
+        protocol(BusinessFixtureOutput.Notice.CONTAINER_POOLS_CLOSED,
+                () -> "CRM_QA_CONTAINER_CLOSED run=" + runId() + " pid=" + ProcessHandle.current().pid() + " container=" + id + " pools=closed");
     }
     public static void closeOwnedContexts() throws Exception {
+        if (BusinessFixtureSession.present()) { BusinessFixtureSession.current().closeResources(); return; }
         if (PRIVACY_CLOSE != null) { PRIVACY_CLOSE.close(); return; }
         if (OWNED_CONTEXTS.isEmpty() && OWNED_CONTAINERS.isEmpty()) return; // Pure JUnit session: no app effects, even during fixture hold.
         if (PROCESS_SAFETY_REVIEW_REQUIRED) throw new IllegalStateException("P0 context close held; no close/exit effects");
@@ -245,8 +274,10 @@ public final class QaBoundary implements ContextCustomizerFactory {
         }
         MySQLContainer<?> mysql() throws Exception {
             active(); PrivacyRuntimePolicy.require(resource == null);
-            PROTOCOL.println("CRM_QA_SESSION run=" + run + " pid=" + ProcessHandle.current().pid() + " session=" + session + " phase=INTENT");
-            PROTOCOL.println("CRM_QA_RESOURCE_INTENT run=" + run + " pid=" + ProcessHandle.current().pid() + " kind=MySQL");
+            protocol(BusinessFixtureOutput.Notice.SESSION_INTENT,
+                    () -> "CRM_QA_SESSION run=" + run + " pid=" + ProcessHandle.current().pid() + " session=" + session + " phase=INTENT");
+            protocol(BusinessFixtureOutput.Notice.RESOURCE_INTENT,
+                    () -> "CRM_QA_RESOURCE_INTENT run=" + run + " pid=" + ProcessHandle.current().pid() + " kind=MySQL");
             resource = new PrivacyMysql(this).withDatabaseName(schema).withUsername(dbUser).withPassword(dbPassword)
                     .withLabel("crm.qa.run", run).withLabel("crm.qa.privacy", "CRM-052").withReuse(false).withStartupAttempts(1)
                     .withImagePullPolicy(ignored -> false)
@@ -277,7 +308,8 @@ public final class QaBoundary implements ContextCustomizerFactory {
                             "crm.qa.privacy", Objects.toString(info.getConfig().getLabels().get("crm.qa.privacy"), ""),
                             "org.testcontainers.sessionId", Objects.toString(info.getConfig().getLabels().get("org.testcontainers.sessionId"), "")), mounts);
             PrivacyRuntimePolicy.identity(expected, observed);
-            PROTOCOL.println("CRM_QA_RESOURCE run=" + run + " pid=" + ProcessHandle.current().pid() + " kind=MySQL container=" + info.getId());
+            protocol(BusinessFixtureOutput.Notice.RESOURCE_OBSERVED,
+                    () -> "CRM_QA_RESOURCE run=" + run + " pid=" + ProcessHandle.current().pid() + " kind=MySQL container=" + info.getId());
             String url = PrivacyRuntimePolicy.url(expected);
             validateMysqlDescriptor(url, "127.0.0.1", port, schema, info.getId(), "127.0.0.1");
             var properties = new Properties(); properties.setProperty("user", dbUser); properties.setProperty("password", dbPassword);
@@ -286,8 +318,10 @@ public final class QaBoundary implements ContextCustomizerFactory {
             sqlUuid = diagnostics.step(PrivacyRuntimeDiagnostics.Stage.SQL_IDENTITY,
                     () -> PrivacyRuntimePolicy.firstConnection(expected, observed, () -> java.sql.DriverManager.getConnection(url, properties)));
             identity = expected; jdbcUrl = url; OWNED_MYSQL.add(url);
-            PROTOCOL.println("CRM_QA_SQL_IDENTITY run=" + run + " container=" + info.getId() + " schema=" + schema + " uuid=" + sqlUuid + " version=8.0.36");
-            PROTOCOL.println("CRM_QA_DB run=" + run + " type=MySQL version=8.0.36 port=" + port + " container=" + info.getId());
+            protocol(BusinessFixtureOutput.Notice.SQL_IDENTITY_OBSERVED,
+                    () -> "CRM_QA_SQL_IDENTITY run=" + run + " container=" + info.getId() + " schema=" + schema + " uuid=" + sqlUuid + " version=8.0.36");
+            protocol(BusinessFixtureOutput.Notice.DATABASE_OBSERVED,
+                    () -> "CRM_QA_DB run=" + run + " type=MySQL version=8.0.36 port=" + port + " container=" + info.getId());
             return url;
         }
         String url() { PrivacyRuntimePolicy.require(identity != null && sqlUuid != null); return jdbcUrl; }
@@ -299,7 +333,8 @@ public final class QaBoundary implements ContextCustomizerFactory {
                 try {
                     active(); smtp.requirePrivacySender(sender);
                     PrivacyRuntimePolicy.properties(context.getEnvironment(), jdbcUrl, dbUser, dbPassword, sender.getPort(), sender.getUsername(), sender.getPassword());
-                    PROTOCOL.println("CRM_QA_BOUNDARY run=" + run + " pid=" + ProcessHandle.current().pid() + " java=21 layer=privacy-runtime db=MySQL-owned mail=smtp-loopback-owned");
+                    protocol(BusinessFixtureOutput.Notice.BOUNDARY_OBSERVED,
+                            () -> "CRM_QA_BOUNDARY run=" + run + " pid=" + ProcessHandle.current().pid() + " java=21 layer=privacy-runtime db=MySQL-owned mail=smtp-loopback-owned");
                 } catch (Exception failure) { throw new IllegalStateException("PRIVACY_BEAN_ADMISSION_REJECTED"); }
             });
             context.getBeanFactory().addBeanPostProcessor(new org.springframework.beans.factory.config.BeanPostProcessor() {
@@ -364,11 +399,13 @@ public final class QaBoundary implements ContextCustomizerFactory {
         @Override protected void containerIsStarted(com.github.dockerjava.api.command.InspectContainerResponse info) { /* No automatic SQL init scripts. */ }
         @Override protected void containerIsCreated(String id) {
             OWNED_CONTAINERS.add(id);
-            PROTOCOL.println("CRM_QA_RESOURCE run=" + capability.run + " pid=" + ProcessHandle.current().pid() + " kind=MySQL container=" + id);
+            protocol(BusinessFixtureOutput.Notice.RESOURCE_OBSERVED,
+                    () -> "CRM_QA_RESOURCE run=" + capability.run + " pid=" + ProcessHandle.current().pid() + " kind=MySQL container=" + id);
         }
         @Override protected void containerIsStopped(com.github.dockerjava.api.command.InspectContainerResponse info) {
             OWNED_CONTAINERS.remove(info.getId());
-            PROTOCOL.println("CRM_QA_CONTAINER_STOPPED run=" + capability.run + " pid=" + ProcessHandle.current().pid() + " container=" + info.getId() + " phase=stopped");
+            protocol(BusinessFixtureOutput.Notice.CONTAINER_STOPPED,
+                    () -> "CRM_QA_CONTAINER_STOPPED run=" + capability.run + " pid=" + ProcessHandle.current().pid() + " container=" + info.getId() + " phase=stopped");
         }
     }
 }

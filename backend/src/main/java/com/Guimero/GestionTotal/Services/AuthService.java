@@ -23,14 +23,19 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Service
-@RequiredArgsConstructor
+@RequiredArgsConstructor(onConstructor_ = @org.springframework.beans.factory.annotation.Autowired)
 public class AuthService {
 
     private final AuthenticationManager authenticationManager;
     private final UserRepository userRepository;
     private final JwtService jwtService;
     private final RateLimitService rateLimitService;
+    @lombok.NonNull private final java.time.Clock clock;
     private final Map<String, Instant> activeRefreshTokens = new ConcurrentHashMap<>();
+
+    public AuthService(AuthenticationManager authenticationManager, UserRepository userRepository, JwtService jwtService, RateLimitService rateLimitService) {
+        this(authenticationManager, userRepository, jwtService, rateLimitService, java.time.Clock.systemUTC());
+    }
 
     public AuthTokenResponseDTO login(LoginRequestDTO dto) {
         rateLimitService.checkEmail("auth-login-email", dto.email());
@@ -91,7 +96,7 @@ public class AuthService {
     }
 
     private AuthTokenResponseDTO issueTokens(com.Guimero.GestionTotal.Entities.User user) {
-        activeRefreshTokens.entrySet().removeIf(entry -> entry.getValue().isBefore(Instant.now()));
+        activeRefreshTokens.entrySet().removeIf(entry -> entry.getValue().isBefore(clock.instant()));
         AuthTokenResponseDTO response = jwtService.issueTokens(user);
         Claims refreshClaims = jwtService.extractRefreshClaims(response.refresh());
         activeRefreshTokens.put(refreshClaims.getId(), refreshClaims.getExpiration().toInstant());
@@ -100,7 +105,7 @@ public class AuthService {
 
     private boolean consumeRefreshToken(Claims claims) {
         Instant expiration = activeRefreshTokens.get(claims.getId());
-        if (expiration == null || expiration.isBefore(Instant.now())) {
+        if (expiration == null || expiration.isBefore(clock.instant())) {
             activeRefreshTokens.remove(claims.getId());
             return false;
         }

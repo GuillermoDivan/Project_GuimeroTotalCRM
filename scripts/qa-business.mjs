@@ -1,6 +1,5 @@
-// CRM-054: closed selection contract only. No process, network, database or fixture effects.
-// A selection is NOT an admission capability. Keep the runtime held until the complete
-// listener -> boundary -> resource/capture/cleanup path has independent evidence.
+// CRM-054: pure closed selection contract. A selection/flag is NOT a runtime capability.
+// The dedicated native path lives in qa-business-runtime and validates real control/fixtures.
 export const businessApiEntries = Object.freeze([
   Object.freeze({ id: 'BA01', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'publicRegistrationRequiresCapturedConfirmation' }),
   Object.freeze({ id: 'BA02', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'adminCreationRemainsPendingUserUntilConfirmation' }),
@@ -74,7 +73,7 @@ export function validateBusinessManifest(manifest) {
 }
 
 export function requireBusinessApiRuntime() {
-  // Deliberate unconditional hold: no env/profile/CLI boolean can manufacture a capability.
-  // Do not route this command through the legacy mysql-it, privacy or ALL runners.
+  // Unbound callers and metadata objects cannot manufacture admission. qa.mjs uses the
+  // dedicated closed native runner only with an explicit JDK and fresh native-control evidence.
   reject('BUSINESS_RUNTIME_NOT_READY');
 }
