@@ -2,7 +2,8 @@
 FROM eclipse-temurin:21.0.12_8-jdk-jammy@sha256:4cfc63a7118da9267c17e2c988e1599d83d5d64a3832a760f0e77c7e8f6b29f7 AS tools
 WORKDIR /build
 COPY ops/local/HealthProbe.java ops/local/MailCapture.java ops/local/SecretMaterializer.java ./
-RUN javac --release 21 --add-modules jdk.attach,jdk.httpserver -d /opt/crm/tools HealthProbe.java MailCapture.java SecretMaterializer.java
+COPY backend/src/main/java/com/Guimero/GestionTotal/Observability/PrivateLogFiles.java backend/src/main/java/com/Guimero/GestionTotal/Observability/OperationalLogMaintenance.java ./
+RUN javac --release 21 --add-modules jdk.attach,jdk.httpserver -d /opt/crm/tools HealthProbe.java MailCapture.java SecretMaterializer.java PrivateLogFiles.java OperationalLogMaintenance.java
 
 FROM tools AS build
 WORKDIR /build/backend
@@ -30,7 +31,7 @@ USER 10001:10001
 ENTRYPOINT ["java","--add-modules","jdk.httpserver","-cp","/opt/crm/tools","MailCapture"]
 
 FROM eclipse-temurin:21.0.12_8-jdk-jammy@sha256:4cfc63a7118da9267c17e2c988e1599d83d5d64a3832a760f0e77c7e8f6b29f7 AS secret-init
-LABEL org.opencontainers.image.title="GestionTotal local secret init" org.opencontainers.image.version="1-local"
+LABEL org.opencontainers.image.title="GestionTotal local secret init" org.opencontainers.image.version="2-local"
 COPY --from=tools /opt/crm/tools /opt/crm/tools
 # Root only for this bounded init; the API image stays USER10001 with its Java ENTRYPOINT/PID1.
 USER 0:0

@@ -10,12 +10,18 @@ unchanged browser API URL `http://localhost:8080/api`.
 
 ### Requirements and commands
 
-Use the repository root, Node24.14.1, Docker CLI/Compose v2 and an already running
+Use the repository root, Node24.14.1, Docker CLI with a Compose plugin and an already running
 local Linux Docker daemon. These commands do not install/reconfigure the host or
 start Docker Desktop. Ports8080,4200 and8025 must be free before `up`; an occupied
 port is rejected, never reused/killed or silently remapped. Start Angular **after**
 the stack. MySQL is not published to the host by default, so a3306 listener is
 irrelevant and is never adopted.
+
+Versions independently observed: Windows Compose5.5.1 and Linux Compose2.39.4;
+5.5.1 is not v2. Version detection alone does not validate stack operation.
+The infrastructure-only child environment includes ProgramFiles/ProgramData
+variants, matched case-insensitively, for native Windows plugin discovery. It
+does not inherit DB/mail/DEBUG/JVM/Node options or tokens.
 
 ```text
 node scripts/local-stack.mjs up
@@ -24,6 +30,7 @@ node scripts/local-stack.mjs up --db-port 13306
 node scripts/local-stack.mjs status <run-uuid>
 node scripts/local-stack.mjs down <run-uuid>
 node scripts/local-stack.mjs reset <run-uuid>
+node scripts/local-stack.mjs purge-logs <run-uuid>
 ```
 
 `up` prints the run UUID. It generates synthetic private credentials under the
@@ -38,7 +45,7 @@ environment inspection or raw application/build logs as safe evidence.
 
 `status` returns only closed service/health metadata. `down` stops/removes the
 recorded own services (including the exited init) and network, preserving the DB
-and private API-config volumes. `reset` additionally removes both proven own
+private API-config and operational-log volumes. `reset` additionally removes all three proven own
 volumes (discardable CRM data; no backup prerequisite).
 It does **not** restart/recreate automatically: a later `up` is a new run/database.
 No prune, global remove, host PID/port kill or adoption by port/name exists.
@@ -65,11 +72,11 @@ access to those files; this is supervised local isolation, not a production
 secret-management system. Host secret files remain0600/owned by the invoking user.
 The separate `secret-init` container runs a bounded Java21 copy as root, with no
 network, into the own `api-secrets` volume: directory0700 and files0400 owned by
-UID/GID10001. It never chmods/chowns the host sources or relies on Compose uid/mode
+UID/GID10001. It also prepares the dedicated operational-log volume root0700/UID10001. It never chmods/chowns the host sources or relies on Compose uid/mode
 remapping a file bind. API mounts only that volume read-only at
 `/run/crm-secrets/` and imports configtree there after init exit0. API remains
-USER10001:10001, with Java as PID1; JMX health is unchanged. Four containers and
-two labelled volumes are inventoried. Actual Linux UID/mount behavior still needs
+USER10001:10001, with Java as PID1. Four service containers and
+three labelled volumes are inventoried. Actual Linux UID/mount behavior still needs
 operational validation; compilation/config parsing does not certify it.
 
 Docker CLI stdout **and** stderr originals are captured in bounded combined16MiB
@@ -86,11 +93,17 @@ DB health authenticates with a private client-options file and runs `SELECT 1`
 against its selected schema; it is not merely `mysqladmin ping`. API health calls
 the actual Actuator Health MBean through the own Java21 application's **local**
 management connector (image-created PID1, same UID/PID namespace). It accepts
-only statusUP; unknown/unavailable representation fails closed. Only health is
+only statusUP, with readiness probes enabled, plus a response from its own
+127.0.0.1:8080 protected HTTP health listener. Unknown/unavailable representation
+fails closed. Only health is
 exposed in JMX; no remote JMX port is configured/published. HTTP
-`/actuator/health` remains authenticated:401 is **not** health/readiness success,
+`/actuator/health` remains authenticated:401 proves only a serving protected HTTP
+listener and is **not** health/readiness success on its own; its body is discarded,
 and no ADMIN account, JWT or new permitAll is introduced. Health includes the
 configured DB and local mail indicators, not a browser business-flow test.
+READY explicitly means **internal health/readiness plus servlet response**, not
+verified host publication/NAT reachability. Host HTTP remains a separate check;
+this criterion does not change networks, egress, firewall, proxy or browser URL.
 
 Mail capture uses the same pinned Java21 base, with no external service/library.
 Open `http://localhost:8025/` to list up to8 messages (64KiB each) held in RAM;
@@ -110,8 +123,12 @@ Recorrido Docker Compose **local linux/amd64** para API existente, MySQL8.0.36
 propio y capturador SMTPJava21 en RAM. No despliega producción/CI ni sustituye
 pruebas. Frontend sigue en host Node24.14.1/npm11.11.0 y conserva
 `http://localhost:8080/api`. Usar los cinco comandos anteriores desde raíz;
-`up` devuelve el UUID para `status`, `down` y `reset`. Docker/Compose v2 deben
+`up` devuelve el UUID para `status`, `down` y `reset`. Docker/Compose deben
 estar disponibles; no se instala/reinicia el host.
+Versiones observadas por separado: Windows5.5.1 (no v2) y Linux2.39.4; metadata
+de versión no certifica operación. Allowlist técnica incluye ProgramFiles y
+ProgramData/variantes sin distinguir mayúsculas, no entorno DB/mail/DEBUG/JVM/Node
+ni tokens del operador.
 
 Antes de `up`,8080/4200/8025 deben estar libres; no reutilización, kill o cambio
 silencioso de URL. Arrancar Angular después. DB no publica puerto host salvo
@@ -123,7 +140,7 @@ No leer/copiar `backend/.env`, no secretosbuildargs/argv, no imprimir
 Se crea/inventaría antes de iniciar/SQL, con labels/IDs/daemon propios; arranque
 con init de secretos previo y arranque MySQL→mail→API/deadlines reales. Compilación Maven3.9.16 sin tests,
 JDK21 e imágenes fijadas arriba; descargas sólo en imagen. `down` conserva el
-volumenDB yconfigprivadaAPI; `reset` retira ambos volúmenes propios y no recrea automáticamente.
+volumenDB/configprivadaAPI/eventosoperativos; `reset` retira los tres volúmenes propios y no recrea automáticamente.
 Un nuevo `up` es otro namespace/base. DBCRMdescartable no exige backup como
 permiso. Sin prune/borrados globales/kill por PID o puerto. Se conservan fallo
 primario y secundarios de cleanup, sin llamar exitoso al cierre incierto/forzado.
@@ -133,7 +150,11 @@ guardas051. Perfil único `local-migrated` con V1/V2/validate, sin fallback
 update/repair/clean/baseline ni modificar defaults main/H2. Red interna y SMTP1025
 propio, sin proveedor externo. API8080/buzón8025 publicados sólo en127.0.0.1.
 HealthDB autentica/SELECT1 en su schema; healthAPI consulta ActuatorJMX local del
-JVMpropio, sin credencialesHTTP/ADMINseed/permitAll. HTTP401 no es saludPASS.
+JVMpropio con probes de readiness habilitados, más respuesta de su listener
+HTTPprotegido127.0.0.1:8080, sin credencialesHTTP/ADMINseed/permitAll. HTTP401 sólo
+prueba listener, nunca saludPASS aislado; body se descarta. READY significa
+salud/readiness+servlet internos, no publicaciónHTTP desde host comprobada.
+Sin cambios de red/egress/firewall/proxy/URL para sustituir esa validación.
 JMX sólo expone health y no tiene puerto remoto publicado. No demuestra browser.
 
 Buzón `http://localhost:8025/`, hasta8mensajes/64KiB en RAM; no logs/persistencia
@@ -146,7 +167,7 @@ Los archivoshost de secretos conservan0600 ysu propietario; un contenedor propio
 `api-secrets` (directorio0700,archivos0400,UID/GID10001). No cambiahost ni asume que
 Compose remapee permisos de binds. APIlee esecfgTreevolumenread-only en
 `/run/crm-secrets/`, sigueUSER10001 yJVMpropioPID1; saludJMX/HTTPprotegido/051intactos.
-Inventarioincluyecuatrocontenedores/dosvolúmenes; la semánticareal deUID/mounts no
+Inventarioincluyecuatrocontenedoresdeservicio/tresvolúmenes; la semánticareal deUID/mounts no
 se certifica desdejavac/configquiet.
 
 El wrapper capturaoriginalRAM deambosstreams (16MiBcombinados),UTF8estricto/EOF,
@@ -154,3 +175,14 @@ sinprefijosCLEAN poroverflow/truncación. Stderrseanunciainmediatamenteporbytes 
 categoríaUNCLASSIFIED,tambiénexit0; ledgerretiene sólo commandCapturecerrada
 (contadores/exit/estado), nuncamensajesraw ni clasificacióninocua inventada.
 No cambiadeadlines,esperacloseCLIreal ni separaciónfalloprimario/cleanup.
+
+Private correlated events are enabled only in this local configuration. Their
+owner-only file store rotates and purges by the selected168h policy; no general
+file appender/exporter captures legacy SQL logs. Offline `purge-logs` uses a
+separately inventoried no-network maintenance container, not a host task. See
+[operational events](operational-observability.md) for fields, retention and limits.
+
+Los eventos correlacionados se habilitan en esta configuraciónlocal con archivos
+owner-only, rotación/purga168h, sin appendergeneral/exportador deSQLlegacy.
+`purge-logs` offline usa contenedorpropio inventariado/sinred, no tarea dehost;
+ver [eventosoperativos](operational-observability.md) para política/campos/límites.

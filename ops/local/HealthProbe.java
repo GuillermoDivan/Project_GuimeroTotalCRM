@@ -34,6 +34,12 @@ public final class HealthProbe {
                     Object status=health instanceof Map<?,?> map?map.get("status"):health instanceof CompositeData data?data.get("status"):null;
                     ready="UP".equals(status);
                 }
+                // JMX/DB health alone can precede a serving servlet listener. This internal
+                // protected HTTP proof complements (never substitutes for) Actuator health.
+                if(ready)try(var client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).proxy(ProxySelector.of(null)).build()){
+                    var response=client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:8080/actuator/health")).timeout(Duration.ofSeconds(3)).GET().build(),HttpResponse.BodyHandlers.discarding());
+                    ready=response.statusCode()==401;
+                }
             }
         } catch(Exception failure){ready=false;}
         if(!ready)System.err.println("LOCAL_HEALTH_NOT_READY");

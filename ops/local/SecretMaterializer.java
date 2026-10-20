@@ -30,6 +30,10 @@ public final class SecretMaterializer {
                 } finally {Arrays.fill(bytes,(byte)0);}
             }
             Files.setAttribute(destination,"unix:uid",10001);Files.setAttribute(destination,"unix:gid",10001);
+            // Dedicated operational records, not a file appender for legacy console/SQL logging.
+            Path logs=Path.of("/var/lib/crm-operational");if(Files.isSymbolicLink(logs))throw new IllegalStateException();
+            Files.createDirectories(logs);Files.setPosixFilePermissions(logs,PosixFilePermissions.fromString("rwx------"));
+            Files.setAttribute(logs,"unix:uid",10001);Files.setAttribute(logs,"unix:gid",10001);
             complete=true;
         } catch(Exception failure){System.err.println("LOCAL_SECRET_MATERIALIZATION_FAILED");}
         System.exit(complete?0:1);

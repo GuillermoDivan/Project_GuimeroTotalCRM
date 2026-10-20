@@ -5,13 +5,13 @@ x-labels: &labels
   crm.local.owner: ${CRM_OWNER:?Required owner}
 services:
   secret-init:
-    image: ${CRM_PROJECT:?Required project}-secret-init:1-local
+    image: ${CRM_PROJECT:?Required project}-secret-init:2-local
     platform: linux/amd64
     build: {context: ., target: secret-init}
     labels: *labels
     network_mode: none
     secrets: [DB_PASSWORD, JWT_SECRET]
-    volumes: ["api-secrets:/run/crm-secrets"]
+    volumes: ["api-secrets:/run/crm-secrets", "operational-logs:/var/lib/crm-operational"]
     read_only: true
     tmpfs: ["/tmp:mode=1777"]
     restart: "no"
@@ -75,7 +75,7 @@ services:
       MAIL_USERNAME: local@example.invalid
       MAIL_PASSWORD: unused-local-capture
       CONTACT_NOTIFICATION_TO: local-recipient@example.invalid
-    volumes: ["api-secrets:/run/crm-secrets:ro"]
+    volumes: ["api-secrets:/run/crm-secrets:ro", "operational-logs:/var/lib/crm-operational"]
     read_only: true
     tmpfs: ["/tmp:mode=1777"]
     healthcheck:
@@ -93,6 +93,8 @@ volumes:
   db:
     labels: *labels
   api-secrets:
+    labels: *labels
+  operational-logs:
     labels: *labels
 secrets:
   DB_PASSWORD: {file: "${CRM_STATE_DIR:?Required state directory}/secrets/DB_PASSWORD"}

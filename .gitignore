@@ -185,3 +185,6 @@ $RECYCLE.BIN/
 **/*.instructions.md
 **/playwright-report/
 **/test-results/
+# Private local operational-event files (not source/tests).
+logs/operational/
+backend/logs/operational/
