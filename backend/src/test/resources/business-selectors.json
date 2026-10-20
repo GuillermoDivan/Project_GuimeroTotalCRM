@@ -15,6 +15,41 @@
       "id": "BA03",
       "className": "com.Guimero.GestionTotal.BusinessApiMySqlIT",
       "method": "relatedCrudPreservesGlobalVisibilityRolesAndRows"
+    },
+    {
+      "id": "BA04",
+      "className": "com.Guimero.GestionTotal.BusinessApiMySqlIT",
+      "method": "refreshRotationReplayAndLogoutPreserveAccessAndRows"
+    },
+    {
+      "id": "BA05",
+      "className": "com.Guimero.GestionTotal.BusinessApiMySqlIT",
+      "method": "passwordMutationVersionsAndRejectsOldTokens"
+    },
+    {
+      "id": "BA06",
+      "className": "com.Guimero.GestionTotal.BusinessApiMySqlIT",
+      "method": "roleMutationVersionsAndRejectsOldTokens"
+    },
+    {
+      "id": "BA07",
+      "className": "com.Guimero.GestionTotal.BusinessApiMySqlIT",
+      "method": "enabledMutationVersionsAndRejectsOldTokens"
+    },
+    {
+      "id": "BA08",
+      "className": "com.Guimero.GestionTotal.BusinessApiMySqlIT",
+      "method": "confirmationCooldownReplacementAndExpiryUseOriginalClock"
+    },
+    {
+      "id": "BA09",
+      "className": "com.Guimero.GestionTotal.BusinessApiMySqlIT",
+      "method": "publicContactPersistsAndOnlyAdminCanReadListAndSearch"
+    },
+    {
+      "id": "BA10",
+      "className": "com.Guimero.GestionTotal.BusinessApiMySqlIT",
+      "method": "userQueriesUniquenessAndProtectedFieldsMatchPersistedRows"
     }
   ]
 }

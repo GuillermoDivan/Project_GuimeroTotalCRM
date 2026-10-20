@@ -15,6 +15,7 @@ final class BusinessFixtureSession implements AutoCloseable {
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private final AtomicBoolean controlCancelled = new AtomicBoolean();
     private final java.util.concurrent.CountDownLatch stopReceived = new java.util.concurrent.CountDownLatch(1);
+    private final java.util.concurrent.CountDownLatch watcherFinished = new java.util.concurrent.CountDownLatch(1);
     private final Thread watcher;
     private volatile LauncherSession junit;
     private AutoCloseable resource;
@@ -29,7 +30,7 @@ final class BusinessFixtureSession implements AutoCloseable {
                     if (control.stopped() || !control.bootstrapAllowed()) {
                         controlCancelled.set(true); cancelled.set(true); stopReceived.countDown(); closeResources(); return;
                     }
-                    Thread.sleep(100);
+                    watcherFinished.await(100, java.util.concurrent.TimeUnit.MILLISECONDS);
                 }
             } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
             catch (Exception failure) { cancelled.set(true); closeFailed = true; }
@@ -90,7 +91,9 @@ final class BusinessFixtureSession implements AutoCloseable {
     @Override public void close() throws Exception {
         if (closed) return;
         if (control.stopped() || !control.bootstrapAllowed()) controlCancelled.set(true);
-        cancelled.set(true); watcher.interrupt(); watcher.join(5000);
+        // Interrupting a FileChannel read closes the shared receiver channel. Wake only our
+        // bounded wait and join the reader before CLOSED/receiver.close, never interrupt I/O.
+        cancelled.set(true); watcherFinished.countDown(); watcher.join(5000);
         closeResources();
         synchronized (this) {
             require(!watcher.isAlive() && junit == null && !closeFailed);

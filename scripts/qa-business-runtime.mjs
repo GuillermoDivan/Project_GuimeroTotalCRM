@@ -9,6 +9,7 @@ import { localEndpoint } from './qa-docker.mjs';
 import { writeJavaArguments, probeJavaLauncher } from './qa-java-arguments.mjs';
 import { releaseReservation, cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { runBusinessAdmission } from './qa-business-admission.mjs';
+import { businessApiEntries } from './qa-business.mjs';
 import { root, backend, owned, environment, command, wrapper, mavenArgs, sourceSnapshot, treeDigest, safeLine } from './qa-runtime.mjs';
 
 function docker(args, env) {
@@ -16,10 +17,20 @@ function docker(args, env) {
   if (result.error || result.status !== 0) throw new Error('BUSINESS_DOCKER_COMMAND_FAILED');
   return result.stdout.trim();
 }
-function summaryShape(value, selector) {
+export const businessNativeSelections = Object.freeze({
+  'fixture-controls': Object.freeze({ ids: Object.freeze(['BC01', 'BC02', 'BC03', 'BC05']), deadlineMs: 360000, cancellation: false }),
+  'fixture-ready-control': Object.freeze({ ids: Object.freeze(['BC01']), deadlineMs: 90000, cancellation: false }),
+  'fixture-stop-control': Object.freeze({ ids: Object.freeze(['BC04']), deadlineMs: 90000, cancellation: true }),
+  'fixture-restart-stop-control': Object.freeze({ ids: Object.freeze(['BC06']), deadlineMs: 180000, cancellation: true }),
+  'business-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(0, 3).map(entry => entry.id)), deadlineMs: 360000, cancellation: false }),
+  'business-session-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(3, 7).map(entry => entry.id)), deadlineMs: 360000, cancellation: false }),
+  'business-confirmation-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(7, 8).map(entry => entry.id)), deadlineMs: 90000, cancellation: false }),
+  'business-contact-users-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(8, 10).map(entry => entry.id)), deadlineMs: 180000, cancellation: false }),
+});
+export function summaryShape(value, selector) {
   const fields = 'schema selector tests failed skipped complete resourcesClosed captureSafe cancelled stage expectedStatus observedStatus failureCode failureLine failureCategory failureType failureBean cases passed'.split(' ').sort().join();
-  const ids = selector === 'fixture-controls' ? ['BC01', 'BC02', 'BC03'] : selector === 'fixture-stop-control' ? ['BC04'] : selector === 'fixture-ready-control' ? ['BC01'] : ['BA01', 'BA02', 'BA03'];
-  return value && Object.keys(value).sort().join() === fields && value.schema === 1 && value.selector === selector
+  const ids = businessNativeSelections[selector]?.ids;
+  return !!ids && value && Object.keys(value).sort().join() === fields && value.schema === 1 && value.selector === selector
     && ['tests', 'failed', 'skipped'].every(key => Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 64)
     && ['complete', 'resourcesClosed', 'captureSafe', 'cancelled', 'passed'].every(key => typeof value[key] === 'boolean')
     && ['ADMISSION', 'MYSQL_FACTORY', 'MYSQL_START', 'SQL_IDENTITY', 'SMTP', 'SPRING_INITIALIZER', 'SPRING_START', 'READY', 'HTTP', 'ASSERTION'].includes(value.stage)
@@ -67,7 +78,7 @@ async function withReservation(action) {
   } finally { if (!released) await release(); }
 }
 export async function runBusinessControls(javaHome, selector = 'fixture-controls') {
-  if (!['fixture-controls', 'fixture-ready-control', 'fixture-stop-control'].includes(selector)) throw new Error('BUSINESS_CONTROL_SELECTOR_REJECTED');
+  if (!Object.hasOwn(businessNativeSelections, selector) || !selector.startsWith('fixture-')) throw new Error('BUSINESS_CONTROL_SELECTOR_REJECTED');
   return withReservation(release => runSelection(javaHome, selector, null, release));
 }
 export async function runBusinessApi(javaHome) {
@@ -77,15 +88,35 @@ export async function runBusinessApi(javaHome) {
     const stop = await runSelection(javaHome, 'fixture-stop-control', controls);
     if (!stop.passed) throw new Error('BUSINESS_BOUND_STOP_NOT_VERIFIED');
     controls.stopRun = stop.run;
+    const restartStop = await runSelection(javaHome, 'fixture-restart-stop-control', controls);
+    if (!restartStop.passed) throw new Error('BUSINESS_BOUND_RESTART_STOP_NOT_VERIFIED');
+    controls.restartStopRun = restartStop.run;
     // This receipt is the actual result of the closed child above, not a JSON/ready flag input.
-    return runSelection(javaHome, 'business-api', controls, release);
+    const groups = [];
+    for (const selector of ['business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api']) {
+      const evidence = await runSelection(javaHome, selector, controls);
+      groups.push(evidence);
+      // Assertion failures do not prevent independent groups after verified physical cleanup.
+      // An incomplete resource/capture or changed source DOES prevent another fixture.
+      if (!evidence.cleanup?.verified || !evidence.dockerCleanup?.verified || !evidence.privacy?.verified || !evidence.stable || evidence.cancelled) break;
+    }
+    await release(); // Do not persist an aggregate PASS before the batch reservation is released.
+    const aggregate = { schema: 1, scope: 'API_MYSQL_CLOSED_GROUPS_NOT_BROWSER_OR_GLOBAL_ACCEPTANCE', reservationReleased: true,
+      passed: groups.length === 4 && groups.every(group => group.passed),
+      tests: groups.reduce((count, group) => count + (group.summary?.tests ?? 0), 0),
+      groups: groups.map(group => ({ selector: group.selector, run: group.run, passed: group.passed, sourceSha256: group.source.sha256 })),
+      controls: { run: controls.run, stopRun: controls.stopRun, restartStopRun: controls.restartStopRun } };
+    const report = await owned(path.join(root, 'reports', 'crm054-api', `batch-${randomUUID()}.json`));
+    await writeFile(report, JSON.stringify(aggregate, null, 2) + '\n', { flag: 'wx' });
+    console.log(`CRM-054 business-api groups=${groups.length}/4 tests=${aggregate.tests} result=${aggregate.passed ? 'PASS' : 'FAIL_OR_INCOMPLETE'} report=${path.relative(root, report)}`);
+    return aggregate;
   });
 }
 async function runSelection(javaHome, selector, controls = null, release = async () => {}) {
-  if (!['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'business-api'].includes(selector)
-      || selector === 'business-api' && !controls?.passed) throw new Error('BUSINESS_CONTROL_SELECTOR_REJECTED');
+  if (!Object.hasOwn(businessNativeSelections, selector)
+      || selector.startsWith('business-') && !(controls?.passed && controls.stopRun && controls.restartStopRun)) throw new Error('BUSINESS_CONTROL_SELECTOR_REJECTED');
   const run = `${new Date().toISOString().replace(/[^0-9]/g, '')}-${randomUUID()}`;
-  const directory = await owned(path.join(root, 'reports', selector === 'business-api' ? 'crm054-api' : 'crm054-controls', run));
+  const directory = await owned(path.join(root, 'reports', selector.startsWith('business-') ? 'crm054-api' : 'crm054-controls', run));
   await mkdir(directory, { recursive: true });
   const env = environment(javaHome, run);
   for (const key of Object.keys(env)) if (/^(DOCKER|TESTCONTAINERS)_/.test(key)) delete env[key];
@@ -116,7 +147,7 @@ async function runSelection(javaHome, selector, controls = null, release = async
   const argumentFile = await writeJavaArguments(path.join(directory, 'arguments'), [
     '-Dspring.dotenv.enabled=false', '-Dspring.devtools.restart.enabled=false', `-Dapi.version=${minimumApi}`,
     `-Duser.home=${directory}`, `-Djava.io.tmpdir=${directory}`, '-cp', classpath,
-    'com.Guimero.GestionTotal.BusinessFixtureMain', ...(selector === 'business-api' ? [] : [selector]),
+    'com.Guimero.GestionTotal.BusinessFixtureMain', selector,
   ], launcher);
   const controller = new DirectResources({ runId: run, guard: owned, checkoutRoot: root });
   const capability = await controller.prepare(path.join(directory, 'control.ctl'));
@@ -130,7 +161,7 @@ async function runSelection(javaHome, selector, controls = null, release = async
       if (acknowledge(value)) return;
       let match = value.match(/^CRM_QA_BUSINESS_OUTPUT schema=1 run=([a-z0-9-]+) operation=([a-f0-9-]{36}) resource=([a-f0-9-]{36}) event=([A-Z_]+)$/);
       if (match && match[1] === run && match[2] === env.CRM_QA_BUSINESS_OPERATION && match[3] === controller.binding(capability).CRM_QA_CONTROL_RESOURCE) {
-        if (match[4] === 'STOP_PROBE_READY' && selector === 'fixture-stop-control') {
+        if (match[4] === 'STOP_PROBE_READY' && businessNativeSelections[selector].cancellation) {
           if (probeStopRequest) { unknown = true; return; }
           probeStopRequest = controller.stop(capability).then(result => { probeStopAccepted = result.accepted === true; }, () => { unknown = true; });
         }
@@ -159,23 +190,23 @@ async function runSelection(javaHome, selector, controls = null, release = async
   const cancel = () => { cancelled = true; admitCancellation(state, () => controller.stop(capability), () => {
     unknown = true; console.error('INCIDENCIA: business cooperative close failed; finalization remains incomplete.');
   }); };
-  const timeout = setTimeout(() => { timedOut = true; console.error('INCIDENCIA: CRM-054 native deadline reached; cooperative stop requested, no PID signal fallback.'); cancel(); }, 360000);
+  const timeout = setTimeout(() => { timedOut = true; console.error('INCIDENCIA: CRM-054 native deadline reached; cooperative stop requested, no PID signal fallback.'); cancel(); }, businessNativeSelections[selector].deadlineMs);
   process.once('SIGINT', cancel); process.once('SIGTERM', cancel);
   let exit, nativeFailure = false;
   try { exit = await child.done; }
   catch { nativeFailure = true; exit = { code: 1, signal: null }; console.error('INCIDENCIA: native business process did not complete normally; finalizing owned resources.'); }
   if (probeStopRequest) await probeStopRequest;
-  const expectedCancellation = selector === 'fixture-stop-control';
+  const expectedCancellation = businessNativeSelections[selector].cancellation;
   const expectedOutcome = expectedCancellation ? summary?.cancelled === true && summary.passed === false && probeStopAccepted && exit.code === 130
     : summary?.passed === true && !summary.cancelled && exit.code === 0;
-  const candidate = expectedOutcome && !cancelled && !nativeFailure && summary.tests === (['fixture-ready-control', 'fixture-stop-control'].includes(selector) ? 1 : 3) && summary.failed === 0 && summary.skipped === 0 && summary.complete
+  const candidate = expectedOutcome && !cancelled && !nativeFailure && summary.tests === businessNativeSelections[selector].ids.length && summary.failed === 0 && summary.skipped === 0 && summary.complete
     && summary.resourcesClosed && summary.captureSafe
     && !exit.signal && !unknown && stderrBytes === 0 && buffer === '' && !timedOut;
   const evidence = { schema: 1, run, selector, passed: false, result: candidate ? 'PASS' : 'INCOMPLETO', summary, exit,
     unknownOutput: unknown || buffer !== '', stderrBytes, timedOut, nativeFailure, cancelled, stable: false, source: before, compiled: compiled.map(value => value.sha256),
     scope: expectedCancellation ? 'NATIVE_CONTROL_EXPECTED_CANCEL_NOT_BUSINESS_PASS' : selector,
     expectedCancellation, nativeOriginalExitCode: exit.code,
-    controls: controls ? { run: controls.run, sourceSha256: controls.source.sha256, passed: controls.passed, stopRun: controls.stopRun ?? null } : null,
+    controls: controls ? { run: controls.run, sourceSha256: controls.source.sha256, passed: controls.passed, stopRun: controls.stopRun ?? null, restartStopRun: controls.restartStopRun ?? null } : null,
     admission: admission ? { tests: admission.tests, passed: admission.passed, scope: admission.scope } : null };
   const report = await owned(path.join(directory, 'summary.json'));
   let reportIdentity;
@@ -214,7 +245,7 @@ async function runSelection(javaHome, selector, controls = null, release = async
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const args = process.argv.slice(2);
-  if (args.length !== 3 || !['fixture-controls', 'fixture-ready-control', 'fixture-stop-control'].includes(args[0]) || args[1] !== '--java-home' || !path.isAbsolute(args[2])) {
+  if (args.length !== 3 || !Object.hasOwn(businessNativeSelections, args[0]) || !args[0].startsWith('fixture-') || args[1] !== '--java-home' || !path.isAbsolute(args[2])) {
     console.error('INCIDENCIA: closed fixture-controls --java-home <absolute JDK21> only; public business-api remains held.'); process.exitCode = 1;
   } else {
     try { process.exitCode = (await runBusinessControls(args[2], args[0])).passed ? 0 : 1; }

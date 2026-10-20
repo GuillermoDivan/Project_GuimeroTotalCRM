@@ -20,10 +20,15 @@ class BusinessApiContractTest {
     private static List<Execution> successful() {
         return SELECTIONS.stream().map(selection -> new Execution(selection, Status.SUCCESSFUL)).toList();
     }
-    @Test void exactManifestBindsThreeMethodsNotRequests() throws Exception {
+    @Test void exactManifestBindsClosedMethodsNotRequests() throws Exception {
         assertEquals(SELECTIONS, read(json()));
-        assertEquals(3, SELECTIONS.size());
+        assertEquals(10, SELECTIONS.size());
         assertThrows(UnsupportedOperationException.class, () -> SELECTIONS.clear());
+        assertEquals(List.of("BA01", "BA02", "BA03"), selection("business-api").stream().map(Selection::id).toList());
+        assertEquals(List.of("BA04", "BA05", "BA06", "BA07"), selection("business-session-api").stream().map(Selection::id).toList());
+        assertEquals(List.of("BA08"), selection("business-confirmation-api").stream().map(Selection::id).toList());
+        assertEquals(List.of("BA09", "BA10"), selection("business-contact-users-api").stream().map(Selection::id).toList());
+        assertThrows(IllegalArgumentException.class, () -> selection("all"));
     }
     @Test void alteredIdentityFieldsOrderAndTypesRejected() throws Exception {
         String original = json();
@@ -54,12 +59,12 @@ class BusinessApiContractTest {
     }
     @Test void exactSuccessfulTerminalsAcceptedOnlyAsTechnicalOutcome() {
         var outcome = assess(successful(), true, false);
-        assertTrue(outcome.accepted()); assertEquals(3, outcome.tests());
+        assertTrue(outcome.accepted()); assertEquals(10, outcome.tests());
         assertEquals(0, outcome.failed()); assertEquals(0, outcome.skipped());
     }
     @Test void zeroMissingExtraDuplicateAndForeignTerminalsRejected() {
         List<List<Execution>> variants = new ArrayList<>();
-        variants.add(List.of()); variants.add(successful().subList(1, 3));
+        variants.add(List.of()); variants.add(successful().subList(1, SELECTIONS.size()));
         var extra = new ArrayList<>(successful()); extra.add(extra.getFirst()); variants.add(extra);
         var duplicate = new ArrayList<>(successful()); duplicate.set(1, duplicate.getFirst()); variants.add(duplicate);
         var foreign = new ArrayList<>(successful());

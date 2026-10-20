@@ -18,6 +18,23 @@ class BusinessFixtureControlIT {
         reject(BusinessAcceptanceFixture.FailurePoint.AWAIT_BOUND_STOP);
         check(BusinessFixtureSession.current().cancelledByControl());
     }
+    @Test void failedSecondBootstrapClosesBothApplicationsBeforeDatabase() throws Exception {
+        rejectRestart(BusinessAcceptanceFixture.FailurePoint.SECOND_BOOT);
+    }
+    @Test void boundStopDuringSecondBootstrapClosesBothApplicationsBeforeDatabase() throws Exception {
+        rejectRestart(BusinessAcceptanceFixture.FailurePoint.AWAIT_RESTART_STOP);
+        check(BusinessFixtureSession.current().cancelledByControl());
+    }
+    private void rejectRestart(BusinessAcceptanceFixture.FailurePoint point) throws Exception {
+        var fixture = BusinessAcceptanceFixture.open(point);
+        boolean rejected = false;
+        try (fixture) {
+            try { fixture.restartApplication(); }
+            catch (IllegalStateException failure) { rejected = "BUSINESS_BOOT_READY_REJECTED".equals(failure.getMessage()); }
+            check(rejected);
+        }
+        check(fixture.physicallyClosedApplications(2));
+    }
     private void reject(BusinessAcceptanceFixture.FailurePoint point) throws Exception {
         boolean rejected = false;
         try (var unexpected = BusinessAcceptanceFixture.open(point)) { throw new IllegalStateException("BUSINESS_CONTROL_NOT_INDUCED"); }

@@ -69,10 +69,13 @@ public final class BusinessFixtureMain {
     }
     public static void main(String[] args) {
         PrintStream report = System.out;
-        boolean controls = args.length == 1 && Set.of("fixture-controls", "fixture-ready-control", "fixture-stop-control").contains(args[0]);
+        boolean controls = args.length == 1 && Set.of("fixture-controls", "fixture-ready-control", "fixture-stop-control", "fixture-restart-stop-control").contains(args[0]);
         boolean readyOnly = controls && args[0].equals("fixture-ready-control");
         boolean stopControl = controls && args[0].equals("fixture-stop-control");
-        List<String> caseIds = controls ? stopControl ? List.of("BC04") : readyOnly ? List.of("BC01") : List.of("BC01", "BC02", "BC03") : BusinessApiContract.SELECTIONS.stream().map(BusinessApiContract.Selection::id).toList();
+        boolean restartStop = controls && args[0].equals("fixture-restart-stop-control");
+        String selector = args.length == 0 ? "business-api" : args.length == 1 ? args[0] : "invalid";
+        boolean api = Set.of("business-api", "business-session-api", "business-confirmation-api", "business-contact-users-api").contains(selector);
+        List<String> caseIds = controls ? restartStop ? List.of("BC06") : stopControl ? List.of("BC04") : readyOnly ? List.of("BC01") : List.of("BC01", "BC02", "BC03", "BC05") : api ? BusinessApiContract.selection(selector).stream().map(BusinessApiContract.Selection::id).toList() : List.of();
         var results = new LinkedHashMap<String, String>();
         caseIds.forEach(id -> results.put(id, "MISSING"));
         registry = new PrivacyCanaries();
@@ -85,12 +88,12 @@ public final class BusinessFixtureMain {
                     UUID.fromString(System.getenv("CRM_QA_BUSINESS_OPERATION")), UUID.fromString(System.getenv("CRM_QA_CONTROL_RESOURCE")));
             output = BusinessFixtureOutput.install(ids, registry);
             System.out.println("BUSINESS_STDOUT_CONTROL"); System.err.println("BUSINESS_STDERR_CONTROL");
-            if (args.length != 0 && !controls) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
+            if (!controls && !api) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
             try (var manifest = BusinessFixtureMain.class.getResourceAsStream("/business-selectors.json")) { BusinessApiContract.manifest(manifest); }
             session = BusinessFixtureSession.open(ids, registry, output);
             beforeBoot = new PrivacyLogCapture();
             beforeBootJul = PerimeterJulCapture.businessBootstrap();
-            outcome = controls ? stopControl ? PrivacyTestLauncher.executeBusinessStop(results) : PrivacyTestLauncher.executeBusinessControls(results, readyOnly) : PrivacyTestLauncher.executeBusiness(results);
+            outcome = controls ? restartStop ? PrivacyTestLauncher.executeBusinessRestartStop(results) : stopControl ? PrivacyTestLauncher.executeBusinessStop(results) : PrivacyTestLauncher.executeBusinessControls(results, readyOnly) : PrivacyTestLauncher.executeBusiness(results, selector);
         } catch (Throwable failure) {
             if (output != null) try { output.notice(BusinessFixtureOutput.Notice.BOOTSTRAP_REJECTED); } catch (Throwable ignored) { }
         } finally {
@@ -110,7 +113,7 @@ public final class BusinessFixtureMain {
         // Values are closed statuses, bounded numbers and fixed stage strings; never original failure data.
         String cases = String.join(",", caseIds.stream().map(id -> "\"" + id + "\":\""
                 + ("PASS".equals(results.get(id)) ? "PASS" : "MISSING".equals(results.get(id)) ? "MISSING" : "FAIL") + "\"").toList());
-        report.println("CRM_QA_BUSINESS_END {\"schema\":1,\"selector\":\"" + (controls ? stopControl ? "fixture-stop-control" : readyOnly ? "fixture-ready-control" : "fixture-controls" : "business-api") + "\",\"tests\":" + tests + ",\"failed\":" + failed + ",\"skipped\":" + skipped
+        report.println("CRM_QA_BUSINESS_END {\"schema\":1,\"selector\":\"" + (controls || api ? selector : "invalid") + "\",\"tests\":" + tests + ",\"failed\":" + failed + ",\"skipped\":" + skipped
                 + ",\"complete\":" + complete + ",\"resourcesClosed\":" + resourcesClosed + ",\"captureSafe\":" + captureSafe
                 + ",\"cancelled\":" + cancelled
                 + ",\"stage\":\"" + diagnosticStage + "\",\"expectedStatus\":" + expected + ",\"observedStatus\":" + observed
