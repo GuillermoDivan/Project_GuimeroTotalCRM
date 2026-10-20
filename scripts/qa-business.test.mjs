@@ -12,7 +12,7 @@ import { businessNativeSelections, summaryShape } from './qa-business-runtime.mj
 const manifest = JSON.parse(await readFile(path.join(root, 'backend/src/test/resources/business-selectors.json'), 'utf8'));
 test('exact closed method identities, not HTTP request count', () => {
   assert.deepEqual(validateBusinessManifest(manifest), businessApiEntries);
-  assert.equal(businessApiEntries.length, 10);
+  assert.equal(businessApiEntries.length, 20);
   assert.throws(() => businessApiEntries[0].method = 'other');
 });
 test('missing extra duplicate reordered and mutated bindings rejected', () => {
@@ -82,7 +82,7 @@ test('business command accepts only existing JDK location, never free runtime ov
   assert.equal(options(['business-api', '--java-home', 'existing jdk']).javaHome, path.resolve('existing jdk'));
   for (const flag of ['--docker-api', '--docker-host-alias', '--docker-socket', '--profile', '--jdbc', '--smtp', '--ttl', '--selector', '--browserExecutable', '--skip', '--fallback', '--downloads', '-Dtest'])
     assert.throws(() => options(['business-api', flag, 'anything']));
-  assert.throws(() => options(['business-browser']));
+  assert.equal(options(['business-browser']).command,'business-browser');
 });
 test('unbound runtime rejects: no metadata flag is a capability', () => {
   assert.throws(() => requireBusinessApiRuntime(), { code: 'BUSINESS_RUNTIME_NOT_READY' });
@@ -109,7 +109,7 @@ test('unbound business command cannot reserve, spawn or silently pass as an unkn
   const lock = await reservation();
   const savedJavaHome = process.env.JAVA_HOME;
   delete process.env.JAVA_HOME;
-  try { await assert.rejects(main(['business-api']), { code: 'BUSINESS_RUNTIME_NOT_READY' }); }
+  try { for(const command of ['business-api','business-api-rest','business-browser'])await assert.rejects(main([command]), { code: 'BUSINESS_RUNTIME_NOT_READY' }); }
   finally { if (savedJavaHome !== undefined) process.env.JAVA_HOME = savedJavaHome; }
   assert.deepEqual(await inventory(), before);
   assert.equal(await reservation(), lock);
@@ -121,7 +121,7 @@ test('old holds and active backend phase stay unchanged', () => {
 });
 test('Java literal bindings equal Node and JSON; technical selector is separate from business', async () => {
   const java = await readFile(path.join(root, 'backend/src/test/java/com/Guimero/GestionTotal/BusinessApiContract.java'), 'utf8');
-  const rows = [...java.matchAll(/new Selection\("(BA\d+)", "([^"]+)", "([^"]+)"\)/g)]
+  const rows = [...java.matchAll(/new Selection\("((?:BA|CA)\d+)", "([^"]+)", "([^"]+)"\)/g)]
     .map(([, id, className, method]) => ({ id, className, method }));
   assert.deepEqual(rows, businessApiEntries);
   assert.deepEqual(Object.keys(businessControlJavaMethods), ['BusinessApiContractTest']);
@@ -129,11 +129,11 @@ test('Java literal bindings equal Node and JSON; technical selector is separate 
   assert.equal(rows.some(row => row.className.endsWith('BusinessApiContractTest')), false);
 });
 test('native case inventories and deadlines are closed and cancellation is not business success', () => {
-  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api']);
-  assert.deepEqual(businessNativeSelections['fixture-controls'].ids, ['BC01', 'BC02', 'BC03', 'BC05']);
+  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control']);
+  assert.deepEqual(businessNativeSelections['fixture-controls'].ids, ['BC01', 'BC02', 'BC03', 'BC05','BC07','BC08']);
   assert.deepEqual(businessNativeSelections['fixture-restart-stop-control'].ids, ['BC06']);
   assert.deepEqual(businessNativeSelections['business-api'].ids, ['BA01', 'BA02', 'BA03']);
-  assert.deepEqual(Object.entries(businessNativeSelections).filter(([key]) => key.startsWith('business-')).flatMap(([, value]) => value.ids), businessApiEntries.map(row => row.id));
+  assert.deepEqual(Object.entries(businessNativeSelections).filter(([key]) => key.startsWith('business-')&&key.endsWith('api')).flatMap(([, value]) => value.ids), businessApiEntries.map(row => row.id));
   for (const [selector, selection] of Object.entries(businessNativeSelections)) {
     assert.ok(Object.isFrozen(selection) && Object.isFrozen(selection.ids));
     assert.ok(selection.deadlineMs >= 90000 && selection.deadlineMs <= 900000);

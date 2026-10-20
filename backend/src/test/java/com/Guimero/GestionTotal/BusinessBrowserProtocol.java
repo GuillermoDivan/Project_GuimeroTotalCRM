@@ -1,0 +1,51 @@
+package com.Guimero.GestionTotal;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.*;
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.*;
+import static com.Guimero.GestionTotal.BusinessAcceptanceFixture.check;
+
+/** Private bounded framing; does not create or grant a fixture capability. */
+final class BusinessBrowserProtocol {
+    static final ObjectMapper JSON=new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    static JsonNode read(InputStream input,Socket socket) throws Exception {
+        // Idle between UI operations is not a partly received frame. Once a frame starts it has 5s.
+        if(socket!=null)socket.setSoTimeout(180000);
+        int first=input.read();if(first<0)return null;
+        if(socket!=null)socket.setSoTimeout(5000);
+        var data=new DataInputStream(input);
+        int length=(first<<24)|(data.readUnsignedByte()<<16)|(data.readUnsignedByte()<<8)|data.readUnsignedByte();
+        check(length>0 && length<=4096);byte[] bytes=data.readNBytes(length);check(bytes.length==length);
+        return JSON.readTree(bytes);
+    }
+    static void write(OutputStream output,Object value) throws Exception {
+        byte[] bytes=JSON.writeValueAsBytes(value);check(bytes.length>0 && bytes.length<=4096);
+        var data=new DataOutputStream(output);data.writeInt(bytes.length);data.write(bytes);data.flush();
+    }
+    static void fields(JsonNode node,Set<String> expected) {
+        check(node!=null && node.isObject());var actual=new HashSet<String>();node.fieldNames().forEachRemaining(actual::add);check(actual.equals(expected));
+    }
+    record Binding(String run,String resource,String operation,String session,String nonce) {
+        Binding { check(run!=null && resource!=null && operation!=null && session!=null && nonce!=null && nonce.matches("[A-Za-z0-9_-]{43}")); }
+        void authenticate(JsonNode node,Set<String> fields) {
+            BusinessBrowserProtocol.fields(node,fields);
+            for(var pair:List.of(Map.entry("run",run),Map.entry("resource",resource),Map.entry("operation",operation),Map.entry("session",session)))
+                check(node.path(pair.getKey()).isTextual() && node.path(pair.getKey()).asText().equals(pair.getValue()));
+            check(node.path("nonce").isTextual() && MessageDigest.isEqual(nonce.getBytes(StandardCharsets.US_ASCII),node.path("nonce").asText().getBytes(StandardCharsets.US_ASCII)));
+        }
+        String operation(JsonNode node,String caseId) {
+            String op=node.path("op").asText();check(Set.of("await-confirmation","assert-row").contains(op));
+            authenticate(node,op.equals("assert-row")?Set.of("run","resource","operation","session","nonce","op","caseId","alias","assertion")
+                    :Set.of("run","resource","operation","session","nonce","op","caseId","alias"));
+            check(node.path("caseId").asText().equals(caseId) && Set.of("public","created","company","client","task","contact","channel").contains(node.path("alias").asText()));
+            if(op.equals("assert-row"))check(Set.of("pending","confirmed","created","updated","hidden","absent","complete","closed").contains(node.path("assertion").asText()));
+            else check(Set.of("public","created").contains(node.path("alias").asText()));
+            return op;
+        }
+    }
+}

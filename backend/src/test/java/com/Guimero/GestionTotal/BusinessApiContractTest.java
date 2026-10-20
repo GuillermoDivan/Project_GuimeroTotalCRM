@@ -22,12 +22,16 @@ class BusinessApiContractTest {
     }
     @Test void exactManifestBindsClosedMethodsNotRequests() throws Exception {
         assertEquals(SELECTIONS, read(json()));
-        assertEquals(10, SELECTIONS.size());
+        assertEquals(20, SELECTIONS.size());
         assertThrows(UnsupportedOperationException.class, () -> SELECTIONS.clear());
         assertEquals(List.of("BA01", "BA02", "BA03"), selection("business-api").stream().map(Selection::id).toList());
         assertEquals(List.of("BA04", "BA05", "BA06", "BA07"), selection("business-session-api").stream().map(Selection::id).toList());
         assertEquals(List.of("BA08"), selection("business-confirmation-api").stream().map(Selection::id).toList());
         assertEquals(List.of("BA09", "BA10"), selection("business-contact-users-api").stream().map(Selection::id).toList());
+        assertEquals(List.of("BA11", "BA12", "BA13"), selection("business-constraints-api").stream().map(Selection::id).toList());
+        assertEquals(List.of("BA14", "BA15"), selection("business-users-queries-api").stream().map(Selection::id).toList());
+        assertEquals(List.of("CA01", "CA02", "CA03"), selection("business-uniqueness-api").stream().map(Selection::id).toList());
+        assertEquals(List.of("CA04", "CA05"), selection("business-concurrency-api").stream().map(Selection::id).toList());
         assertThrows(IllegalArgumentException.class, () -> selection("all"));
     }
     @Test void alteredIdentityFieldsOrderAndTypesRejected() throws Exception {
@@ -59,7 +63,7 @@ class BusinessApiContractTest {
     }
     @Test void exactSuccessfulTerminalsAcceptedOnlyAsTechnicalOutcome() {
         var outcome = assess(successful(), true, false);
-        assertTrue(outcome.accepted()); assertEquals(10, outcome.tests());
+        assertTrue(outcome.accepted()); assertEquals(20, outcome.tests());
         assertEquals(0, outcome.failed()); assertEquals(0, outcome.skipped());
     }
     @Test void zeroMissingExtraDuplicateAndForeignTerminalsRejected() {

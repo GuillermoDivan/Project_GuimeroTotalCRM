@@ -115,7 +115,9 @@ public final class PrivacyTestLauncher {
                 new Selection("BC01", BusinessFixtureControlIT.class.getName(), "migratedSchemaAndPoolCloseAreReal"),
                 new Selection("BC02", BusinessFixtureControlIT.class.getName(), "failureAfterFirstSqlClosesOwnedDatabase"),
                 new Selection("BC03", BusinessFixtureControlIT.class.getName(), "failureAfterSmtpClosesSocketAndDatabase"),
-                new Selection("BC05", BusinessFixtureControlIT.class.getName(), "failedSecondBootstrapClosesBothApplicationsBeforeDatabase"));
+                new Selection("BC05", BusinessFixtureControlIT.class.getName(), "failedSecondBootstrapClosesBothApplicationsBeforeDatabase"),
+                new Selection("BC07", BusinessBrowserProtocolTest.class.getName(), "privateFramesRejectForeignIdentityNonceOperationsLimitsAndPartialData"),
+                new Selection("BC08", BusinessRestartOracleTest.class.getName(), "readinessAndTextualImitationsCannotSatisfySecondBootstrapInjection"));
         return executeSelections(readyOnly ? selections.subList(0, 1) : selections, null, false, results);
     }
     static Outcome executeBusinessStop(Map<String, String> results) {
@@ -127,6 +129,10 @@ public final class PrivacyTestLauncher {
         BusinessFixtureSession.current();
         return executeSelections(List.of(new Selection("BC06", BusinessFixtureControlIT.class.getName(),
                 "boundStopDuringSecondBootstrapClosesBothApplicationsBeforeDatabase")), null, false, results);
+    }
+    static Outcome executeBusinessBrowser(Map<String,String> results) {
+        BusinessFixtureSession.current();
+        return executeSelections(List.of(new Selection("BF01",BusinessBrowserFixtureIT.class.getName(),"serveBoundBrokerUntilBrowserResourcesClose")),null,false,results);
     }
     static Outcome discoveryFailureControl() {
         return execute(PrivacyCanaryTest.BenignControl.class, List.of("exercise"), null, true);

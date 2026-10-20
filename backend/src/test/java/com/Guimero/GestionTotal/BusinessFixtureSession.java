@@ -75,7 +75,7 @@ final class BusinessFixtureSession implements AutoCloseable {
         require(resource == owned); resource = null;
     }
     void active(boolean requireJUnit) throws Exception {
-        require(!closed && !cancelled.get() && !closeFailed && (!requireJUnit || junit != null));
+        require(!closed && !cancelled.get() && !closeFailed && BusinessFixtureMain.captureHealthy() && (!requireJUnit || junit != null));
         output.requireActive(ids);
         require(!control.stopped() && control.bootstrapAllowed());
     }

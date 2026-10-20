@@ -2,14 +2,16 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdir, readFile, writeFile, open, lstat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, open, lstat,realpath } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { hostname } from 'node:os';
 import { DirectResources } from './qa-process-effects.mjs';
-import { localEndpoint } from './qa-docker.mjs';
+import { validateDockerSelection, mappedSocketOverride } from './qa-docker.mjs';
 import { writeJavaArguments, probeJavaLauncher } from './qa-java-arguments.mjs';
 import { releaseReservation, cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { runBusinessAdmission } from './qa-business-admission.mjs';
 import { businessApiEntries } from './qa-business.mjs';
+import { startBusinessBrowserChild, businessBrowserCases,browserOutcomeAccepted } from './qa-business-browser-child.mjs';
 import { root, backend, owned, environment, command, wrapper, mavenArgs, sourceSnapshot, treeDigest, safeLine } from './qa-runtime.mjs';
 
 function docker(args, env) {
@@ -18,7 +20,7 @@ function docker(args, env) {
   return result.stdout.trim();
 }
 export const businessNativeSelections = Object.freeze({
-  'fixture-controls': Object.freeze({ ids: Object.freeze(['BC01', 'BC02', 'BC03', 'BC05']), deadlineMs: 360000, cancellation: false }),
+  'fixture-controls': Object.freeze({ ids: Object.freeze(['BC01', 'BC02', 'BC03', 'BC05','BC07','BC08']), deadlineMs: 360000, cancellation: false }),
   'fixture-ready-control': Object.freeze({ ids: Object.freeze(['BC01']), deadlineMs: 90000, cancellation: false }),
   'fixture-stop-control': Object.freeze({ ids: Object.freeze(['BC04']), deadlineMs: 90000, cancellation: true }),
   'fixture-restart-stop-control': Object.freeze({ ids: Object.freeze(['BC06']), deadlineMs: 180000, cancellation: true }),
@@ -26,6 +28,13 @@ export const businessNativeSelections = Object.freeze({
   'business-session-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(3, 7).map(entry => entry.id)), deadlineMs: 360000, cancellation: false }),
   'business-confirmation-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(7, 8).map(entry => entry.id)), deadlineMs: 90000, cancellation: false }),
   'business-contact-users-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(8, 10).map(entry => entry.id)), deadlineMs: 180000, cancellation: false }),
+  'business-constraints-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(10, 13).map(entry => entry.id)), deadlineMs: 360000, cancellation: false }),
+  'business-users-queries-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(13, 15).map(entry => entry.id)), deadlineMs: 240000, cancellation: false }),
+  'business-uniqueness-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(15, 18).map(entry => entry.id)), deadlineMs: 360000, cancellation: false }),
+  'business-concurrency-api': Object.freeze({ ids: Object.freeze(businessApiEntries.slice(18, 20).map(entry => entry.id)), deadlineMs: 240000, cancellation: false }),
+  'business-browser-fixture': Object.freeze({ ids: Object.freeze(['BF01']), deadlineMs: 360000, cancellation: false }),
+  'business-browser-failure-control': Object.freeze({ ids: Object.freeze(['BF01']), deadlineMs: 360000, cancellation: false }),
+  'business-browser-cancel-control': Object.freeze({ ids: Object.freeze(['BF01']), deadlineMs: 360000, cancellation: false }),
 });
 export function summaryShape(value, selector) {
   const fields = 'schema selector tests failed skipped complete resourcesClosed captureSafe cancelled stage expectedStatus observedStatus failureCode failureLine failureCategory failureType failureBean cases passed'.split(' ').sort().join();
@@ -81,48 +90,100 @@ export async function runBusinessControls(javaHome, selector = 'fixture-controls
   if (!Object.hasOwn(businessNativeSelections, selector) || !selector.startsWith('fixture-')) throw new Error('BUSINESS_CONTROL_SELECTOR_REJECTED');
   return withReservation(release => runSelection(javaHome, selector, null, release));
 }
-export async function runBusinessApi(javaHome) {
+export function runBusinessApi(javaHome,dockerOptions={}) {return runBusinessApiSelection(javaHome,dockerOptions,false);}
+export function runBusinessApiRest(javaHome,dockerOptions={}) {return runBusinessApiSelection(javaHome,dockerOptions,true);}
+async function runBusinessApiSelection(javaHome, dockerOptions,remaining) {
   return withReservation(async release => {
-    const controls = await runSelection(javaHome, 'fixture-controls');
+    const controls = await runSelection(javaHome, 'fixture-controls', null, undefined, dockerOptions);
     if (!controls.passed) throw new Error('BUSINESS_NATIVE_CONTROLS_FAILED');
-    const stop = await runSelection(javaHome, 'fixture-stop-control', controls);
+    const stop = await runSelection(javaHome, 'fixture-stop-control', controls, undefined, dockerOptions);
     if (!stop.passed) throw new Error('BUSINESS_BOUND_STOP_NOT_VERIFIED');
     controls.stopRun = stop.run;
-    const restartStop = await runSelection(javaHome, 'fixture-restart-stop-control', controls);
+    const restartStop = await runSelection(javaHome, 'fixture-restart-stop-control', controls, undefined, dockerOptions);
     if (!restartStop.passed) throw new Error('BUSINESS_BOUND_RESTART_STOP_NOT_VERIFIED');
     controls.restartStopRun = restartStop.run;
     // This receipt is the actual result of the closed child above, not a JSON/ready flag input.
     const groups = [];
-    for (const selector of ['business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api']) {
-      const evidence = await runSelection(javaHome, selector, controls);
+    const selectors = Object.keys(businessNativeSelections).filter(selector => selector.startsWith('business-') && selector.endsWith('api'))
+      .filter(selector=>!remaining||!['business-api','business-session-api','business-confirmation-api','business-contact-users-api'].includes(selector))
+      .sort((left,right)=>Number(left==='business-uniqueness-api')-Number(right==='business-uniqueness-api'));
+    for (const selector of selectors) {
+      const evidence = await runSelection(javaHome, selector, controls, undefined, dockerOptions);
       groups.push(evidence);
       // Assertion failures do not prevent independent groups after verified physical cleanup.
       // An incomplete resource/capture or changed source DOES prevent another fixture.
       if (!evidence.cleanup?.verified || !evidence.dockerCleanup?.verified || !evidence.privacy?.verified || !evidence.stable || evidence.cancelled) break;
     }
     await release(); // Do not persist an aggregate PASS before the batch reservation is released.
-    const aggregate = { schema: 1, scope: 'API_MYSQL_CLOSED_GROUPS_NOT_BROWSER_OR_GLOBAL_ACCEPTANCE', reservationReleased: true,
-      passed: groups.length === 4 && groups.every(group => group.passed),
+    const aggregate = { schema: 1, scope: 'API_MYSQL_CLOSED_GROUPS_NOT_BROWSER_OR_GLOBAL_ACCEPTANCE',selection:remaining?'REMAINDER':'FULL', reservationReleased: true,
+      passed: groups.length === selectors.length && groups.every(group => group.passed),
       tests: groups.reduce((count, group) => count + (group.summary?.tests ?? 0), 0),
       groups: groups.map(group => ({ selector: group.selector, run: group.run, passed: group.passed, sourceSha256: group.source.sha256 })),
       controls: { run: controls.run, stopRun: controls.stopRun, restartStopRun: controls.restartStopRun } };
     const report = await owned(path.join(root, 'reports', 'crm054-api', `batch-${randomUUID()}.json`));
     await writeFile(report, JSON.stringify(aggregate, null, 2) + '\n', { flag: 'wx' });
-    console.log(`CRM-054 business-api groups=${groups.length}/4 tests=${aggregate.tests} result=${aggregate.passed ? 'PASS' : 'FAIL_OR_INCOMPLETE'} report=${path.relative(root, report)}`);
+    console.log(`CRM-054 ${remaining?'business-api-rest':'business-api'} groups=${groups.length}/${selectors.length} tests=${aggregate.tests} result=${aggregate.passed ? 'PASS' : 'FAIL_OR_INCOMPLETE'} report=${path.relative(root, report)}`);
     return aggregate;
   });
 }
-async function runSelection(javaHome, selector, controls = null, release = async () => {}) {
+export async function runBusinessBrowser(javaHome,dockerOptions={}) {
+  return withReservation(async release=>{
+    const controls=await runSelection(javaHome,'fixture-controls',null,undefined,dockerOptions);
+    if(!controls.passed)throw new Error('BUSINESS_NATIVE_CONTROLS_FAILED');
+    const stop=await runSelection(javaHome,'fixture-stop-control',controls,undefined,dockerOptions);
+    if(!stop.passed)throw new Error('BUSINESS_BOUND_STOP_NOT_VERIFIED');controls.stopRun=stop.run;
+    const restart=await runSelection(javaHome,'fixture-restart-stop-control',controls,undefined,dockerOptions);
+    if(!restart.passed)throw new Error('BUSINESS_BOUND_RESTART_STOP_NOT_VERIFIED');controls.restartStopRun=restart.run;
+    const failure=await runSelection(javaHome,'business-browser-failure-control',controls,undefined,dockerOptions,'B3');
+    if(!failure.passed)throw new Error('BUSINESS_BROWSER_FAILURE_CONTROL_NOT_VERIFIED');controls.browserFailureRun=failure.run;
+    const cancellation=await runSelection(javaHome,'business-browser-cancel-control',controls,undefined,dockerOptions,'B3');
+    if(!cancellation.passed)throw new Error('BUSINESS_BROWSER_CANCEL_CONTROL_NOT_VERIFIED');controls.browserCancelRun=cancellation.run;
+    const groups=[];
+    for(const caseId of businessBrowserCases) {
+      const group=await runSelection(javaHome,'business-browser-fixture',controls,undefined,dockerOptions,caseId);groups.push(group);
+      if(!group.cleanup?.verified||!group.dockerCleanup?.verified||!group.privacy?.verified||!group.stable||group.cancelled)break;
+    }
+    await release();
+    const aggregate={schema:1,scope:'REAL_CHROMIUM_API_MYSQL_SMTP_NOT_MOCK_OR_H2',reservationReleased:true,
+      passed:groups.length===businessBrowserCases.length&&groups.every(group=>group.passed),
+      cases:groups.map(group=>({id:group.browserCase,run:group.run,passed:group.passed,sourceSha256:group.source.sha256})),
+      controls:{run:controls.run,stopRun:controls.stopRun,restartStopRun:controls.restartStopRun,browserFailureRun:controls.browserFailureRun,browserCancelRun:controls.browserCancelRun}};
+    const report=await owned(path.join(root,'reports','crm054-browser',`batch-${randomUUID()}.json`));
+    await mkdir(path.dirname(report),{recursive:true});await writeFile(report,JSON.stringify(aggregate,null,2)+'\n',{flag:'wx'});
+    console.log(`CRM-054 business-browser cases=${groups.length}/6 result=${aggregate.passed?'PASS':'FAIL_OR_INCOMPLETE'} report=${path.relative(root,report)}`);
+    return aggregate;
+  });
+}
+async function runSelection(javaHome, selector, controls = null, release = async () => {}, dockerOptions = {}, browserCase = null) {
   if (!Object.hasOwn(businessNativeSelections, selector)
       || selector.startsWith('business-') && !(controls?.passed && controls.stopRun && controls.restartStopRun)) throw new Error('BUSINESS_CONTROL_SELECTOR_REJECTED');
+  const isBrowser=selector.startsWith('business-browser-');
+  if(isBrowser!==businessBrowserCases.includes(browserCase))throw new Error('BUSINESS_BROWSER_SELECTION_REJECTED');
+  const browserControl=selector==='business-browser-failure-control'?'FAILURE':selector==='business-browser-cancel-control'?'CANCEL':'NONE';
+  if(selector==='business-browser-fixture'&&!(controls.browserFailureRun&&controls.browserCancelRun))throw new Error('BUSINESS_BROWSER_CONTROLS_REQUIRED');
   const run = `${new Date().toISOString().replace(/[^0-9]/g, '')}-${randomUUID()}`;
-  const directory = await owned(path.join(root, 'reports', selector.startsWith('business-') ? 'crm054-api' : 'crm054-controls', run));
+  const directory = await owned(path.join(root, 'reports', browserCase?'crm054-browser':selector.startsWith('business-') ? 'crm054-api' : 'crm054-controls', run));
   await mkdir(directory, { recursive: true });
   const env = environment(javaHome, run);
   for (const key of Object.keys(env)) if (/^(DOCKER|TESTCONTAINERS)_/.test(key)) delete env[key];
   const endpoint = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], env);
-  localEndpoint(endpoint); env.DOCKER_HOST = endpoint;
-  env.CRM_QA_DOCKER_ROUTE_HOST = '127.0.0.1'; env.TESTCONTAINERS_HOST_OVERRIDE = '127.0.0.1'; env.TESTCONTAINERS_RYUK_DISABLED = 'false';
+  let runnerMounts, runnerId;
+  if (dockerOptions.hostAlias || dockerOptions.socketOverride) {
+    if (process.platform !== 'linux' || !endpoint.startsWith('unix:///')) throw new Error('BUSINESS_LINUX_ROUTE_REJECTED');
+    const own = JSON.parse(docker(['inspect', hostname()], env))[0];
+    if (!/^[a-f0-9]{64}$/.test(own.Id) || !own.Id.startsWith(hostname()) || own.Config.Hostname !== hostname()
+        || own.Config.Labels?.['crm.qa.runner'] !== 'CRM-048') throw new Error('BUSINESS_LINUX_RUNNER_REJECTED');
+    runnerMounts = await Promise.all(own.Mounts.map(async mount=>{try{return {...mount,Destination:await realpath(mount.Destination)};}catch{return mount;}})); runnerId = own.Id;
+    if (!dockerOptions.socketOverride) throw new Error('BUSINESS_LINUX_SOCKET_REQUIRED');
+    mappedSocketOverride(await realpath(endpoint.slice('unix://'.length)), dockerOptions.socketOverride, runnerMounts);
+  }
+  const selection = await validateDockerSelection(endpoint, { ...dockerOptions, hostAlias: dockerOptions.hostAlias || '127.0.0.1', runnerMounts });
+  if(runnerId)selection.socketOverride=dockerOptions.socketOverride; // Host-side namespace, already matched to own physical socket mount.
+  env.DOCKER_HOST = selection.endpoint;
+  env.CRM_QA_DOCKER_ROUTE_HOST = env.TESTCONTAINERS_HOST_OVERRIDE = selection.routeHost;
+  if(selection.socketOverride) env.TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE = selection.socketOverride;
+  if(runnerId) env.CRM_QA_DOCKER_RUNNER_ID = runnerId;
+  env.TESTCONTAINERS_RYUK_DISABLED = 'false';
   env.CRM_QA_DOCKER_ID = docker(['info', '--format', '{{.ID}}'], env);
   env.CRM_QA_BUSINESS_OPERATION = randomUUID();
   const image = docker(['image', 'inspect', 'mysql:8.0.36', '--format', '{{.Id}}'], env);
@@ -151,16 +212,57 @@ async function runSelection(javaHome, selector, controls = null, release = async
   ], launcher);
   const controller = new DirectResources({ runId: run, guard: owned, checkoutRoot: root });
   const capability = await controller.prepare(path.join(directory, 'control.ctl'));
+  let browser=null,browserOutcome=null,brokerReady=null;
+  if(browserCase) {
+    try {browser=await startBusinessBrowserChild({controller,directory,env,run,operation:env.CRM_QA_BUSINESS_OPERATION,
+      resource:controller.binding(capability).CRM_QA_CONTROL_RESOURCE,caseId:browserCase,controlMode:browserControl});}
+    catch(error) {
+      console.error(`INCIDENCIA: ${browserCase} browser prerequisite/copy/control failed before JVM fixture; no automatic retry.`);
+      await controller.dispose(capability);await argumentFile.close();
+      const evidence={schema:1,run,selector,browserCase,passed:false,result:'INCOMPLETO',source:before,preparationFailed:true,browser:error.browserEvidence??null,
+        failureCode:/^BUSINESS_[A-Z0-9_]+$/.test(error.message||'')?error.message:'BUSINESS_BROWSER_PREPARATION_UNCLASSIFIED',direct:controller.summary()};
+      await writeFile(path.join(directory,'summary.json'),JSON.stringify(evidence,null,2)+'\n',{flag:'wx'});await release();return evidence;
+    }
+  }
   const sessions = new Set(), resources = new Map(), auxiliaries = new Map();
   let summary = null, unknown = false, stderrBytes = 0, stdoutBytes = 0, buffer = '', timedOut = false, cancelled = false;
+  const races = [];
+  const negativeDatabaseObservations=[];
+  const captureFailures=[];
+  const routes=[];
   const state = cancellationState();
   let probeStopRequest = null, probeStopAccepted = false;
   const startedAt = Date.now();
-  const child = await controller.launch(capability, binding => spawn(java, [`@${argumentFile.file}`], { cwd: backend, env: { ...env, ...binding }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }), (process, acknowledge) => {
+  let child;
+  try {child = await controller.launch(capability, binding => spawn(java, [`@${argumentFile.file}`], { cwd: backend, env: { ...env, ...binding }, windowsHide: true, stdio: [browser?'pipe':'ignore', 'pipe', 'pipe'] }), (process, acknowledge) => {
     const line = value => {
       if (acknowledge(value)) return;
+      const route=value.match(/^CRM_QA_BUSINESS_ROUTE run=([a-z0-9-]+) operation=([a-f0-9-]{36}) resource=([a-f0-9-]{36}) container=([a-f0-9]{64}) host=([A-Za-z0-9.-]{1,253}) mapped=([1-9][0-9]{0,4}) jdbc=([1-9][0-9]{0,4})$/);
+      if(route&&route[1]===run&&route[2]===env.CRM_QA_BUSINESS_OPERATION&&route[3]===controller.binding(capability).CRM_QA_CONTROL_RESOURCE&&resources.has(route[4])&&route[5]===selection.routeHost&&+route[6]<=65535&&+route[7]<=65535&&!routes.some(item=>item.container===route[4])){
+        routes.push({container:route[4],host:route[5],mapped:+route[6],jdbc:+route[7],relay:route[6]!==route[7]});return;
+      }
+      const captureFailure=value.match(/^CRM_QA_BUSINESS_CAPTURE run=([a-z0-9-]+) operation=([a-f0-9-]{36}) resource=([a-f0-9-]{36}) sink=(LOGBACK|MAIL_DEBUG) state=(LEAK|INCOMPLETE) kinds=([0-9]|[1-5][0-9]|6[0-3]) sqlErrors=([0-9]|[1-9][0-9]|100)$/);
+      if(captureFailure&&captureFailure[1]===run&&captureFailure[2]===env.CRM_QA_BUSINESS_OPERATION&&captureFailure[3]===controller.binding(capability).CRM_QA_CONTROL_RESOURCE&&captureFailures.length<8){
+        captureFailures.push({sink:captureFailure[4],state:captureFailure[5],kinds:+captureFailure[6],sqlErrors:+captureFailure[7]});
+        console.error(`INCIDENCIA: original ${captureFailure[4]} capture ${captureFailure[5]}; kindsMask=${captureFailure[6]} SQLerrorEvents=${captureFailure[7]}, no original value forwarded.`);return;
+      }
+      const broker=value.match(/^CRM_QA_BUSINESS_BROKER run=([a-z0-9-]+) operation=([a-f0-9-]{36}) resource=([a-f0-9-]{36}) port=([1-9][0-9]{0,4}) session=([a-f0-9-]{36})$/);
+      if(broker&&browser&&broker[1]===run&&broker[2]===env.CRM_QA_BUSINESS_OPERATION&&broker[3]===controller.binding(capability).CRM_QA_CONTROL_RESOURCE&&+broker[4]<=65535&&!brokerReady) {
+        brokerReady=browser.ready({port:+broker[4],session:broker[5]}).catch(()=>{unknown=true;});return;
+      }
+      const race = value.match(/^CRM_QA_BUSINESS_RACE run=([a-z0-9-]+) operation=([a-f0-9-]{36}) resource=([a-f0-9-]{36}) case=(CA0[1-5]) left=([1-5][0-9]{2}) right=([1-5][0-9]{2}) rows=([0-9]|1[0-9]|20) orphans=([0-9]|1[0-9]|20) state=([0-3])$/);
+      if (race && race[1] === run && race[2] === env.CRM_QA_BUSINESS_OPERATION && race[3] === controller.binding(capability).CRM_QA_CONTROL_RESOURCE
+          && businessNativeSelections[selector].ids.includes(race[4]) && !races.some(row => row.id === race[4])) {
+        races.push({ id: race[4], left: +race[5], right: +race[6], rows: +race[7], orphans: +race[8], state: +race[9] });
+        if (+race[5] >= 500 || +race[6] >= 500) console.error(`INCIDENCIA: ${race[4]} returned unexpected HTTP 5xx; safe DB counters retained, not business PASS.`);
+        return;
+      }
       let match = value.match(/^CRM_QA_BUSINESS_OUTPUT schema=1 run=([a-z0-9-]+) operation=([a-f0-9-]{36}) resource=([a-f0-9-]{36}) event=([A-Z_]+)$/);
       if (match && match[1] === run && match[2] === env.CRM_QA_BUSINESS_OPERATION && match[3] === controller.binding(capability).CRM_QA_CONTROL_RESOURCE) {
+        if(['NEGATIVE_DB_PRESERVED','NEGATIVE_DB_CHANGED'].includes(match[4])) {
+          if(negativeDatabaseObservations.length>=6){unknown=true;return;}
+          negativeDatabaseObservations.push({preserved:match[4]==='NEGATIVE_DB_PRESERVED'});
+        }
         if (match[4] === 'STOP_PROBE_READY' && businessNativeSelections[selector].cancellation) {
           if (probeStopRequest) { unknown = true; return; }
           probeStopRequest = controller.stop(capability).then(result => { probeStopAccepted = result.accepted === true; }, () => { unknown = true; });
@@ -186,8 +288,12 @@ async function runSelection(javaHome, selector, controls = null, release = async
       if (buffer.length > 8192) { unknown = true; buffer = ''; }
     });
     process.stderr.on('data', bytes => { stderrBytes += bytes.length; });
-  });
-  const cancel = () => { cancelled = true; admitCancellation(state, () => controller.stop(capability), () => {
+  });}catch(error){try{await browser?.close();await browser?.dispose();}finally{await controller.dispose(capability);await argumentFile.close();}throw error;}
+  if(browser) {
+    const bytes=Buffer.from(JSON.stringify(browser.bootstrap)),header=Buffer.alloc(4);header.writeUInt32BE(bytes.length);
+    child.child.stdin.on('error',()=>{unknown=true;});child.child.stdin.end(Buffer.concat([header,bytes]));
+  }
+  const cancel = () => { cancelled = true; admitCancellation(state, async () => {await browser?.close();return controller.stop(capability);}, () => {
     unknown = true; console.error('INCIDENCIA: business cooperative close failed; finalization remains incomplete.');
   }); };
   const timeout = setTimeout(() => { timedOut = true; console.error('INCIDENCIA: CRM-054 native deadline reached; cooperative stop requested, no PID signal fallback.'); cancel(); }, businessNativeSelections[selector].deadlineMs);
@@ -196,23 +302,26 @@ async function runSelection(javaHome, selector, controls = null, release = async
   try { exit = await child.done; }
   catch { nativeFailure = true; exit = { code: 1, signal: null }; console.error('INCIDENCIA: native business process did not complete normally; finalizing owned resources.'); }
   if (probeStopRequest) await probeStopRequest;
+  if(browser){if(!brokerReady)await browser.close();if(brokerReady)await brokerReady;browserOutcome=await browser.done;}
   const expectedCancellation = businessNativeSelections[selector].cancellation;
-  const expectedOutcome = expectedCancellation ? summary?.cancelled === true && summary.passed === false && probeStopAccepted && exit.code === 130
+  const expectedOutcome = browserControl!=='NONE'?summary?.cancelled===false&&summary.passed===false&&summary.cases?.BF01==='FAIL'&&exit.code===1&&browserOutcomeAccepted(browserOutcome,browserControl):expectedCancellation ? summary?.cancelled === true && summary.passed === false && probeStopAccepted && exit.code === 130
     : summary?.passed === true && !summary.cancelled && exit.code === 0;
-  const candidate = expectedOutcome && !cancelled && !nativeFailure && summary.tests === businessNativeSelections[selector].ids.length && summary.failed === 0 && summary.skipped === 0 && summary.complete
+  const raceComplete = businessNativeSelections[selector].ids.filter(id => id.startsWith('CA')).every(id => races.some(row => row.id === id));
+  const candidate = expectedOutcome && (!browser || browserOutcomeAccepted(browserOutcome,browserControl)) && raceComplete && !cancelled && !nativeFailure && summary.tests === businessNativeSelections[selector].ids.length && summary.failed === (browserControl==='NONE'?0:1) && summary.skipped === 0 && summary.complete
     && summary.resourcesClosed && summary.captureSafe
     && !exit.signal && !unknown && stderrBytes === 0 && buffer === '' && !timedOut;
   const evidence = { schema: 1, run, selector, passed: false, result: candidate ? 'PASS' : 'INCOMPLETO', summary, exit,
     unknownOutput: unknown || buffer !== '', stderrBytes, timedOut, nativeFailure, cancelled, stable: false, source: before, compiled: compiled.map(value => value.sha256),
-    scope: expectedCancellation ? 'NATIVE_CONTROL_EXPECTED_CANCEL_NOT_BUSINESS_PASS' : selector,
-    expectedCancellation, nativeOriginalExitCode: exit.code,
+    scope: browserControl!=='NONE'?'BROWSER_'+browserControl+'_CONTROL_NOT_BUSINESS_PASS':expectedCancellation ? 'NATIVE_CONTROL_EXPECTED_CANCEL_NOT_BUSINESS_PASS' : selector,
+    expectedCancellation, nativeOriginalExitCode: exit.code, races,negativeDatabaseObservations,captureFailures,routes,browserCase,browser:browserOutcome,
+    dockerRoute: { endpointKind: selection.kind, routeHost: selection.routeHost, socketOverride: selection.socketOverride ?? null, runnerId: runnerId ?? null },
     controls: controls ? { run: controls.run, sourceSha256: controls.source.sha256, passed: controls.passed, stopRun: controls.stopRun ?? null, restartStopRun: controls.restartStopRun ?? null } : null,
     admission: admission ? { tests: admission.tests, passed: admission.passed, scope: admission.scope } : null };
   const report = await owned(path.join(directory, 'summary.json'));
   let reportIdentity;
   const code = await finalizeRun({ manifest: evidence, state, originalExitCode: candidate ? 0 : exit.code || 1,
     cleanup: async () => {
-      try { await controller.dispose(capability); } finally { await argumentFile.close(); }
+       try {try{await browser?.dispose();}finally{await controller.dispose(capability);}} finally { await argumentFile.close(); }
       evidence.direct = controller.summary();
       return { verified: evidence.direct.registeredResourcesClosed };
     },
@@ -221,7 +330,7 @@ async function runSelection(javaHome, selector, controls = null, release = async
       const after = await sourceSnapshot();
       const compiledAfter = await Promise.all(['classes', 'test-classes'].map(name => treeDigest(path.join(backend, 'target', name))));
       evidence.stable = before.sha256 === after.sha256 && compiled.every((value, i) => value.sha256 === compiledAfter[i].sha256);
-      if (!evidence.stable || !summary?.captureSafe || unknown || stderrBytes || buffer) throw new Error('BUSINESS_EVIDENCE_INCOMPLETE');
+      if (!evidence.stable || !summary?.captureSafe || captureFailures.length || browser&&!browserOutcome?.summary?.captureSafe || unknown || stderrBytes || buffer) throw new Error('BUSINESS_EVIDENCE_INCOMPLETE');
       return { verified: true };
     }, release,
     persist: async value => {

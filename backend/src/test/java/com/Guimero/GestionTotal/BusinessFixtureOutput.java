@@ -23,7 +23,8 @@ final class BusinessFixtureOutput implements AutoCloseable {
         RUNTIME_NOT_READY, CONTROL_REJECTED, BOOTSTRAP_REJECTED, FINALIZATION_INCOMPLETE,
         RUNTIME_OBSERVED, CONTROL_BOUND, CONTROL_CLOSED, CONTEXT_REGISTERED, CONTEXT_CLOSED,
         CONTAINER_POOLS_CLOSED, SESSION_INTENT, RESOURCE_INTENT, RESOURCE_OBSERVED,
-        SQL_IDENTITY_OBSERVED, DATABASE_OBSERVED, BOUNDARY_OBSERVED, CONTAINER_STOPPED, STOP_PROBE_READY
+        SQL_IDENTITY_OBSERVED, DATABASE_OBSERVED, BOUNDARY_OBSERVED, CONTAINER_STOPPED, STOP_PROBE_READY,
+        NEGATIVE_DB_PRESERVED, NEGATIVE_DB_CHANGED
     }
     // Stream-only observations: never a fixture readiness, cleanup or business PASS verdict.
     record Snapshot(PrivacyCanaries.State streams, boolean restored, boolean metadataHealthy, int observedSinks) { }
@@ -168,6 +169,45 @@ final class BusinessFixtureOutput implements AutoCloseable {
             }
             requireInstalled();
             writeMetadata(notice.name());
+        }
+    }
+    void race(String id, int left, int right, int rows, int orphans, int state) {
+        synchronized (LOCK) {
+            requireInstalled();
+            if (!Set.of("CA01", "CA02", "CA03", "CA04", "CA05").contains(id) || left < 100 || left > 599 || right < 100 || right > 599
+                    || rows < 0 || rows > 20 || orphans < 0 || orphans > 20 || state < 0 || state > 3)
+                throw new IllegalStateException("BUSINESS_RACE_OUTPUT_REJECTED");
+            try {
+                if (++metadataEvents > MAX_METADATA_EVENTS || originalOut.checkError()) throw new IllegalStateException();
+                originalOut.println("CRM_QA_BUSINESS_RACE run=" + ids.run() + " operation=" + ids.operation() + " resource=" + ids.resource()
+                        + " case=" + id + " left=" + left + " right=" + right + " rows=" + rows + " orphans=" + orphans + " state=" + state);
+                if (originalOut.checkError()) throw new IllegalStateException();
+            } catch (Throwable failure) { invalid = true; metadataHealthy = false; throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE"); }
+        }
+    }
+    void broker(int port,String session) {
+        synchronized(LOCK) {
+            requireInstalled();if(port<1 || port>65535 || !session.matches("[a-f0-9-]{36}"))throw new IllegalStateException("BUSINESS_BROKER_OUTPUT_REJECTED");
+            if(++metadataEvents>MAX_METADATA_EVENTS || originalOut.checkError()){invalid=true;metadataHealthy=false;throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE");}
+            originalOut.println("CRM_QA_BUSINESS_BROKER run="+ids.run()+" operation="+ids.operation()+" resource="+ids.resource()+" port="+port+" session="+session);
+            if(originalOut.checkError()){invalid=true;metadataHealthy=false;throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE");}
+        }
+    }
+    void captureFailure(String sink,PrivacyCanaries.Result result,int sqlErrors) {
+        synchronized(LOCK) {
+            requireInstalled();if(!Set.of("LOGBACK","MAIL_DEBUG").contains(sink)||result.state()==PrivacyCanaries.State.CLEAN||sqlErrors<0||sqlErrors>100)throw new IllegalStateException("BUSINESS_CAPTURE_OUTPUT_REJECTED");
+            int mask=result.kinds().stream().mapToInt(kind->1<<kind.ordinal()).reduce(0,(a,b)->a|b);
+            if(++metadataEvents>MAX_METADATA_EVENTS||originalOut.checkError()){invalid=true;metadataHealthy=false;throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE");}
+            originalOut.println("CRM_QA_BUSINESS_CAPTURE run="+ids.run()+" operation="+ids.operation()+" resource="+ids.resource()+" sink="+sink+" state="+result.state()+" kinds="+mask+" sqlErrors="+sqlErrors);
+            if(originalOut.checkError()){invalid=true;metadataHealthy=false;throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE");}
+        }
+    }
+    void route(String container,String host,int mapped,int jdbc) {
+        synchronized(LOCK){
+            requireInstalled();if(!container.matches("[a-f0-9]{64}")||!host.matches("[A-Za-z0-9.-]{1,253}")||mapped<1||mapped>65535||jdbc<1||jdbc>65535)throw new IllegalStateException("BUSINESS_ROUTE_OUTPUT_REJECTED");
+            if(++metadataEvents>MAX_METADATA_EVENTS||originalOut.checkError()){invalid=true;metadataHealthy=false;throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE");}
+            originalOut.println("CRM_QA_BUSINESS_ROUTE run="+ids.run()+" operation="+ids.operation()+" resource="+ids.resource()+" container="+container+" host="+host+" mapped="+mapped+" jdbc="+jdbc);
+            if(originalOut.checkError()){invalid=true;metadataHealthy=false;throw new IllegalStateException("BUSINESS_OUTPUT_METADATA_INCOMPLETE");}
         }
     }
 

@@ -21,7 +21,17 @@ final class BusinessApiContract {
             new Selection("BA07", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "enabledMutationVersionsAndRejectsOldTokens"),
             new Selection("BA08", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "confirmationCooldownReplacementAndExpiryUseOriginalClock"),
             new Selection("BA09", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "publicContactPersistsAndOnlyAdminCanReadListAndSearch"),
-            new Selection("BA10", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "userQueriesUniquenessAndProtectedFieldsMatchPersistedRows"));
+            new Selection("BA10", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "userQueriesUniquenessAndProtectedFieldsMatchPersistedRows"),
+            new Selection("BA11", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "companyUniquenessValidationAndDisabledWritesPreserveRows"),
+            new Selection("BA12", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "clientUniquenessOptionalAndMissingDisabledRelationsAreReal"),
+            new Selection("BA13", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "taskValidationMissingDisabledRelationsAndDeleteRemainConsistent"),
+            new Selection("BA14", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "userDeletesPreserveActiveHiddenAndConfirmationRelations"),
+            new Selection("BA15", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "pageCapsSearchAndResponsibleFilterUseFreshRows"),
+            new Selection("CA01", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "concurrentEmailUniquenessPreservesSingleAccountAndToken"),
+            new Selection("CA02", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "concurrentCuitUniquenessPreservesSingleCompany"),
+            new Selection("CA03", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "concurrentDniUniquenessPreservesSingleClient"),
+            new Selection("CA04", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "concurrentAuthorizedUpdateAndDeniedHardDeletePreserveWitnessGraph"),
+            new Selection("CA05", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "concurrentUpdatesRecordFinalRowWithoutInventingWinnerPolicy"));
     enum Status { SUCCESSFUL, FAILED, ABORTED, SKIPPED }
     static List<Selection> selection(String selector) {
         return switch (selector) {
@@ -29,6 +39,10 @@ final class BusinessApiContract {
             case "business-session-api" -> SELECTIONS.subList(3, 7);
             case "business-confirmation-api" -> SELECTIONS.subList(7, 8);
             case "business-contact-users-api" -> SELECTIONS.subList(8, 10);
+            case "business-constraints-api" -> SELECTIONS.subList(10, 13);
+            case "business-users-queries-api" -> SELECTIONS.subList(13, 15);
+            case "business-uniqueness-api" -> SELECTIONS.subList(15, 18);
+            case "business-concurrency-api" -> SELECTIONS.subList(18, 20);
             default -> throw new IllegalArgumentException("BUSINESS_SELECTION_CHANGED");
         };
     }

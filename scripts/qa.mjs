@@ -109,14 +109,20 @@ export async function pureJava(mode, javaHome, evidence = {}) {
 }
 export function options(args) {
   const result = { command: args.shift() ?? 'preflight', javaHome: process.env.JAVA_HOME, downloads: false };
-  if (!['preflight', 'prepare', 'backend', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'all', 'snapshot', 'docker-probe', 'tooling-tests', 'privacy-backend', 'business-api'].includes(result.command)) throw new Error('Unknown closed layer');
+  if (!['preflight', 'prepare', 'backend', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'all', 'snapshot', 'docker-probe', 'tooling-tests', 'privacy-backend', 'business-api','business-api-rest','business-browser'].includes(result.command)) throw new Error('Unknown closed layer');
   while (args.length) {
     const option = args.shift();
     if (option === '--java-home' && args[0]) result.javaHome = path.resolve(args.shift());
     else if (option === '--downloads' && result.command === 'prepare') result.downloads = true;
-    else if (result.command !== 'business-api' && option === '--docker-api' && /^(1\.(4[0-9]|5[0-6]))$/.test(args[0] ?? '')) result.dockerApi = args.shift();
-    else if (result.command !== 'business-api' && option === '--docker-host-alias' && args[0]) result.dockerHostAlias = args.shift();
-    else if (result.command !== 'business-api' && option === '--docker-socket' && args[0]) result.dockerSocket = args.shift();
+    else if (!result.command.startsWith('business-') && option === '--docker-api' && /^(1\.(4[0-9]|5[0-6]))$/.test(args[0] ?? '')) result.dockerApi = args.shift();
+    else if (option === '--docker-host-alias' && args[0]) {
+      if(result.command.startsWith('business-')&&(process.platform!=='linux'||!/^(localhost|127\.0\.0\.1|host\.docker\.internal|gateway\.docker\.internal|(?:[0-9]{1,3}\.){3}[0-9]{1,3})$/.test(args[0])))throw new Error('Closed Linux route only');
+      result.dockerHostAlias = args.shift();
+    }
+    else if (option === '--docker-socket' && args[0]) {
+      if(result.command.startsWith('business-')&&(process.platform!=='linux'||!path.posix.isAbsolute(args[0])||/[\x00\r\n?#%]/.test(args[0])))throw new Error('Closed Linux socket only');
+      result.dockerSocket = args.shift();
+    }
     else throw new Error('Unsupported argument; no free Maven/Spring/skip/shell flags accepted');
   }
   return result;
@@ -713,13 +719,13 @@ async function e2eRun(processes, config, directory, real) {
 export async function main(args = process.argv.slice(2)) {
   if (PROCESS_RUNNERS_PAUSED) throw Object.assign(new Error('P0 safety review required; no real runner or cleanup started'), { code: 'PROCESS_SAFETY_REVIEW_REQUIRED' });
   const config = options([...args]);
-  if (config.command === 'business-api') {
+  if (['business-api','business-api-rest','business-browser'].includes(config.command)) {
     parseBusinessManifest(await readFile(path.join(backend, 'src', 'test', 'resources', 'business-selectors.json'), 'utf8'));
     if (!config.javaHome) requireBusinessApiRuntime(); // Unbound call still rejects before reservation/tools.
     // Dedicated closed path: native controls -> actual bound JUnit/fixture -> closed BA inventory -> post-exit gates.
     // Never fall through the legacy layer loop, which has no business selector implementation.
-    const { runBusinessApi } = await import('./qa-business-runtime.mjs');
-    return (await runBusinessApi(config.javaHome)).passed ? 0 : 1;
+    const { runBusinessApi,runBusinessApiRest,runBusinessBrowser } = await import('./qa-business-runtime.mjs');
+    return (await (config.command==='business-browser'?runBusinessBrowser:config.command==='business-api-rest'?runBusinessApiRest:runBusinessApi)(config.javaHome, { hostAlias: config.dockerHostAlias, socketOverride: config.dockerSocket })).passed ? 0 : 1;
   }
   requireRunnerPhase(config.command); // Before control binding, reservation, files, tools or application effects.
   const parentControl = process.env.CRM_QA_CONTROL_RESOURCE ? await nodeControl() : null;
