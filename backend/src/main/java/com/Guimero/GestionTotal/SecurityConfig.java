@@ -50,6 +50,10 @@ import java.util.UUID;
 public class SecurityConfig {
 
     @Bean
+    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean(java.time.Clock.class)
+    public java.time.Clock applicationClock() { return java.time.Clock.systemUTC(); }
+
+    @Bean
     public PasswordEncoder passwordEncoder() {
         return new BCryptPasswordEncoder();
     }
@@ -66,9 +70,13 @@ public class SecurityConfig {
 
     @Bean
     public JwtDecoder jwtDecoder(JwtService jwtService) {
-        return NimbusJwtDecoder.withSecretKey(jwtService.getSigningKey())
+        var decoder = NimbusJwtDecoder.withSecretKey(jwtService.getSigningKey())
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
+        var timestamps = new org.springframework.security.oauth2.jwt.JwtTimestampValidator();
+        timestamps.setClock(jwtService.getClock());
+        decoder.setJwtValidator(org.springframework.security.oauth2.jwt.JwtValidators.createDefaultWithValidators(timestamps));
+        return decoder;
     }
 
     @Bean

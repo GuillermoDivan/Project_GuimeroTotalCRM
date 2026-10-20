@@ -29,6 +29,21 @@ class BusinessApiMySqlIT {
         String projection = fixture.scalar("SELECT CONCAT(emailVerified,':',CAST(updatedAt AS CHAR)) FROM usuarios WHERE email=?", account.email());
         fixture.request("POST", "/auth/verify-email", Map.of("token", token), null, 200);
         check(fixture.scalar("SELECT CONCAT(emailVerified,':',CAST(updatedAt AS CHAR)) FROM usuarios WHERE email=?", account.email()).equals(projection));
+        // Focal regression of the existing Clock/restart delta, through the admitted BA01 path.
+        // Access remains valid across context restart; refresh registry is deliberately in-memory.
+        var beforeRestart = fixture.graph();
+        fixture.restartApplication();
+        check(fixture.graph().equals(beforeRestart));
+        fixture.request("GET", "/users/" + id, null, tokens.access(), 200);
+        fixture.request("POST", "/auth/refresh", Map.of("refresh", tokens.refresh()), null, 401);
+        check(fixture.graph().equals(beforeRestart));
+        var activeTokens = fixture.login(account); // Fresh active refresh, never consumed before advancing.
+        fixture.request("GET", "/users/" + id, null, activeTokens.access(), 200);
+        var beforeExpiry = fixture.graph();
+        fixture.clock.advance(java.time.Duration.ofHours(48).plusSeconds(61)); // Original TTLs, no override.
+        fixture.request("GET", "/users/" + id, null, activeTokens.access(), 401);
+        fixture.request("POST", "/auth/refresh", Map.of("refresh", activeTokens.refresh()), null, 401);
+        check(fixture.graph().equals(beforeExpiry));
     }); }
     @Test void adminCreationRemainsPendingUserUntilConfirmation() throws Exception { flow(fixture -> {
         var admin = fixture.login(fixture.admin()); var account = fixture.account();

@@ -23,7 +23,7 @@ import java.time.Instant;
 import java.util.Base64;
 
 @Service
-@RequiredArgsConstructor
+@RequiredArgsConstructor(onConstructor_ = @org.springframework.beans.factory.annotation.Autowired)
 @Slf4j
 public class EmailVerificationService {
 
@@ -32,7 +32,13 @@ public class EmailVerificationService {
     private final JavaMailSender mailSender;
     private final RateLimitService rateLimitService;
     private final BusinessTransactions transactions;
+    @lombok.NonNull private final java.time.Clock clock;
     private final SecureRandom secureRandom = new SecureRandom();
+
+    public EmailVerificationService(EmailVerificationTokenRepository tokenRepository, UserRepository userRepository,
+                                    JavaMailSender mailSender, RateLimitService rateLimitService, BusinessTransactions transactions) {
+        this(tokenRepository, userRepository, mailSender, rateLimitService, transactions, java.time.Clock.systemUTC());
+    }
 
     @Value("${spring.mail.username}")
     private String sender;
@@ -66,14 +72,14 @@ public class EmailVerificationService {
         if (verificationToken.getConsumedAt() != null) {
             return;
         }
-        if (verificationToken.getExpiresAt().isBefore(Instant.now())) {
+        if (verificationToken.getExpiresAt().isBefore(clock.instant())) {
             throw new EmailVerificationException();
         }
 
         User user = verificationToken.getUser();
         user.setEmailVerified(true);
         userRepository.save(user);
-        verificationToken.setConsumedAt(Instant.now());
+        verificationToken.setConsumedAt(clock.instant());
         tokenRepository.save(verificationToken);
     }
 
@@ -91,7 +97,7 @@ public class EmailVerificationService {
 
             var existing = tokenRepository.findByUser(user);
             if (existing.isPresent()
-                    && existing.get().getCreatedAt().plusMillis(resendCooldownMillis).isAfter(Instant.now())) {
+                    && existing.get().getCreatedAt().plusMillis(resendCooldownMillis).isAfter(clock.instant())) {
                 return;
             }
             existing.ifPresent(token -> {
@@ -107,7 +113,9 @@ public class EmailVerificationService {
         EmailVerificationToken token = new EmailVerificationToken();
         token.setUser(user);
         token.setTokenHash(hash(rawToken));
-        token.setExpiresAt(Instant.now().plusMillis(expirationMillis));
+        Instant now = clock.instant();
+        token.setCreatedAt(now);
+        token.setExpiresAt(now.plusMillis(expirationMillis));
         tokenRepository.saveAndFlush(token);
 
         try {

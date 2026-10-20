@@ -39,6 +39,10 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     private volatile boolean workerLogged;
     private jakarta.persistence.EntityManagerFactory jpa;
     private final List<java.util.concurrent.ExecutorService> executors = new ArrayList<>();
+    final BusinessClock clock = new BusinessClock();
+    private String jwtSecret;
+    private int applicationStarts, applicationCloses;
+    private boolean applicationClosed;
     private boolean closed;
     private int requests;
     private final PrivacyCanaries.Capture mailDebug = new PrivacyCanaries.Capture(Set.of());
@@ -76,6 +80,11 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         active(); stage = "SMTP"; smtp = new LoopbackSmtpFixture(LoopbackSmtpFixture.Mode.ACCEPT);
         sender = smtp.privacySender(debug); owner.registry.register(PrivacyCanaries.Kind.PASSWORD, sender.getPassword());
         if (failurePoint == FailurePoint.AFTER_SMTP) throw new IllegalStateException("BUSINESS_CONTROL_FAILURE");
+        jwtSecret = UUID.randomUUID().toString().repeat(2); owner.registry.register(PrivacyCanaries.Kind.PASSWORD, jwtSecret);
+        startApplication();
+    }
+    private void startApplication() throws Exception {
+        active(); applicationClosed = false;
         source = new BoundSource(mysql);
         var properties = new LinkedHashMap<String, Object>();
         properties.put("spring.config.location", QaDirectShutdown.checkoutRoot().resolve("backend/src/main/resources/application.properties").toUri().toString());
@@ -91,8 +100,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         properties.put("management.health.mail.enabled", "false");
         sender.getJavaMailProperties().forEach((key, value) -> properties.put("spring.mail.properties." + key, value));
         properties.put("contact.notification.to", "recipient@example.invalid");
-        String secret = UUID.randomUUID().toString().repeat(2); owner.registry.register(PrivacyCanaries.Kind.PASSWORD, secret);
-        properties.put("security.jwt.secret", secret);
+        properties.put("security.jwt.secret", jwtSecret);
         properties.put("app.frontend-url", "http://localhost:4200");
         properties.put("spring.main.banner-mode", "off");
         var environment = new StandardEnvironment();
@@ -105,6 +113,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
             try {
                 active(); stage = "SPRING_INITIALIZER";
                 context = (ServletWebServerApplicationContext) application;
+                applicationStarts++;
                 QaBoundary.watchStop(application);
                 // Programmatic Boot has no SpringBootTest bootstrapper to supply its test filter.
                 // Other suites contain nested @Configuration slices in this same package. Never
@@ -126,6 +135,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
                 });
                 context.registerBean("dataSource", BoundSource.class, () -> source);
                 context.registerBean("mailSender", JavaMailSenderImpl.class, () -> sender);
+                context.registerBean("businessClock", java.time.Clock.class, () -> clock);
                 smtp.requirePrivacySender(sender);
                 logs = new PrivacyLogCapture((String name, ch.qos.logback.classic.spi.ILoggingEvent event) -> {
                     if (Thread.currentThread() == captureWorker && name.equals(BusinessAcceptanceFixture.class.getName())) workerLogged = true;
@@ -152,6 +162,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         check(logs != null && logs.installed() && context.isActive() && context.getWebServer().getPort() > 0
                 && context.getBean(javax.sql.DataSource.class) == source && context.getBean(JavaMailSenderImpl.class) == sender);
         check(context.getBean(org.flywaydb.core.Flyway.class).info().current().getVersion().getVersion().equals("2"));
+        check(context.getBean(java.time.Clock.class) == clock && context.getBean(com.Guimero.GestionTotal.Security.JwtService.class).getClock() == clock);
         jpa = context.getBean(jakarta.persistence.EntityManagerFactory.class);
         if (context.getWebServer() instanceof org.springframework.boot.web.embedded.tomcat.TomcatWebServer tomcat) {
             for (var connector : tomcat.getTomcat().getService().findConnectors())
@@ -208,6 +219,8 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         check(observedStatus == expected);
         check(response.headers().firstValue("Referrer-Policy").orElse("").equals("no-referrer"));
         JsonNode node = response.body().isBlank() ? JSON.createObjectNode() : JSON.readTree(response.body());
+        if (node.path("access").isTextual()) owner.registry.register(PrivacyCanaries.Kind.ACCESS, node.path("access").asText());
+        if (node.path("refresh").isTextual()) owner.registry.register(PrivacyCanaries.Kind.REFRESH, node.path("refresh").asText());
         if (expected != 204) check(response.headers().firstValue("Content-Type").orElse("").startsWith("application/json"));
         if (expected >= 400) {
             var fields = new HashSet<String>(); node.fieldNames().forEachRemaining(fields::add);
@@ -232,6 +245,16 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
             query.setQueryTimeout(5); for (int i = 0; i < args.length; i++) query.setString(i + 1, args[i]);
             try (var rows = query.executeQuery()) { check(rows.next()); return rows.getString(1); }
         }
+    }
+    void noPendingMail() { check(smtp.noPendingAttempts()); }
+    int mailAttempts() { return smtp.attemptCount(); }
+    synchronized void restartApplication() throws Exception {
+        active(); check(closeApplication()); check(closeLogging());
+        check(applicationStarts == applicationCloses);
+        context = null; source = null; http = null; jpa = null; logs = null; jul = null; captureWorker = null;
+        workerLogged = false; executors.clear();
+        startApplication();
+        check(applicationStarts == 2 && applicationCloses == 1);
     }
     Map<String, Map<String, List<String>>> graph() throws Exception {
         var graph = new LinkedHashMap<String, Map<String, List<String>>>();
@@ -261,6 +284,14 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     void diagnostic(Throwable failure) { BusinessFixtureMain.failure(stage, expectedStatus, observedStatus, failure); }
     @Override public synchronized void close() throws Exception {
         if (closed) return;
+        boolean complete = closeApplication();
+        if (smtp != null) { try { smtp.close(); check(smtp.closureVerified()); } catch (Throwable failure) { complete = false; } }
+        if (complete && mysql != null) { try { mysql.disposeOwned(); } catch (Throwable failure) { complete = false; } }
+        complete &= closeLogging();
+        debug.close(); mailDebug.close(); complete &= mailDebug.evaluateOperation(owner.registry).state() == PrivacyCanaries.State.CLEAN;
+        check(complete && applicationStarts == applicationCloses); closed = true; owner.released(this);
+    }
+    private boolean closeApplication() {
         boolean complete = true;
         if (http != null) {
             try {
@@ -269,19 +300,23 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
             } catch (Throwable failure) { complete = false; }
         }
         if (context != null) {
-            try { context.close(); check(!context.isActive()); QaBoundary.contextClosed(context); }
+            try {
+                context.close(); check(!context.isActive()); QaBoundary.contextClosed(context);
+                if (!applicationClosed) { applicationClosed = true; applicationCloses++; }
+            }
             catch (Throwable failure) { complete = false; }
         }
         if (source != null) { try { source.close(); check(source.pool.isClosed()); } catch (Throwable failure) { complete = false; } }
         if (jpa != null) complete &= !jpa.isOpen();
         if (captureWorker != null) complete &= !captureWorker.isAlive() && workerLogged;
         complete &= executors.stream().allMatch(java.util.concurrent.ExecutorService::isTerminated);
-        if (smtp != null) { try { smtp.close(); check(smtp.closureVerified()); } catch (Throwable failure) { complete = false; } }
-        if (complete && mysql != null) { try { mysql.disposeOwned(); } catch (Throwable failure) { complete = false; } }
+        return complete;
+    }
+    private boolean closeLogging() {
+        boolean complete = true;
         if (logs != null) { logs.close(); complete &= logs.evaluateOperation(owner.registry).state() == PrivacyCanaries.State.CLEAN; }
         if (jul != null) { jul.close(); complete &= jul.safe(); }
-        debug.close(); mailDebug.close(); complete &= mailDebug.evaluateOperation(owner.registry).state() == PrivacyCanaries.State.CLEAN;
-        check(complete); closed = true; owner.released(this);
+        return complete;
     }
     static void check(boolean condition) { if (!condition) throw new IllegalStateException("BUSINESS_ASSERTION_FAILED"); }
     private static final class BoundSource extends AbstractDataSource implements AutoCloseable {
