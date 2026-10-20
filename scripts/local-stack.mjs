@@ -1,0 +1,212 @@
+// Local product operation only. No test/CI runner, host setup, credentials in argv, raw log exports or prune.
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {randomUUID,randomBytes,createHash} from 'node:crypto';
+import {mkdir,open,readFile,writeFile,realpath,lstat,unlink,rename} from 'node:fs/promises';
+import {spawn} from 'node:child_process';
+import net from 'node:net';
+import {localEndpoint,validateDockerSelection} from './qa-docker.mjs';
+import {OriginalOutputCapture} from './qa-runtime.mjs';
+
+const root=path.resolve(fileURLToPath(new URL('../',import.meta.url)));
+const home=path.join(root,'reports','local-stack');
+const compose=path.join(root,'compose.local.yaml');
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+let current,cancelled=false;
+const commandCapture={commands:0,stdoutBytes:0,stderrBytes:0,diagnosticCommands:0,last:null};
+const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>['PATH','Path','SystemRoot','WINDIR','COMSPEC','HOME','USERPROFILE','LOCALAPPDATA','APPDATA','TEMP','TMP','LANG','LC_ALL','LC_CTYPE'].includes(key)));
+function fail(code){throw Object.assign(new Error(code),{code});}
+async function safe(location){
+  if(await realpath(root)!==root)fail('LINKED_CHECKOUT');
+  const target=path.resolve(location);if(!target.startsWith(root+path.sep))fail('UNOWNED_PATH');
+  let at=root;for(const part of path.relative(root,target).split(path.sep)){at=path.join(at,part);try{if((await lstat(at)).isSymbolicLink()||await realpath(at)!==at)fail('LINKED_PATH');}catch(error){if(error.code!=='ENOENT')throw error;}}
+  return target;
+}
+function docker(args,{timeout=30000}={}){
+  return new Promise((resolve,reject)=>{
+    const child=spawn('docker',args,{cwd:root,env,windowsHide:true,stdio:['ignore','pipe','pipe']});current=child;
+    const capture=new OriginalOutputCapture(16*1024*1024);
+    let timedOut=false,spawnError=false,stdoutBytes=0,stderrBytes=0,stderrAnnounced=false,captureAnnounced=false;
+    const timer=setTimeout(()=>{timedOut=true;console.error(`INCIDENCIA LOCAL: Docker command deadline; own CLI PID=${child.pid??0}, waiting actual exit; no PID discovery/force fallback.`);child.kill('SIGINT');},timeout);
+    for(const channel of ['stdout','stderr']){
+      child[channel].on('data',data=>{
+        if(channel==='stdout')stdoutBytes+=data.length;
+        if(channel==='stderr'){
+          stderrBytes+=data.length;
+          if(!stderrAnnounced){stderrAnnounced=true;console.error(`INCIDENCIA LOCAL: Docker CLI stderr present; category=UNCLASSIFIED bytesSoFar=${stderrBytes}, exit pending; original retained only in RAM.`);}
+        }
+        try{capture.write(channel,data);}catch{if(!captureAnnounced){captureAnnounced=true;console.error(`INCIDENCIA LOCAL: original Docker capture incomplete code=${capture.failureCode}; no prefix/raw export.`);}}
+      });
+      child[channel].once('end',()=>{try{capture.end(channel);}catch{console.error(`INCIDENCIA LOCAL: original Docker ${channel} EOF/UTF8 incomplete code=${capture.failureCode}; no raw export.`);}});
+      child[channel].once('error',()=>{capture.failed=true;if(capture.failureCode==='NONE')capture.failureCode='OUTPUT_STATE';});
+    }
+    child.once('error',()=>{spawnError=true;});
+    child.once('close',(code,signal)=>{clearTimeout(timer);if(current===child)current=null;
+      const verified=capture.verified(),overflow=capture.failureCode==='OUTPUT_LIMIT';
+      commandCapture.commands++;commandCapture.stdoutBytes+=stdoutBytes;commandCapture.stderrBytes+=stderrBytes;if(stderrBytes)commandCapture.diagnosticCommands++;
+      commandCapture.last={nativeExit:code??1,signal:signal??null,stdoutBytes,stderrBytes,capturedBytes:capture.bytes,captureComplete:verified,captureCode:capture.failureCode,timedOut,category:stderrBytes?'UNCLASSIFIED':'NONE'};
+      if(stderrBytes)console.error(`INCIDENCIA LOCAL: Docker CLI diagnostic stream completed; category=UNCLASSIFIED bytes=${stderrBytes} nativeExit=${code??1}; no payload forwarded.`);
+      if(code!==0||signal||spawnError||!verified||timedOut)reject(Object.assign(new Error('DOCKER_COMMAND_FAILED'),{code:'DOCKER_COMMAND_FAILED',nativeExit:code??1,timedOut,overflow,captureCode:capture.failureCode,stderrBytes}));else resolve(capture.text('stdout').trim());});
+  });
+}
+function cancel(){cancelled=true;console.error('INCIDENCIA LOCAL: cancellation requested; own operation cleanup will run after CLI exit.');current?.kill('SIGINT');}
+process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
+async function daemon(){
+  const endpoint=await docker(['context','inspect','--format','{{.Endpoints.docker.Host}}']);localEndpoint(endpoint);
+  const selected=await validateDockerSelection(endpoint);env.DOCKER_HOST=selected.endpoint;
+  const info=JSON.parse(await docker(['info','--format','{{json .}}']));if(info.OSType!=='linux'||!info.ID)fail('LOCAL_LINUX_DOCKER_REQUIRED');
+  return {id:info.ID,version:info.ServerVersion,endpointKind:selected.kind};
+}
+async function free(port){
+  for(const host of ['127.0.0.1','::1'])await new Promise((resolve,reject)=>{
+    const server=net.createServer();server.once('error',error=>{if(error.code==='EADDRNOTAVAIL'&&host==='::1')resolve();else reject(Object.assign(new Error('LOCAL_PORT_CONFLICT'),{code:'LOCAL_PORT_CONFLICT',port}));});
+    server.listen({host,port,exclusive:true},()=>server.close(error=>error?reject(error):resolve()));
+  });
+}
+async function persist(state){
+  state.commandCapture=structuredClone(commandCapture);
+  const file=await safe(path.join(home,state.run,'manifest.json')),temporary=await safe(path.join(home,state.run,`manifest-${randomUUID()}.tmp`));
+  await writeFile(temporary,JSON.stringify(state,null,2)+'\n',{flag:'wx',mode:0o600});await rename(temporary,file);
+}
+function composeArgs(state,...args){return ['compose','--project-name',state.project,'--env-file',path.join(home,state.run,'runtime.env'),'-f',compose,...(state.dbPort?['-f',path.join(home,state.run,'db-port.yaml')]:[]),...args];}
+const filters=s=>['--filter',`label=crm.local.run=${s.run}`,'--filter',`label=crm.local.owner=${s.owner}`,'--filter',`label=com.docker.compose.project=${s.project}`];
+async function ids(kind,state){const result=await docker(kind==='container'?['ps','-aq','--no-trunc',...filters(state)]:kind==='network'?['network','ls','-q','--no-trunc',...filters(state)]:[kind,'ls','-q',...filters(state)]);return result.split(/\r?\n/).filter(Boolean);}
+async function exists(kind,id){
+  const args=kind==='container'?['ps','-aq','--no-trunc','--filter',`id=${id}`]:kind==='network'?['network','ls','-q','--no-trunc','--filter',`id=${id}`]:['volume','ls','-q','--filter',`name=^${id}$`];
+  return (await docker(args)).split(/\r?\n/).filter(Boolean).some(value=>id===value||kind!=='volume'&&id.startsWith(value));
+}
+function own(labels,state){return labels?.['crm.local.run']===state.run&&labels?.['crm.local.owner']===state.owner&&labels?.['crm.local.stack']==='CRM-057'&&labels?.['com.docker.compose.project']===state.project;}
+async function inventory(state){
+  const containers=[];
+  for(const id of await ids('container',state)){
+    if(!/^[a-f0-9]{64}$/.test(id))fail('RESOURCE_ID_INVALID');
+    const data=JSON.parse(await docker(['inspect',id]))[0],service=data.Config.Labels?.['com.docker.compose.service'];
+    if(!own(data.Config.Labels,state)||!['api','mail','mysql','secret-init'].includes(service))fail('RESOURCE_OWNERSHIP_CHANGED');
+    const previous=state.containers?.find(row=>row.id===id);if(previous&&previous.image!==data.Image)fail('RESOURCE_IMAGE_CHANGED');
+    if(service==='mysql'){
+      if(data.Image!=='sha256:a532724022429812ec797c285c1b540a644c15e248579c6bfdf12a8fbaab4964')fail('MYSQL_IMAGE_CHANGED');
+      const e=Object.fromEntries(data.Config.Env.map(value=>{const split=value.indexOf('=');return [value.slice(0,split),value.slice(split+1)];}));
+      if(e.MYSQL_DATABASE!==state.database||e.MYSQL_USER!=='crm_local'||e.MYSQL_PASSWORD_FILE!=='/run/secrets/DB_PASSWORD')fail('MYSQL_DESTINATION_CHANGED');
+      if(!data.HostConfig.PortBindings?.['8080/tcp']||!data.HostConfig.PortBindings?.['8025/tcp'])fail('PORT_BINDING_MISSING');
+      for(const [port,bindings]of Object.entries(data.HostConfig.PortBindings||{})){
+        const expected=port==='8080/tcp'?8080:port==='8025/tcp'?8025:port==='3306/tcp'?state.dbPort:null;
+        if(!expected||bindings.length!==1||bindings[0].HostIp!=='127.0.0.1'||+bindings[0].HostPort!==expected)fail('PORT_BINDING_CHANGED');
+      }
+    }
+    if(service==='api'){
+      const e=Object.fromEntries(data.Config.Env.map(value=>{const split=value.indexOf('=');return [value.slice(0,split),value.slice(split+1)];}));
+      if(e.SPRING_PROFILES_ACTIVE!=='local-migrated'||e.DB_USERNAME!=='crm_local'||e.DB_URL!==`jdbc:mysql://127.0.0.1:3306/${state.database}?useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=5000&socketTimeout=10000`
+        ||e.SPRING_CONFIG_IMPORT!=='configtree:/run/crm-secrets/'||e.SPRING_CONFIG_ADDITIONAL_LOCATION!=='file:/opt/crm/local.properties'||e.DB_PASSWORD!==undefined||e.JWT_SECRET!==undefined||data.Config.User!=='10001:10001')fail('API_DESTINATION_CHANGED');
+      if(!data.Mounts.some(mount=>mount.Type==='volume'&&mount.Name===state.project+'_api-secrets'&&mount.Destination==='/run/crm-secrets'&&mount.RW===false))fail('API_SECRET_VOLUME_CHANGED');
+    }
+    if(service==='secret-init'){
+      if(data.Config.User!=='0:0'||data.HostConfig.NetworkMode!=='none'||!data.Mounts.some(mount=>mount.Type==='volume'&&mount.Name===state.project+'_api-secrets'&&mount.Destination==='/run/crm-secrets'&&mount.RW===true))fail('SECRET_INIT_CHANGED');
+    }
+    containers.push({id,service,image:data.Image,state:data.State.Status,health:data.State.Health?.Status??'none',exitCode:data.State.ExitCode});
+  }
+  const resources={containers,networks:[],volumes:[]};
+  for(const kind of ['network','volume'])for(const id of await ids(kind,state)){
+    if(kind==='network'?!/^[a-f0-9]{64}$/.test(id):!/^[a-z0-9_-]{1,100}$/.test(id))fail('RESOURCE_ID_INVALID');
+    const data=JSON.parse(await docker([kind,'inspect',id]))[0];if(!own(data.Labels,state))fail('RESOURCE_OWNERSHIP_CHANGED');
+    resources[kind==='network'?'networks':'volumes'].push(id);
+  }
+  for(const kind of ['container','network','volume']){
+    const previous=kind==='container'?(state.containers||[]).map(row=>row.id):state[kind==='network'?'networks':'volumes']||[];
+    const found=kind==='container'?resources.containers.map(row=>row.id):resources[kind==='network'?'networks':'volumes'];
+    for(const id of previous)if(!found.includes(id)&&await exists(kind,id))fail('RECORDED_RESOURCE_OWNERSHIP_CHANGED');
+  }
+  return resources;
+}
+async function remember(state){const found=await inventory(state);state.containers=found.containers;state.networks=found.networks;state.volumes=[...new Set([...(state.volumes||[]),...found.volumes])];await persist(state);return found;}
+async function waitHealthy(state,service,seconds){
+  const deadline=Date.now()+seconds*1000;
+  while(Date.now()<deadline){if(cancelled)fail('CANCELLED');const found=await remember(state);const row=found.containers.find(row=>row.service===service);
+    if(!row)fail('MISSING_OWN_SERVICE');if(row.state!=='running'||row.health==='unhealthy')fail('SERVICE_NOT_HEALTHY');if(row.health==='healthy')return;
+    await new Promise(resolve=>setTimeout(resolve,500));}
+  fail('READINESS_DEADLINE');
+}
+async function waitSecretInit(state){
+  const deadline=Date.now()+30000;
+  while(Date.now()<deadline){if(cancelled)fail('CANCELLED');const row=(await remember(state)).containers.find(row=>row.service==='secret-init');
+    if(!row)fail('MISSING_OWN_SERVICE');if(row.state==='exited'){if(row.exitCode!==0)fail('SECRET_INIT_FAILED');return;}
+    if(!['created','running'].includes(row.state))fail('SECRET_INIT_FAILED');await new Promise(resolve=>setTimeout(resolve,250));}
+  fail('SECRET_INIT_DEADLINE');
+}
+async function cleanup(state,reset){
+  const before=await remember(state);let incomplete=false;
+  for(const service of ['api','mail','secret-init','mysql'])for(const row of before.containers.filter(row=>row.service===service)){
+    if(row.state==='running')await docker(['stop','--time','30',row.id],{timeout:45000});
+    const data=JSON.parse(await docker(['inspect',row.id]))[0];if(!own(data.Config.Labels,state)||data.State.Running)fail('STOP_UNCONFIRMED');
+    if(service==='api'&&data.State.ExitCode===137)incomplete=true; // Do not equate forced exit to graceful pool disposal.
+    await docker(['rm',row.id]);
+  }
+  for(const id of before.networks){const data=JSON.parse(await docker(['network','inspect',id]))[0];if(!own(data.Labels,state))fail('RESOURCE_OWNERSHIP_CHANGED');await docker(['network','rm',id]);}
+  if(reset)for(const id of before.volumes){const data=JSON.parse(await docker(['volume','inspect',id]))[0];if(!own(data.Labels,state))fail('RESOURCE_OWNERSHIP_CHANGED');await docker(['volume','rm',id]);}
+  const after=await inventory(state);if(after.containers.length||after.networks.length||reset&&after.volumes.length)fail('CLEANUP_RESIDUE');
+  for(const row of before.containers)if(await exists('container',row.id))fail('RECORDED_CONTAINER_REMAINS');
+  for(const id of before.networks)if(await exists('network',id))fail('RECORDED_NETWORK_REMAINS');
+  if(reset)for(const id of before.volumes)if(await exists('volume',id))fail('RECORDED_VOLUME_REMAINS');
+  state.phase=reset?'RESET':'STOPPED';state.cleanup={containersAbsent:true,networksAbsent:true,volumesAbsent:reset?after.volumes.length===0:null,gracefulApiStop:!incomplete};await persist(state);
+  if(incomplete)fail('API_FORCED_EXIT_CLEANUP_INCOMPLETE');
+}
+async function createState(dbPort,daemonIdentity){
+  const run=randomUUID(),owner=randomUUID(),project='crm057-'+run.replaceAll('-',''),schema='crm057_'+run.replaceAll('-','');
+  const directory=await safe(path.join(home,run));if(/['\r\n\x00]/.test(directory))fail('UNSUPPORTED_STATE_PATH');await mkdir(directory,{recursive:true,mode:0o700});await mkdir(path.join(directory,'secrets'),{mode:0o700});
+  const password=randomBytes(24).toString('hex'),rootPassword=randomBytes(24).toString('hex'),jwt=randomBytes(32).toString('hex');
+  for(const [name,value]of Object.entries({DB_PASSWORD:password,DB_ROOT_PASSWORD:rootPassword,JWT_SECRET:jwt,'mysql-health':`[client]\nhost=127.0.0.1\nprotocol=TCP\nuser=crm_local\npassword=${password}\ndatabase=${schema}\n`}))await writeFile(path.join(directory,'secrets',name),value,{flag:'wx',mode:0o600});
+  const publicEnv={CRM_RUN_ID:run,CRM_OWNER:owner,CRM_PROJECT:project,CRM_SCHEMA:schema,CRM_STATE_DIR:directory.replaceAll('\\','/')};
+  await writeFile(path.join(directory,'runtime.env'),Object.entries(publicEnv).map(([key,value])=>`${key}='${value}'`).join('\n')+'\n',{flag:'wx',mode:0o600});
+  if(dbPort)await writeFile(path.join(directory,'db-port.yaml'),`services:\n  mysql:\n    ports:\n      - "127.0.0.1:${dbPort}:3306"\n`,{flag:'wx'});
+  const files=['Dockerfile','compose.local.yaml','ops/local/local.properties','ops/local/HealthProbe.java','ops/local/MailCapture.java','ops/local/SecretMaterializer.java'];
+  const hashes={};for(const file of files)hashes[file]=createHash('sha256').update(await readFile(path.join(root,file))).digest('hex');
+  const state={schema:1,scope:'LOCAL_ONLY_NOT_QA_PASS',run,owner,project,database:schema,dbPort:dbPort??null,daemon:daemonIdentity,versions:{node:process.versions.node,java:'21.0.12_8',maven:'3.9.16',mysql:'8.0.36',mailCapture:'1-local',secretInit:'1-local'},phase:'PREPARED',createdAt:new Date().toISOString(),sources:hashes,containers:[],networks:[],volumes:[]};
+  await persist(state);return state;
+}
+async function main(){
+  if(process.versions.node!=='24.14.1')fail('NODE_24_14_1_REQUIRED');
+  const args=process.argv.slice(2),action=args.shift();if(!['up','status','down','reset'].includes(action))fail('USAGE_up_OR_status_down_reset_RUN_UUID');
+  let run,dbPort;if(action==='up'){if(args.length){if(args.shift()!=='--db-port'||args.length!==1||!/^\d+$/.test(args[0]))fail('INVALID_DB_PORT');dbPort=+args.shift();if(dbPort<1024||dbPort>65535||[3306,4200,8025,8080].includes(dbPort))fail('INVALID_DB_PORT');}}
+  else {run=args.shift();if(!uuid.test(run||'')||args.length)fail('RUN_UUID_REQUIRED');}
+  if(args.length)fail('UNKNOWN_OPTION');await safe(home);await mkdir(home,{recursive:true});const identity=await daemon();let state;
+  if(action==='up'){
+    // No adoption of occupied API/UI/mail ports, even if another CRM happens to answer there.
+    for(const port of [8080,4200,8025,...(dbPort?[dbPort]:[])])await free(port);
+    state=await createState(dbPort,identity);
+  }else{
+    state=JSON.parse(await readFile(await safe(path.join(home,run,'manifest.json')),'utf8'));
+    if(state.schema!==1||state.run!==run||!uuid.test(state.owner)||state.project!=='crm057-'+run.replaceAll('-','')||state.daemon.id!==identity.id)fail('RUN_OR_DAEMON_CHANGED');
+  }
+  const lock=await open(await safe(path.join(home,state.run,'operation.lock')),'wx');
+  const lockIdentity=await lock.stat();let primary=null,secondary=null;
+  try {
+    if(action==='up'){
+      for(const kind of ['container','network','volume']){
+        const selection=['--filter',`label=com.docker.compose.project=${state.project}`];
+        const prior=await docker(kind==='container'?['ps','-aq',...selection]:[kind,'ls','-q',...selection]);if(prior)fail('NAMESPACE_NOT_EMPTY');
+      }
+      state.phase='CREATING';state.creationRequested=true;await persist(state);
+      console.log(`LOCAL run=${state.run} phase=BUILD_CREATE estimated=2-10min (no services started yet)`);
+      await docker(composeArgs(state,'create','--build'),{timeout:900000});
+      // Inventory IDs, labels, images, bindings and volume ownership BEFORE first SQL/start.
+      const found=await remember(state);await persist(state);
+      if(found.containers.length!==4)fail('SERVICE_INVENTORY_INCOMPLETE');
+      const mysql=found.containers.find(row=>row.service==='mysql');
+      for(const row of found.containers.filter(row=>['api','mail'].includes(row.service))){const data=JSON.parse(await docker(['inspect',row.id]))[0];if(data.HostConfig.NetworkMode!=='container:'+mysql.id)fail('NETWORK_NAMESPACE_CHANGED');}
+      state.phase='MATERIALIZING_SECRETS';await persist(state);console.log(`LOCAL run=${state.run} phase=${state.phase} estimated=up-to-30s`);await docker(composeArgs(state,'start','secret-init'));await waitSecretInit(state);
+      for(const service of ['mysql','mail','api']){if(cancelled)fail('CANCELLED');state.phase='STARTING_'+service.toUpperCase();await persist(state);console.log(`LOCAL run=${state.run} phase=${state.phase} estimated=up-to-180s`);await docker(composeArgs(state,'start',service));await waitHealthy(state,service,180);}
+      state.phase='READY';state.readiness={mysql:'healthy',mail:'healthy',api:'healthy'};await persist(state);
+      console.log(`LOCAL run=${state.run} READY api=http://localhost:8080/api mailbox=http://localhost:8025 frontend=host:4200`);
+    }else if(action==='status'){
+      const current=await inventory(state);await persist(state);console.log(JSON.stringify({run:state.run,phase:state.phase,services:current.containers.map(({service,state,health})=>({service,state,health})),databaseHostPublished:!!state.dbPort},null,2));
+    }else {console.log(`LOCAL run=${state.run} phase=${action.toUpperCase()} estimated=up-to-2min`);await cleanup(state,action==='reset');}
+  }catch(error){primary={code:error.code||'LOCAL_OPERATION_FAILED',nativeExit:error.nativeExit??1,phase:state.phase,timedOut:error.timedOut??false,outputOverflow:error.overflow??false,captureCode:error.captureCode??'NONE',stderrBytes:error.stderrBytes??0};
+    console.error(`INCIDENCIA LOCAL: ${primary.code} phase=${primary.phase}; no raw Docker/app logs exported.`);
+    if(action==='up'&&state.creationRequested){try{await cleanup(state,true);}catch(cleanupError){secondary={code:cleanupError.code||'CLEANUP_UNCONFIRMED'};}}
+    state.phase='FAILED';state.failure=primary;state.secondaryCleanup=secondary;await persist(state);
+  }finally{
+    const actual=await lstat(await safe(path.join(home,state.run,'operation.lock')));if(actual.dev!==lockIdentity.dev||actual.ino!==lockIdentity.ino)fail('LOCK_IDENTITY_CHANGED');
+    await unlink(path.join(home,state.run,'operation.lock'));await lock.close();
+  }
+  if(primary)process.exitCode=cancelled?130:primary.nativeExit||1;
+}
+main().catch(error=>{console.error(`INCIDENCIA LOCAL: ${error.code||'LOCAL_OPERATION_FAILED'}${error.port?` port=${error.port}`:''}; no retry or raw diagnostic.`);process.exitCode=1;});

@@ -19,6 +19,7 @@ Public registration and administrator-initiated account creation both create USE
 Requirements: Java 21, MySQL, Node.js 24.14.1 and npm 11.11.0. Configure `backend/.env` with DB_URL, DB_USERNAME, DB_PASSWORD, JWT_SECRET, MAIL_USERNAME, MAIL_PASSWORD and CONTACT_NOTIFICATION_TO. FRONTEND_URL defaults to `http://localhost:4200`.
 See the bilingual [environment catalog](docs/environment-contracts.md) for consumers, public/private data and test sources. The documentary [backend template](backend/.env.example) uses explicit placeholders; it is not automatically loaded or executable and is not test configuration.
 The opt-in [local schema migration path](docs/local-schema-migrations.md) uses Flyway/MySQL with checked history and Hibernate validation; default local development retains `update` with Flyway disabled.
+For the isolated API/MySQL/RAM-mail Docker path, see the bilingual [local stack runbook](docs/local-stack.md). Angular stays on the host and keeps the same browser API URL.
 
 From `backend/`: `mvnw.cmd spring-boot:run` and `mvnw.cmd test` (or `sh ./mvnw` on Linux).
 From `frontend/`: `npm ci`, `npm start`, `npm run build` and `npm test -- --watch=false`.
@@ -69,6 +70,7 @@ sh ./mvnw spring-boot:run
 ```
 
 En Windows usar `mvnw.cmd spring-boot:run`.
+El [runbook bilingüe del stack local Docker](docs/local-stack.md) documenta API/MySQL/correo capturable propios, arranque/diagnóstico/down/reset por UUID y frontend en host con la misma URL API.
 
 URLs locales:
 
