@@ -98,6 +98,33 @@ describe('CRM-056 current UI boundaries, not universal DTO parity', () => {
     form.controls.description.setValue('a'.repeat(10000)); expect(form.controls.description.valid).toBe(true);
     for (const key of ['dueDate', 'assignedUserId', 'clientId']) { form.controls[key].setValue(''); expect(form.controls[key].hasError('required')).toBe(true); }
   });
+  for (const type of [ClientForm, CompanyForm]) {
+    it(`${type.name}: required profile fields reject spaces while one-character names stay valid`, () => {
+      const form = mount(type).componentInstance.form;
+      for (const key of type === ClientForm ? ['name', 'lastname', 'email', 'dni', 'phone'] : ['name', 'email', 'cuit']) {
+        form.controls[key].setValue('   '); expect(form.controls[key].hasError('required')).toBe(true);
+      }
+      for (const key of type === ClientForm ? ['name', 'lastname'] : ['name']) {
+        form.controls[key].setValue('A'); expect(form.controls[key].valid).toBe(true);
+        form.controls[key].setValue(' A '); expect(form.controls[key].valid).toBe(true);
+        expect(form.controls[key].value).toBe(' A ');
+      }
+    });
+  }
+  it('user update password stays optional and retains length boundaries when supplied', () => {
+    TestBed.configureTestingModule({ imports: [UserForm], providers: [
+      { provide: UserService, useValue: { getUserById: () => of({ username: 'usuario', name: 'Ana', lastname: 'Lopez', email: 'ana@example.invalid', role: 'USER', enabled: true }) } },
+      { provide: RateLimitService, useValue: { remainingOperation: () => 0 } },
+    ] });
+    TestBed.overrideComponent(UserForm, { set: { template: '' } });
+    const fixture = TestBed.createComponent(UserForm); fixture.componentRef.setInput('userIdInput', 'editing-user'); fixture.detectChanges();
+    const password = fixture.componentInstance.form.controls.password;
+    password.setValue(''); expect(password.valid).toBe(true);
+    minimum(password, 6); maximum(password, 50);
+    // Existing update rule has no notBlank validator: do not infer a product unification here.
+    password.setValue(' '.repeat(6)); expect(password.valid).toBe(true);
+    fixture.destroy();
+  });
   it('contact real template preserves UI-only min3, maxima and visible feedback', async () => {
     const fixture = mount(Contact, true); fixture.detectChanges(); await fixture.whenStable();
     const form = fixture.debugElement.query(By.directive(NgForm)).injector.get(NgForm).form;
