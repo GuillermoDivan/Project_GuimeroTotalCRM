@@ -9,6 +9,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.ResponseStatus;
@@ -17,6 +18,10 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.sql.SQLException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -57,6 +62,22 @@ public class GlobalExceptionHandler {
     @ResponseStatus(HttpStatus.CONFLICT)
     public ApiErrorResponse handleConflict(BusinessConflictException exception) {
         return error(HttpStatus.CONFLICT, "BUSINESS_CONFLICT", exception.getMessage());
+    }
+
+    @ExceptionHandler(DataIntegrityViolationException.class)
+    public ResponseEntity<ApiErrorResponse> handleIntegrityConflict(DataIntegrityViolationException exception) {
+        // A precheck is not an atomic uniqueness/FK guarantee. Preserve the database constraint,
+        // but map only recognized constraint failures; unrelated persistence bugs remain 500.
+        var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+        for (Throwable cause = exception; cause != null && seen.size() < 16 && seen.add(cause); cause = cause.getCause()) {
+            if (cause instanceof SQLException sql && (
+                    "23000".equals(sql.getSQLState()) && Set.of(1062, 1451, 1452).contains(sql.getErrorCode())
+                    || sql.getSQLState() != null && Set.of("23505", "23503", "23506").contains(sql.getSQLState()))) {
+                return ResponseEntity.status(HttpStatus.CONFLICT).body(error(HttpStatus.CONFLICT,
+                        "BUSINESS_CONFLICT", "La operación entra en conflicto con datos relacionados o duplicados"));
+            }
+        }
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(handleUnexpected(exception));
     }
 
     @ExceptionHandler(TaskValidationException.class)
