@@ -27,7 +27,7 @@ export const pureJavaMethods = Object.freeze({
   QaBoundaryTest: Object.freeze(['runtimeAndEmptySessionDoNotOpenApp', 'fixtureHoldCannotBeBypassed']),
 });
 export const businessControlJavaMethods = Object.freeze({
-  BusinessApiContractTest: Object.freeze(['exactManifestBindsThreeMethodsNotRequests', 'alteredIdentityFieldsOrderAndTypesRejected',
+  BusinessApiContractTest: Object.freeze(['exactManifestBindsClosedMethodsNotRequests', 'alteredIdentityFieldsOrderAndTypesRejected',
     'missingExtraDuplicateAndTrailingJsonRejected', 'exactSuccessfulTerminalsAcceptedOnlyAsTechnicalOutcome',
     'zeroMissingExtraDuplicateAndForeignTerminalsRejected', 'failSkipAbortNeverBecomeAccepted',
     'incompletePlanContainerFailureAndRerunStayRejected', 'nullObservationDoesNotManufactureSuccess']),
@@ -716,7 +716,7 @@ export async function main(args = process.argv.slice(2)) {
   if (config.command === 'business-api') {
     parseBusinessManifest(await readFile(path.join(backend, 'src', 'test', 'resources', 'business-selectors.json'), 'utf8'));
     if (!config.javaHome) requireBusinessApiRuntime(); // Unbound call still rejects before reservation/tools.
-    // Dedicated closed path: native controls -> actual bound JUnit/fixture -> BA01-03 -> post-exit gates.
+    // Dedicated closed path: native controls -> actual bound JUnit/fixture -> closed BA inventory -> post-exit gates.
     // Never fall through the legacy layer loop, which has no business selector implementation.
     const { runBusinessApi } = await import('./qa-business-runtime.mjs');
     return (await runBusinessApi(config.javaHome)).passed ? 0 : 1;

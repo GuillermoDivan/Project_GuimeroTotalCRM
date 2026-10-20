@@ -7,11 +7,12 @@ import { businessApiEntries, validateBusinessManifest, parseBusinessManifest, re
 import { options, main, businessControlJavaMethods, preservePureJavaReports } from './qa.mjs';
 import { root } from './qa-runtime.mjs';
 import { requireRunnerPhase } from './qa-process-ownership.mjs';
+import { businessNativeSelections, summaryShape } from './qa-business-runtime.mjs';
 
 const manifest = JSON.parse(await readFile(path.join(root, 'backend/src/test/resources/business-selectors.json'), 'utf8'));
-test('exact three method identities, not HTTP request count', () => {
+test('exact closed method identities, not HTTP request count', () => {
   assert.deepEqual(validateBusinessManifest(manifest), businessApiEntries);
-  assert.equal(businessApiEntries.length, 3);
+  assert.equal(businessApiEntries.length, 10);
   assert.throws(() => businessApiEntries[0].method = 'other');
 });
 test('missing extra duplicate reordered and mutated bindings rejected', () => {
@@ -126,4 +127,27 @@ test('Java literal bindings equal Node and JSON; technical selector is separate 
   assert.deepEqual(Object.keys(businessControlJavaMethods), ['BusinessApiContractTest']);
   assert.equal(businessControlJavaMethods.BusinessApiContractTest.length, 8);
   assert.equal(rows.some(row => row.className.endsWith('BusinessApiContractTest')), false);
+});
+test('native case inventories and deadlines are closed and cancellation is not business success', () => {
+  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api']);
+  assert.deepEqual(businessNativeSelections['fixture-controls'].ids, ['BC01', 'BC02', 'BC03', 'BC05']);
+  assert.deepEqual(businessNativeSelections['fixture-restart-stop-control'].ids, ['BC06']);
+  assert.deepEqual(businessNativeSelections['business-api'].ids, ['BA01', 'BA02', 'BA03']);
+  assert.deepEqual(Object.entries(businessNativeSelections).filter(([key]) => key.startsWith('business-')).flatMap(([, value]) => value.ids), businessApiEntries.map(row => row.id));
+  for (const [selector, selection] of Object.entries(businessNativeSelections)) {
+    assert.ok(Object.isFrozen(selection) && Object.isFrozen(selection.ids));
+    assert.ok(selection.deadlineMs >= 90000 && selection.deadlineMs <= 900000);
+    assert.equal(selection.cancellation, ['fixture-stop-control', 'fixture-restart-stop-control'].includes(selector));
+    const summary = { schema: 1, selector, tests: selection.ids.length, failed: 0, skipped: 0, complete: true,
+      resourcesClosed: true, captureSafe: true, cancelled: selection.cancellation, stage: 'ASSERTION',
+      expectedStatus: 0, observedStatus: 0, failureCode: 'NONE', failureLine: 0, failureCategory: 0, failureType: 'NONE', failureBean: 'NONE',
+      cases: Object.fromEntries(selection.ids.map(id => [id, 'PASS'])), passed: !selection.cancellation };
+    assert.equal(summaryShape(summary, selector), true);
+    for (const ids of [[], [...selection.ids, 'FOREIGN'], selection.ids.slice(1), ['BA99'], [...selection.ids].reverse()]) {
+      if (ids.join() === selection.ids.join()) continue;
+      assert.equal(!!summaryShape({ ...summary, cases: Object.fromEntries(ids.map(id => [id, 'PASS'])) }, selector), false);
+    }
+    assert.equal(!!summaryShape({ ...summary, extra: true }, selector), false);
+    assert.equal(!!summaryShape(summary, 'arbitrary'), false);
+  }
 });

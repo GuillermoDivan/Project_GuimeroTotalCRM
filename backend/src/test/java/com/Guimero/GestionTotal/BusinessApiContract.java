@@ -14,8 +14,24 @@ final class BusinessApiContract {
     static final List<Selection> SELECTIONS = List.of(
             new Selection("BA01", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "publicRegistrationRequiresCapturedConfirmation"),
             new Selection("BA02", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "adminCreationRemainsPendingUserUntilConfirmation"),
-            new Selection("BA03", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "relatedCrudPreservesGlobalVisibilityRolesAndRows"));
+            new Selection("BA03", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "relatedCrudPreservesGlobalVisibilityRolesAndRows"),
+            new Selection("BA04", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "refreshRotationReplayAndLogoutPreserveAccessAndRows"),
+            new Selection("BA05", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "passwordMutationVersionsAndRejectsOldTokens"),
+            new Selection("BA06", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "roleMutationVersionsAndRejectsOldTokens"),
+            new Selection("BA07", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "enabledMutationVersionsAndRejectsOldTokens"),
+            new Selection("BA08", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "confirmationCooldownReplacementAndExpiryUseOriginalClock"),
+            new Selection("BA09", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "publicContactPersistsAndOnlyAdminCanReadListAndSearch"),
+            new Selection("BA10", "com.Guimero.GestionTotal.BusinessApiMySqlIT", "userQueriesUniquenessAndProtectedFieldsMatchPersistedRows"));
     enum Status { SUCCESSFUL, FAILED, ABORTED, SKIPPED }
+    static List<Selection> selection(String selector) {
+        return switch (selector) {
+            case "business-api" -> SELECTIONS.subList(0, 3);
+            case "business-session-api" -> SELECTIONS.subList(3, 7);
+            case "business-confirmation-api" -> SELECTIONS.subList(7, 8);
+            case "business-contact-users-api" -> SELECTIONS.subList(8, 10);
+            default -> throw new IllegalArgumentException("BUSINESS_SELECTION_CHANGED");
+        };
+    }
     record Execution(Selection selection, Status status) { }
     // Technical outcome only. No claim of runtime/capture/disposal readiness or business PASS.
     record Outcome(int tests, int failed, int skipped, boolean complete) {

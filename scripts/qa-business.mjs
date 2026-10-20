@@ -4,6 +4,13 @@ export const businessApiEntries = Object.freeze([
   Object.freeze({ id: 'BA01', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'publicRegistrationRequiresCapturedConfirmation' }),
   Object.freeze({ id: 'BA02', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'adminCreationRemainsPendingUserUntilConfirmation' }),
   Object.freeze({ id: 'BA03', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'relatedCrudPreservesGlobalVisibilityRolesAndRows' }),
+  Object.freeze({ id: 'BA04', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'refreshRotationReplayAndLogoutPreserveAccessAndRows' }),
+  Object.freeze({ id: 'BA05', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'passwordMutationVersionsAndRejectsOldTokens' }),
+  Object.freeze({ id: 'BA06', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'roleMutationVersionsAndRejectsOldTokens' }),
+  Object.freeze({ id: 'BA07', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'enabledMutationVersionsAndRejectsOldTokens' }),
+  Object.freeze({ id: 'BA08', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'confirmationCooldownReplacementAndExpiryUseOriginalClock' }),
+  Object.freeze({ id: 'BA09', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'publicContactPersistsAndOnlyAdminCanReadListAndSearch' }),
+  Object.freeze({ id: 'BA10', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'userQueriesUniquenessAndProtectedFieldsMatchPersistedRows' }),
 ]);
 
 function reject(code) { throw Object.assign(new Error(code), { code }); }

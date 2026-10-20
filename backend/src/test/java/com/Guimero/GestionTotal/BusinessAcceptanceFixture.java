@@ -41,7 +41,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     private final List<java.util.concurrent.ExecutorService> executors = new ArrayList<>();
     final BusinessClock clock = new BusinessClock();
     private String jwtSecret;
-    private int applicationStarts, applicationCloses;
+    private int applicationStarts, applicationCloses, physicalCloses, httpPort;
     private boolean applicationClosed;
     private boolean closed;
     private int requests;
@@ -49,7 +49,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     private final PrintStream debug = new PrintStream(mailDebug.stream(PrivacyCanaries.Sink.MAIL_DEBUG), true, StandardCharsets.UTF_8);
     private String stage = "ADMISSION";
     private int expectedStatus, observedStatus;
-    enum FailurePoint { NONE, AFTER_SQL, AFTER_SMTP, AWAIT_BOUND_STOP }
+    enum FailurePoint { NONE, AFTER_SQL, AFTER_SMTP, AWAIT_BOUND_STOP, SECOND_BOOT, AWAIT_RESTART_STOP }
     private final FailurePoint failurePoint;
 
     private BusinessAcceptanceFixture(BusinessFixtureSession owner, FailurePoint failurePoint) { this.owner = owner; this.failurePoint = failurePoint; }
@@ -156,8 +156,23 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
                 });
             } catch (Exception failure) { diagnostic(failure); throw new IllegalStateException("BUSINESS_SPRING_ADMISSION_REJECTED"); }
         });
+        app.addListeners((org.springframework.context.ApplicationListener<org.springframework.boot.context.event.ApplicationReadyEvent>) event -> {
+            try {
+                initializeRuntime();
+                if (applicationStarts == 2 && failurePoint == FailurePoint.AWAIT_RESTART_STOP) {
+                    BusinessFixtureMain.stopProbeReady();
+                    check(owner.awaitBoundStop());
+                    active(); // Bound STOP rejects before this second bootstrap can return to its caller.
+                    throw new IllegalStateException("BUSINESS_STOP_NOT_REJECTED");
+                }
+                if (applicationStarts == 2 && failurePoint == FailurePoint.SECOND_BOOT)
+                    throw new IllegalStateException("BUSINESS_CONTROL_FAILURE");
+            } catch (Exception failure) { throw new IllegalStateException("BUSINESS_BOOT_READY_REJECTED", failure); }
+        });
         BusinessFixtureMain.beforeBoot(); stage = "SPRING_START";
         context = (ServletWebServerApplicationContext) app.run();
+    }
+    private void initializeRuntime() throws Exception {
         stage = "READY"; active();
         check(logs != null && logs.installed() && context.isActive() && context.getWebServer().getPort() > 0
                 && context.getBean(javax.sql.DataSource.class) == source && context.getBean(JavaMailSenderImpl.class) == sender);
@@ -179,6 +194,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
                     @Override public List<Proxy> select(URI uri) { return List.of(Proxy.NO_PROXY); }
                     @Override public void connectFailed(URI uri, SocketAddress address, IOException failure) { }
                 }).build();
+        httpPort = context.getWebServer().getPort();
     }
     void active() throws Exception { check(!closed); owner.active(true); }
     Account account() {
@@ -247,14 +263,22 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         }
     }
     void noPendingMail() { check(smtp.noPendingAttempts()); }
+    void contactMail() throws Exception {
+        var attempt = smtp.takeAttempt(); check(attempt != null && attempt.status() == LoopbackSmtpFixture.Status.ACCEPTED);
+        var mime = new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new Properties()), new ByteArrayInputStream(attempt.payload().getBytes(StandardCharsets.UTF_8)));
+        check(mime.getAllRecipients().length == 1 && "recipient@example.invalid".equals(mime.getAllRecipients()[0].toString()));
+    }
     int mailAttempts() { return smtp.attemptCount(); }
     synchronized void restartApplication() throws Exception {
-        active(); check(closeApplication()); check(closeLogging());
+        active(); check(applicationStarts == 1); check(closeApplication()); check(closeLogging());
         check(applicationStarts == applicationCloses);
         context = null; source = null; http = null; jpa = null; logs = null; jul = null; captureWorker = null;
-        workerLogged = false; executors.clear();
+        workerLogged = false; httpPort = 0; executors.clear();
         startApplication();
         check(applicationStarts == 2 && applicationCloses == 1);
+    }
+    boolean physicallyClosedApplications(int expected) {
+        return closed && physicalCloses == expected && applicationStarts == expected && applicationCloses == expected;
     }
     Map<String, Map<String, List<String>>> graph() throws Exception {
         var graph = new LinkedHashMap<String, Map<String, List<String>>>();
@@ -297,6 +321,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
             try {
                 http.shutdown();
                 if (!http.awaitTermination(Duration.ofSeconds(5))) { http.shutdownNow(); complete = false; }
+                complete &= http.isTerminated();
             } catch (Throwable failure) { complete = false; }
         }
         if (context != null) {
@@ -310,6 +335,14 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         if (jpa != null) complete &= !jpa.isOpen();
         if (captureWorker != null) complete &= !captureWorker.isAlive() && workerLogged;
         complete &= executors.stream().allMatch(java.util.concurrent.ExecutorService::isTerminated);
+        if (httpPort > 0) {
+            try (var socket = new Socket()) {
+                socket.connect(new InetSocketAddress("127.0.0.1", httpPort), 1000);
+                complete = false;
+            } catch (ConnectException refused) { /* Actual listener is gone, not merely context inactive. */ }
+            catch (IOException uncertain) { complete = false; }
+        }
+        if (complete && context != null && physicalCloses < applicationCloses) physicalCloses++;
         return complete;
     }
     private boolean closeLogging() {
