@@ -128,14 +128,15 @@ public final class OwnedMigrationMysql extends MySQLContainer<OwnedMigrationMysq
         return connect();
     }
     public Connection connect() throws SQLException {
+        MigrationFixtureControl.opening();
+        try { return connectBound(); } finally { MigrationFixtureControl.finishedOpening(); }
+    }
+    private Connection connectBound() throws SQLException {
         assertBound();
         connections++;
         String url = getJdbcUrl() + "?useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=5000&socketTimeout=10000";
         validateUrl(url, getHost(), getMappedPort(3306), getDatabaseName());
-        MigrationFixtureControl.opening();
-        Connection connection;
-        try { connection = DriverManager.getConnection(url, getUsername(), getPassword()); }
-        catch (Throwable error) { MigrationFixtureControl.finishedOpening(); throw error; }
+        Connection connection = DriverManager.getConnection(url, getUsername(), getPassword());
         try (var statement = connection.createStatement()) {
             MigrationFixtureControl.opened(connection);
             statement.setQueryTimeout(10);
@@ -166,9 +167,9 @@ public final class OwnedMigrationMysql extends MySQLContainer<OwnedMigrationMysq
                 } catch (java.lang.reflect.InvocationTargetException error) { throw error.getCause(); }
             });
         } catch (Throwable error) { connection.close(); MigrationFixtureControl.closed(connection); throw error; }
-        finally { MigrationFixtureControl.finishedOpening(); }
     }
     public String operation() { return operation; }
+    @Override public void close() { MigrationFixtureControl.requireDatabaseClosable(); super.close(); }
     public int connectionCount() { return connections; }
     public int attemptCount() { return attempts; }
     private static String required(String key, String pattern) {

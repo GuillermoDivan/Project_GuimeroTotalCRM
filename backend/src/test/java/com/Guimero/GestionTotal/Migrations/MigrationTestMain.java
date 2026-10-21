@@ -18,7 +18,7 @@ public final class MigrationTestMain {
     public static void main(String[] args) throws Exception {
         Path report = Path.of(System.getProperty("crm051.reportDir")).toRealPath();
         String mode = System.getProperty("crm051.controlMode", "suite"), run = System.getenv("CRM051_RUN"), nonce = System.getenv("CRM051_CONTROL_NONCE");
-        if (!Set.of("suite", "readiness", "migrate", "context", "early-fail", "inventory-fail").contains(mode) || nonce == null)
+        if (!Set.of("suite", "readiness", "migrate", "context", "pool", "early-fail", "inventory-fail").contains(mode) || nonce == null)
             throw new IllegalStateException("CRM051_FIXED_CONTROL_REQUIRED");
         var parentHandle = ProcessHandle.current().parent().orElseThrow();
         long pid = ProcessHandle.current().pid(), parent = parentHandle.pid();
@@ -28,6 +28,7 @@ public final class MigrationTestMain {
         String selection = System.getProperty("crm051.selection", "all");
         if (!Set.of("all", "residual").contains(selection)) throw new IllegalStateException("CRM051_FIXED_SELECTION");
         mapper.writeValue(report.resolve("process-bound.json").toFile(), Map.of("pid", pid, "parent", parent, "run", run, "nonce", nonce, "java", Runtime.version().toString()));
+        MigrationFixtureControl.stage("BOOTSTRAP");
         System.out.println("CRM051_DIRECT_PROCESS pid=" + pid + " parent=" + parent + " run=" + run);
         AtomicReference<Throwable> failure = new AtomicReference<>();
         var results = Collections.synchronizedList(new ArrayList<TestCase>());
@@ -38,11 +39,20 @@ public final class MigrationTestMain {
                     SchemaMigrationIT.database = db; SchemaMigrationIT.report = report; db.start();
                     if (mode.equals("migrate")) CheckedMysqlMigration.migrate(SchemaMigrationIT.flyway());
                     if (mode.equals("context")) try (var context = SchemaMigrationIT.context(Map.of())) { /* controlled BEFORE EMF init */ }
+                    if (mode.equals("pool")) try (var context = SchemaMigrationIT.hikariContext(Map.of());
+                            var connection = context.getBean(com.zaxxer.hikari.HikariDataSource.class).getConnection()) {
+                        MigrationFixtureControl.checkpoint("POOL"); // Real Hikari lease + EMF + MySQL, not just validation metadata.
+                    }
                 }
             } catch (Throwable error) { failure.set(error); error.printStackTrace(); }
         }, "crm051-direct-test-worker");
-        worker.start();
         boolean requested = false;
+        if (Files.exists(report.resolve("stop.json"))) {
+            var frame = mapper.readTree(report.resolve("stop.json").toFile());
+            if (!run.equals(frame.path("run").asText()) || !nonce.equals(frame.path("nonce").asText()))
+                throw new IllegalStateException("CRM051_CONTROL_FRAME_BINDING");
+            requested = true;
+        } else worker.start();
         long began = System.nanoTime();
         try { while (worker.isAlive()) {
             if (!parentHandle.isAlive()) { requested = true; break; } // Parent loss is not permission to orphan DB effects.
@@ -64,7 +74,7 @@ public final class MigrationTestMain {
         var state = MigrationFixtureControl.state();
         boolean inventoryComplete = ((List<?>) state.get("inventoryErrors")).isEmpty();
         if (mode.equals("suite")) writeXml(report, results);
-        boolean suitePass = results.size() == (selection.equals("residual") ? RESIDUAL_METHODS.size() : 13)
+        boolean suitePass = results.size() == (selection.equals("residual") ? RESIDUAL_METHODS.size() : 15)
                 && results.stream().allMatch(c -> c.error == null && !c.skipped);
         String status = quiescent && inventoryComplete
                 ? requested ? "CANCELLED_CLOSED" : mode.equals("early-fail") && inducedEarly(failure.get()) ? "EARLY_FAILURE_CLOSED"
@@ -72,7 +82,7 @@ public final class MigrationTestMain {
                 : "INCOMPLETE";
         var receipt = new LinkedHashMap<String, Object>();
         receipt.put("run", run); receipt.put("pid", pid); receipt.put("parent", parent); receipt.put("mode", mode);
-        receipt.put("selection", selection);
+        receipt.put("selection", selection); receipt.put("nonce", nonce);
         receipt.put("status", status); receipt.put("requested", requested); receipt.put("quiescent", quiescent);
         receipt.put("workerAlive", worker.isAlive()); receipt.put("closeAlive", closer.isAlive()); receipt.put("state", state);
         receipt.put("failure", failure.get() == null ? null : failure.get().getClass().getName());
@@ -82,7 +92,7 @@ public final class MigrationTestMain {
         receipt.put("descendantInventory", children); receipt.put("descendants", children.size());
         mapper.writerWithDefaultPrettyPrinter().writeValue(report.resolve("closure.json").toFile(), receipt);
         System.out.println("CRM051_CLOSURE status=" + status + " quiescent=" + quiescent);
-        System.exit(Set.of("SUITE_PASSED", "CANCELLED_CLOSED", "EARLY_FAILURE_CLOSED").contains(status) ? 0 : 2);
+        System.exit(status.equals("SUITE_PASSED") || (!mode.equals("suite") && Set.of("CANCELLED_CLOSED", "EARLY_FAILURE_CLOSED").contains(status)) ? 0 : 2);
     }
     private static List<Map<String, Object>> childInventory() {
         return ProcessHandle.current().descendants().map(child -> Map.<String, Object>of(
