@@ -1,0 +1,80 @@
+name: Reproducible validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validation:
+    name: Validation (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x64
+          - os: windows-2025
+            platform: windows-x64
+    steps:
+      - name: Checkout without persisted credentials
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Node 24.14.1 x64
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24.14.1
+          architecture: x64
+          check-latest: false
+      - name: Temurin 21.0.12+8 x64
+        uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
+        with:
+          distribution: temurin
+          java-version: 21.0.12+8
+          architecture: x64
+          check-latest: false
+      - name: Dependency bytes only (never reports or results)
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: |
+            reports/tool-cache/maven/repository
+            reports/tool-cache/archives
+            reports/tool-cache/npm
+          key: deps-${{ matrix.os }}-x64-node24.14.1-npm11.11.0-jdk21.0.12+8-mvn3.9.16-${{ hashFiles('frontend/package-lock.json', 'backend/.mvn/wrapper/maven-wrapper.properties', 'backend/pom.xml') }}
+      - name: Shared closed validation adapter
+        run: node scripts/ci.mjs run
+      - name: Verify exact JSON export and source binding
+        id: summary
+        if: ${{ !cancelled() }}
+        run: node scripts/ci.mjs verify
+      - name: Upload only verified allowlisted metadata
+        if: ${{ !cancelled() && steps.summary.outputs.verified == 'true' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: validation-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: reports/ci055/${{ matrix.platform }}/export/summary.json
+          if-no-files-found: error
+          retention-days: 7
+          include-hidden-files: false
+  aggregate:
+    name: All required layers
+    if: ${{ always() }}
+    needs: validation
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Preserve failure, cancellation, blocked or incomplete matrix
+        env:
+          MATRIX_RESULT: ${{ needs.validation.result }}
+        shell: bash
+        run: |
+          if [ "$MATRIX_RESULT" != success ]; then
+            echo 'CI055 code=MATRIX_NOT_SUCCESS'
+            exit 1
+          fi
+          echo 'CI055 code=MATRIX_SUCCESS'
