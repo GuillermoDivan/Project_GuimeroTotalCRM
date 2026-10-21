@@ -170,18 +170,55 @@ public final class DiagnosticPrivacyRuntimeIT {
         Map<String, Object> registration(Person person) { return Map.of("name", "Real", "lastname", "Fixture", "username", person.username(), "email", person.email(), "password", person.password()); }
         User find(Person person) { return context.getBean(UserRepository.class).findByEmail(person.email()).orElseThrow(); }
         JsonNode http(String method, String path, Object body, String token, int status) throws Exception {
+            return httpBytes(method, path, body == null ? null : JSON.writeValueAsBytes(body), token, status);
+        }
+        // Original bytes, not a JSON string value: malformed syntax must reach Spring's converter.
+        JsonNode httpBytes(String method, String path, byte[] body, String token, int status) throws Exception {
+            require(body == null || body.length <= 4096);
             active(); requests.admit(); smtp.requirePrivacySender(sender);
             require(path.matches("/api/[a-zA-Z0-9/\\-]+"));
             var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + context.getWebServer().getPort() + path)).timeout(Duration.ofSeconds(5));
             if (token != null) request.header("Authorization", "Bearer " + token);
-            request.header("Content-Type", "application/json"); request.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)));
+            request.header("Content-Type", "application/json"); request.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
             var future = client.sendAsync(request.build(), ignored -> new BoundedBody());
             HttpResponse<String> response;
             try { response = future.get(5, TimeUnit.SECONDS); } catch (Exception failure) { future.cancel(true); throw new IllegalStateException("PRIVACY_HTTP_FAILED"); }
+            // Capture original diagnostic bytes even when the status assertion is about to fail.
+            if (response.statusCode() >= 400) window.diagnostic.stream(Sink.DIAGNOSTIC).write(response.body().getBytes(StandardCharsets.UTF_8));
             require(response.statusCode() == status);
             require(response.headers().allValues("Authorization").isEmpty());
-            if (status >= 400) window.diagnostic.stream(Sink.DIAGNOSTIC).write(response.body().getBytes(StandardCharsets.UTF_8));
             return response.body().isBlank() ? JSON.createObjectNode() : JSON.readTree(response.body());
+        }
+        void badRequest(JsonNode response, String code, String message, Map<String, List<String>> errors) {
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(response.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                    && response.path("status").isIntegralNumber() && response.path("status").intValue() == 400
+                    && response.path("code").isTextual() && response.path("code").asText().equals(code)
+                    && response.path("message").isTextual() && response.path("message").asText().equals(message)
+                    && response.path("errors").equals(JSON.valueToTree(errors)));
+        }
+        // Fresh scalar queries: no entity/first-level-cache equality and no count-only update blind spot.
+        // Only these three small fixture tables, all persisted scalar fields; not a full-DB audit.
+        List<List<List<Object>>> rejectionSnapshot() throws Exception {
+            active();
+            try (var manager = context.getBean(jakarta.persistence.EntityManagerFactory.class).createEntityManager()) {
+                var snapshot = new ArrayList<List<List<Object>>>();
+                for (String query : List.of(
+                        "select u.id,u.name,u.lastname,u.username,u.email,u.password,u.role,u.enabled,u.emailVerified,u.createdAt,u.updatedAt from User u order by u.id",
+                        "select t.id,t.user.id,t.tokenHash,t.createdAt,t.expiresAt,t.consumedAt from EmailVerificationToken t order by t.id",
+                        "select c.id,c.name,c.email,c.company,c.subject,c.message,c.createdAt from Contact c order by c.id")) {
+                    var rows = manager.createQuery(query, Object[].class).setMaxResults(65).getResultList();
+                    require(rows.size() <= 64); // Reject an incomplete projection, never accept a truncated snapshot.
+                    snapshot.add(rows.stream().map(Arrays::asList).toList());
+                }
+                return snapshot;
+            }
+        }
+        void rejectedWithoutWrites(Action request) throws Exception {
+            var before = rejectionSnapshot(); int attempts = smtp.attemptCount(); require(smtp.noPendingAttempts());
+            request.run();
+            require(before.equals(rejectionSnapshot()));
+            require(smtp.attemptCount() == attempts && smtp.noPendingAttempts());
         }
         Tokens tokens(JsonNode body, String role) {
             require(body.size() == 3 && body.hasNonNull("access") && body.hasNonNull("refresh") && role.equals(body.path("role").asText()));
@@ -261,6 +298,31 @@ public final class DiagnosticPrivacyRuntimeIT {
             var pending = person(); seed(pending, RoleEnum.USER, true, false);
             http("POST", "/api/auth/login", Map.of("email", pending.email(), "password", pending.password()), null, 403);
             http("POST", "/api/auth/login", Map.of("email", publicUser.email(), "password", disabled.password()), null, 401);
+            r04BadRequests();
+        }
+        void r04BadRequests() throws Exception {
+            // R04-MALFORMED: all three registered canaries occur before the deliberately unfinished value.
+            var malformed = person();
+            String json = JSON.writeValueAsString(registration(malformed));
+            byte[] original = (json.substring(0, json.length() - 1) + ",\"unfinished\":").getBytes(StandardCharsets.UTF_8);
+            rejectedWithoutWrites(() -> badRequest(httpBytes("POST", "/api/auth/register", original, null, 400),
+                    "MALFORMED_REQUEST", "El cuerpo de la solicitud no es válido", Map.of()));
+
+            // R04-VALIDATION: nonblank rejected values >=8 chars; email syntax and both size constraints.
+            var invalid = new com.Guimero.GestionTotal.Dtos.User.CreateUserDTO("Real", "Fixture",
+                    "body-" + UUID.randomUUID(), "invalid-" + UUID.randomUUID().toString().substring(0, 12),
+                    "password-" + UUID.randomUUID().toString().repeat(2));
+            registry.register(Kind.BODY, invalid.username()); registry.register(Kind.EMAIL, invalid.email()); registry.register(Kind.PASSWORD, invalid.password());
+            var expected = new TreeMap<String, List<String>>();
+            // Resolve the existing Bean Validation messages in the active locale, not rejectedValue/toString.
+            var violations = context.getBean(jakarta.validation.Validator.class).validate(invalid);
+            for (var violation : violations) {
+                String field = violation.getPropertyPath().toString();
+                require(!expected.containsKey(field)); expected.put(field, List.of(violation.getMessage()));
+            }
+            require(expected.keySet().equals(Set.of("username", "email", "password")) && violations.size() == 3);
+            rejectedWithoutWrites(() -> badRequest(http("POST", "/api/auth/register", invalid, null, 400),
+                    "VALIDATION_ERROR", "Los datos enviados no son válidos", expected));
         }
         void r05() throws Exception {
             var rotated = tokens(http("POST", "/api/auth/refresh", Map.of("refresh", publicTokens.refresh()), null, 200), "USER");
