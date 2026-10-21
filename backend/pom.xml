@@ -321,6 +321,28 @@
 	</build>
 	<profiles>
 		<profile>
+			<id>ci-lint</id>
+			<build><plugins><plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-checkstyle-plugin</artifactId>
+				<version>3.6.0</version>
+				<dependencies><dependency>
+					<groupId>com.puppycrawl.tools</groupId><artifactId>checkstyle</artifactId><version>10.26.1</version>
+				</dependency></dependencies>
+				<configuration>
+					<configLocation>${project.basedir}/../config/checkstyle/ci.xml</configLocation>
+					<includeTestSourceDirectory>true</includeTestSourceDirectory>
+					<includeResources>false</includeResources><includeTestResources>false</includeTestResources>
+					<consoleOutput>false</consoleOutput><failsOnError>true</failsOnError>
+					<failOnViolation>true</failOnViolation><violationSeverity>warning</violationSeverity>
+					<outputFile>${project.build.directory}/checkstyle-ci.xml</outputFile>
+				</configuration>
+				<executions><execution><id>ci-static-lint</id><phase>validate</phase>
+					<goals><goal>check</goal></goals>
+				</execution></executions>
+			</plugin></plugins></build>
+		</profile>
+		<profile>
 			<id>schema-migrations</id>
 			<build><plugins><plugin>
 				<groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.4</version>
