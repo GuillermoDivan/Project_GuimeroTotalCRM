@@ -534,6 +534,12 @@ async function backendRun(processes, config, directory, mysql) {
   }
 }
 
+export function privacyDockerConfig(config) {
+  const host = config.dockerHostAlias === undefined ? '127.0.0.1' : config.dockerHostAlias;
+  if (!['localhost', '127.0.0.1'].includes(host)) throw new Error('PRIVACY_LOOPBACK_ROUTE_REQUIRED');
+  // Select the fixture's IPv4 route before Docker/Java binding; never relabel an observed host or change the daemon endpoint.
+  return { ...config, dockerHostAlias: '127.0.0.1' };
+}
 export const privacyRuntimeCases = Object.freeze(Array.from({ length: 10 }, (_, i) => `REAL-R${String(i + 1).padStart(2, '0')}`));
 export function validatePrivacyTranscript(stdout, stderr, run) {
   const reject = () => { throw Object.assign(new Error('PRIVACY_TRANSCRIPT_REJECTED'), { code: 'PRIVACY_TRANSCRIPT_REJECTED' }); };
@@ -580,7 +586,7 @@ async function privacyBackendRun(processes, config, directory, manifest) {
     cases: privacyRuntimeCases.map(identity => ({ identity, status: 'NOT_EXECUTED' })), counters: { minimum: 29, total: 64 } });
   // Endpoint validation precedes daemon requests; only this selected local daemon enters the child environment.
   for (const key of ['DOCKER_HOST', 'DOCKER_CONTEXT', 'DOCKER_TLS_VERIFY', 'DOCKER_CERT_PATH', 'TESTCONTAINERS_HOST_OVERRIDE']) delete processes.env[key];
-  const dockerMetadata = await docker(processes, config); manifest.docker = dockerMetadata; processes.expectMysql = true;
+  const dockerMetadata = await docker(processes, privacyDockerConfig(config)); manifest.docker = dockerMetadata; processes.expectMysql = true;
   if (dockerMetadata.routeHost !== '127.0.0.1') throw new Error('PRIVACY_LOOPBACK_ROUTE_REQUIRED');
   const image = spawnSync('docker', ['image', 'inspect', 'mysql:8.0.36', '--format', '{{.Id}}|{{.Os}}|{{.Architecture}}'],
     { env: processes.env, encoding: 'utf8', windowsHide: true, timeout: 10000 });
