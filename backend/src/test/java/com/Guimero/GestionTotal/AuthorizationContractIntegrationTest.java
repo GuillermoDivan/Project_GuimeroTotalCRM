@@ -56,6 +56,7 @@ class AuthorizationContractIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired ITaskService taskService;
     @Autowired TaskController taskController;
+    @Autowired ContactRepository contacts;
     @MockitoBean JavaMailSender mail;
 
     private User a, b, admin, unconfirmed, disabled;
@@ -112,6 +113,7 @@ class AuthorizationContractIntegrationTest {
             var page = body(mvc.perform(bearer(get("/api/users").param("sort", "username,asc"), actor)).andExpect(status().isOk()));
             assertEquals(Set.of(a.getId().toString(), b.getId().toString(), admin.getId().toString()), ids(page));
             assertEquals(3, page.get("totalElements").asInt());
+            assertPageSet("/api/users", actor, "username", null, Set.of(a.getId(), b.getId(), admin.getId()));
             denied(mvc.perform(bearer(get("/api/users/search").param("query", "matrix"), actor)), 403, "ACCESS_DENIED");
         }
     }
@@ -165,6 +167,30 @@ class AuthorizationContractIntegrationTest {
         assertEquals(beforeAccounts, accountRows());
         assertEquals(beforeCompanies, companyRows());
         assertEquals(beforeClients, clientRows(), "Deleting a task must not cascade to its parent relations");
+    }
+
+    @Test void anonymousTaskHardDeleteDeniedWithoutDatabaseChanges() throws Exception {
+        var company = company("matrixanonymousdelete", true);
+        var client = client("matrixanonymousdelete", b, company, true, "12345671");
+        var target = task("matrixanonymousdelete", client, b, true);
+        var survivor = task("matrixanonymoussurvivor", client, a, true);
+        var beforeAccounts = accountRows();
+        var beforeCompanies = companyRows();
+        var beforeClients = clientRows();
+        var beforeTasks = taskRows();
+        assertEquals(2, beforeTasks.size());
+
+        var response = mvc.perform(delete("/api/tasks/{id}", target.getId()).param("hardDelete", "true")
+                .with(request -> { request.setRemoteAddr(peer); return request; }));
+        denied(response, 401, "AUTHENTICATION_FAILED");
+        assertEquals("Autenticación requerida", body(response).get("message").asText());
+
+        assertEquals(beforeAccounts, accountRows());
+        assertEquals(beforeCompanies, companyRows());
+        assertEquals(beforeClients, clientRows());
+        assertEquals(beforeTasks, taskRows(), "Anonymous DELETE must preserve fields, timestamps and foreign keys");
+        assertTrue(tasks.findById(target.getId()).isPresent());
+        assertTrue(tasks.findById(survivor.getId()).isPresent());
     }
 
     @Test void responsibleUserFilterIsNotAnOwnershipGuard() throws Exception {
@@ -276,8 +302,11 @@ class AuthorizationContractIntegrationTest {
         em.flush(); em.clear();
         denied(mvc.perform(get(path)), 401, "AUTHENTICATION_FAILED");
         for (User actor : List.of(a, b, admin)) {
-            mvc.perform(bearer(get(path + "/{id}", actor == b ? first : other), actor)).andExpect(status().isOk());
-            if (actor == admin) mvc.perform(bearer(get(path + "/{id}", hidden), actor)).andExpect(status().isOk());
+            UUID requested = actor == b ? first : other;
+            mvc.perform(bearer(get(path + "/{id}", requested), actor)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.id").value(requested.toString()));
+            if (actor == admin) mvc.perform(bearer(get(path + "/{id}", hidden), actor)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.id").value(hidden.toString()));
             else denied(mvc.perform(bearer(get(path + "/{id}", hidden), actor)), 404, "RESOURCE_NOT_FOUND");
             assertPages(path, actor, sort,
                     actor == admin ? Set.of(first, other, hidden, extra, extraHidden) : Set.of(first, other, extra),
@@ -338,6 +367,233 @@ class AuthorizationContractIntegrationTest {
     private String update(User value, String name, String password, RoleEnum role, Boolean enabled) throws Exception {
         return json.writeValueAsString(new UpdateUserDTO(name, value.getLastname(), value.getUsername(), value.getEmail(), password, role, enabled));
     }
+
+    @Test void missingAccountsRemainDistinctFromForbiddenAccountsAndAdminCanReadOthers() throws Exception {
+        var before = graphRows();
+        for (User actor : List.of(a, b, admin)) {
+            UUID missing = UUID.randomUUID();
+            denied(mvc.perform(bearer(get("/api/users/{id}", missing), actor)), 404, "RESOURCE_NOT_FOUND");
+            denied(mvc.perform(bearer(put("/api/users/{id}", missing).contentType("application/json")
+                    .content(update(a, "Changed", null, null, null)), actor)), 404, "RESOURCE_NOT_FOUND");
+        }
+        for (User target : List.of(a, b, unconfirmed, disabled))
+            mvc.perform(bearer(get("/api/users/{id}", target.getId()), admin)).andExpect(status().isOk())
+                    .andExpect(jsonPath("$.id").value(target.getId().toString()));
+        assertEquals(before, graphRows());
+    }
+
+    @Test void anonymousCrudAndUserAdministrativeWritesCannotChangeTheGraph() throws Exception {
+        var company = company("matrixguards", true);
+        var client = client("matrixguards", b, company, true, "12345671");
+        var task = task("matrixguards", client, b, true);
+        var before = graphRows();
+        for (String resource : List.of("users", "clients", "companies", "tasks")) {
+            UUID id = switch (resource) { case "users" -> b.getId(); case "clients" -> client.getId();
+                case "companies" -> company.getId(); default -> task.getId(); };
+            String payload = resource.equals("users") ? update(b, "Changed", null, null, null)
+                    : writePayload(resource, "Changed", client, company);
+            for (var request : List.of(get("/api/" + resource), get("/api/" + resource + "/search").param("query", "matrix"),
+                    get("/api/" + resource + "/{id}", id), post("/api/" + resource).contentType("application/json").content(payload),
+                    put("/api/" + resource + "/{id}", id).contentType("application/json").content(payload),
+                    delete("/api/" + resource + "/{id}", id), delete("/api/" + resource + "/{id}", id).param("hardDelete", "true"))) {
+                denied(mvc.perform(request.with(value -> { value.setRemoteAddr(peer); return value; })), 401, "AUTHENTICATION_FAILED");
+                assertEquals(before, graphRows());
+            }
+            for (User actor : List.of(a, b)) {
+                denied(mvc.perform(bearer(delete("/api/" + resource + "/{id}", id).param("hardDelete", "true"), actor)), 403, "ACCESS_DENIED");
+                if (resource.equals("users")) {
+                    denied(mvc.perform(bearer(delete("/api/users/{id}", id), actor)), 403, "ACCESS_DENIED");
+                    denied(mvc.perform(bearer(post("/api/users").contentType("application/json")
+                            .content(json.writeValueAsString(Map.of("name", "Ana", "lastname", "Test", "username", "blocked",
+                                    "email", "blocked@example.test", "password", PASSWORD))), actor)), 403, "ACCESS_DENIED");
+                }
+                assertEquals(before, graphRows());
+            }
+        }
+    }
+
+    @Test void clientsGlobalWritesPreserveVisibilityAndAdminHardDelete() throws Exception { globalWrites("clients"); }
+    @Test void companiesGlobalWritesPreserveVisibilityAndAdminHardDelete() throws Exception { globalWrites("companies"); }
+    @Test void tasksGlobalWritesPreserveVisibilityAndAdminHardDelete() throws Exception { globalWrites("tasks"); }
+
+    @Test void deleteConflictsIncludeHiddenRelationsAndPreserveTheGraph() throws Exception {
+        var company = company("matrixconflict", true);
+        var client = client("matrixconflict", b, company, true, "12345671");
+        var task = task("matrixconflict", client, b, true);
+        var before = graphRows();
+        for (String resource : List.of("users", "companies")) {
+            UUID id = resource.equals("users") ? b.getId() : company.getId();
+            denied(mvc.perform(bearer(delete("/api/" + resource + "/{id}", id), admin)), 409, "BUSINESS_CONFLICT");
+            assertEquals(before, graphRows());
+        }
+        // Hide children: hard delete still sees their real foreign keys, while soft checks ignore them.
+        tasks.findById(task.getId()).orElseThrow().setEnabled(false);
+        clients.findById(client.getId()).orElseThrow().setEnabled(false);
+        before = graphRows();
+        for (String resource : List.of("users", "clients", "companies")) {
+            UUID id = resource.equals("users") ? b.getId() : resource.equals("clients") ? client.getId() : company.getId();
+            denied(mvc.perform(bearer(delete("/api/" + resource + "/{id}", id).param("hardDelete", "true"), admin)), 409, "BUSINESS_CONFLICT");
+            assertEquals(before, graphRows());
+        }
+        mvc.perform(bearer(delete("/api/users/{id}", b.getId()), admin)).andExpect(status().isNoContent());
+        mvc.perform(bearer(delete("/api/companies/{id}", company.getId()), a)).andExpect(status().isNoContent());
+        em.flush(); em.clear();
+        assertFalse(reload(b).getEnabled());
+        assertFalse(companies.findById(company.getId()).orElseThrow().getEnabled());
+        assertTrue(tasks.findById(task.getId()).isPresent());
+        assertTrue(clients.findById(client.getId()).isPresent());
+    }
+
+    @Test void adminUserSoftHardAndMissingDeleteUseRealPersistence() throws Exception {
+        mvc.perform(bearer(delete("/api/users/{id}", b.getId()), admin)).andExpect(status().isNoContent());
+        em.flush(); em.clear();
+        assertFalse(reload(b).getEnabled());
+        mvc.perform(bearer(delete("/api/users/{id}", b.getId()).param("hardDelete", "true"), admin)).andExpect(status().isNoContent());
+        em.flush(); em.clear();
+        assertTrue(users.findById(b.getId()).isEmpty());
+        var before = graphRows();
+        for (boolean hard : List.of(false, true))
+            denied(mvc.perform(bearer(delete("/api/users/{id}", b.getId()).param("hardDelete", "" + hard), admin)), 404, "RESOURCE_NOT_FOUND");
+        assertEquals(before, graphRows());
+    }
+
+    @Test void contactIsPublicButAllAdministrativeReadsRequireAdmin() throws Exception {
+        Set<UUID> created = new HashSet<>();
+        for (User actor : Arrays.asList(null, a, b, admin)) {
+            String email = "contact" + created.size() + identitySuffix + "@example.test";
+            var request = post("/api/contact-message").contentType("application/json").content(json.writeValueAsString(
+                    Map.of("name", "Fixture", "email", email, "subject", "MATRIX", "message", "Synthetic message")));
+            var result = body(mvc.perform(actor == null ? request.with(value -> { value.setRemoteAddr(peer); return value; }) : bearer(request, actor))
+                    .andExpect(status().isCreated()));
+            UUID id = UUID.fromString(result.get("id").asText());
+            em.flush(); em.clear();
+            assertEquals(email, contacts.findById(id).orElseThrow().getEmail());
+            created.add(id);
+        }
+        UUID target = created.iterator().next();
+        var before = rows("select c.id, c.name, c.email, c.company, c.subject, c.message, c.createdAt from Contact c order by c.id");
+        for (User actor : Arrays.asList(null, a, b))
+            for (String endpoint : List.of("/api/contact-message", "/api/contact-message/search?query=MATRIX", "/api/contact-message/" + target)) {
+                var request = get(endpoint);
+                denied(mvc.perform(actor == null ? request : bearer(request, actor)), actor == null ? 401 : 403,
+                        actor == null ? "AUTHENTICATION_FAILED" : "ACCESS_DENIED");
+                assertEquals(before, rows("select c.id, c.name, c.email, c.company, c.subject, c.message, c.createdAt from Contact c order by c.id"));
+            }
+        mvc.perform(bearer(get("/api/contact-message/{id}", target), admin)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(target.toString()));
+        assertPageSet("/api/contact-message", admin, "id", null, created);
+        assertPageSet("/api/contact-message/search", admin, "id", "MATRIX", created);
+        assertPageSet("/api/contact-message/search", admin, "id", "absent", Set.of());
+        assertPageSet("/api/contact-message/search", admin, "id", " ", Set.of());
+        denied(mvc.perform(bearer(get("/api/contact-message/{id}", UUID.randomUUID()), admin)), 404, "RESOURCE_NOT_FOUND");
+        assertEquals(before, rows("select c.id, c.name, c.email, c.company, c.subject, c.message, c.createdAt from Contact c order by c.id"));
+    }
+
+    @Test void refreshRejectsWrongTypeMissingAndIneligibleAccountsWithoutChangingPersistence() throws Exception {
+        var removed = account("removed", RoleEnum.USER, true, true);
+        String removedRefresh = signed(removed, "USER", "refresh", Instant.now().plusSeconds(600));
+        users.delete(removed);
+        var before = graphRows();
+        denied(mvc.perform(post("/api/auth/refresh").contentType("application/json")
+                .content(json.writeValueAsString(Map.of("refresh", removedRefresh)))), 401, "AUTHENTICATION_FAILED");
+        for (User actor : List.of(a, unconfirmed, disabled)) {
+            String refresh = signed(actor, actor.getRole().name(), "refresh", Instant.now().plusSeconds(600));
+            denied(mvc.perform(post("/api/auth/refresh").contentType("application/json")
+                    .content(json.writeValueAsString(Map.of("refresh", refresh)))), 401, "AUTHENTICATION_FAILED");
+            assertEquals(before, graphRows());
+        }
+        var tokens = login(a);
+        denied(mvc.perform(get("/api/users").header("Authorization", "Bearer " + tokens.refresh())), 401, "AUTHENTICATION_FAILED");
+        for (String token : List.of(tokens.access(), "malformed"))
+            denied(mvc.perform(post("/api/auth/refresh").contentType("application/json")
+                    .content(json.writeValueAsString(Map.of("refresh", token)))), 401, "AUTHENTICATION_FAILED");
+        for (String endpoint : List.of("refresh", "logout")) {
+            var invalid = mvc.perform(post("/api/auth/" + endpoint).contentType("application/json").content("{}"))
+                    .andExpect(status().isBadRequest()).andExpect(jsonPath("$.status").value(400))
+                    .andExpect(jsonPath("$.code").value("VALIDATION_ERROR"))
+                    .andExpect(jsonPath("$.errors.refresh").isArray());
+            var envelope = body(invalid);
+            Set<String> fields = new HashSet<>(); envelope.fieldNames().forEachRemaining(fields::add);
+            assertEquals(Set.of("status", "code", "message", "errors"), fields);
+            assertEquals(1, envelope.get("errors").size());
+            assertFalse(envelope.get("errors").get("refresh").isEmpty());
+        }
+        mvc.perform(post("/api/auth/logout").contentType("application/json").content("{\"refresh\":\"malformed\"}"))
+                .andExpect(status().isNoContent());
+        assertEquals(before, graphRows());
+    }
+
+    private void globalWrites(String resource) throws Exception {
+        var company = company("matrixparent", true);
+        var client = client("matrixparent", b, company, true, "12345679");
+        String path = "/api/" + resource;
+        for (User actor : List.of(a, b, admin)) {
+            String payload = writePayload(resource, "Original", client, company);
+            var response = body(mvc.perform(bearer(post(path).contentType("application/json").content(payload), actor)).andExpect(status().isCreated()));
+            UUID id = UUID.fromString(response.get("id").asText());
+            em.flush(); em.clear();
+            assertResource(resource, id, "Original", true);
+            if (resource.equals("clients")) assertEquals(b.getId(), clients.findById(id).orElseThrow().getResponsibleUser().getId());
+            if (resource.equals("tasks")) assertEquals(b.getId(), tasks.findById(id).orElseThrow().getAssignedUser().getId());
+            // The other USER updates the row; relationship to B is not ownership.
+            User editor = actor == b ? a : b;
+            mvc.perform(bearer(put(path + "/{id}", id).contentType("application/json")
+                    .content(writePayload(resource, "Changed", client, company)), editor)).andExpect(status().isOk());
+            em.flush(); em.clear();
+            assertResource(resource, id, "Changed", true);
+            mvc.perform(bearer(delete(path + "/{id}", id), editor)).andExpect(status().isNoContent());
+            em.flush(); em.clear();
+            assertResource(resource, id, "Changed", false);
+            var before = graphRows();
+            for (User user : List.of(a, b)) {
+                denied(mvc.perform(bearer(put(path + "/{id}", id).contentType("application/json")
+                        .content(writePayload(resource, "Forbidden", client, company)), user)), 404, "RESOURCE_NOT_FOUND");
+                denied(mvc.perform(bearer(delete(path + "/{id}", id), user)), 404, "RESOURCE_NOT_FOUND");
+                assertEquals(before, graphRows());
+            }
+            mvc.perform(bearer(put(path + "/{id}", id).contentType("application/json")
+                    .content(writePayload(resource, "Restored", client, company)), admin)).andExpect(status().isOk());
+            em.flush(); em.clear();
+            assertResource(resource, id, "Restored", true);
+            mvc.perform(bearer(delete(path + "/{id}", id).param("hardDelete", "true"), admin)).andExpect(status().isNoContent());
+            em.flush(); em.clear();
+            assertTrue(switch (resource) { case "clients" -> clients.findById(id).isEmpty();
+                case "companies" -> companies.findById(id).isEmpty(); default -> tasks.findById(id).isEmpty(); });
+        }
+        var before = graphRows();
+        UUID missing = UUID.randomUUID();
+        for (User actor : List.of(a, b, admin)) {
+            denied(mvc.perform(bearer(get(path + "/{id}", missing), actor)), 404, "RESOURCE_NOT_FOUND");
+            denied(mvc.perform(bearer(put(path + "/{id}", missing).contentType("application/json")
+                    .content(writePayload(resource, "Missing", client, company)), actor)), 404, "RESOURCE_NOT_FOUND");
+            denied(mvc.perform(bearer(delete(path + "/{id}", missing), actor)), 404, "RESOURCE_NOT_FOUND");
+            assertEquals(before, graphRows());
+        }
+        denied(mvc.perform(bearer(delete(path + "/{id}", missing).param("hardDelete", "true"), admin)), 404, "RESOURCE_NOT_FOUND");
+        assertEquals(before, graphRows());
+    }
+
+    private String writePayload(String resource, String name, Client client, Company company) throws Exception {
+        Map<String, Object> value = new HashMap<>();
+        if (resource.equals("tasks")) value.putAll(Map.of("title", name, "description", "Synthetic", "dueDate", "2099-01-01",
+                "status", "PENDING", "clientId", client.getId(), "assignedUserId", b.getId()));
+        else {
+            value.putAll(Map.of("name", name, "email", "write@example.test", "phone", "1234567890"));
+            if (resource.equals("companies")) value.put("cuit", "20-12345678-3");
+            else value.putAll(Map.of("lastname", "Fixture", "dni", "12345678", "dateOfBirth", "1990-01-01",
+                    "responsibleUserId", b.getId(), "companyId", company.getId()));
+        }
+        value.put("enabled", true);
+        return json.writeValueAsString(value);
+    }
+
+    private void assertResource(String resource, UUID id, String name, boolean enabled) {
+        if (resource.equals("clients")) { var value = clients.findById(id).orElseThrow(); assertEquals(name, value.getName()); assertEquals(enabled, value.getEnabled()); }
+        else if (resource.equals("companies")) { var value = companies.findById(id).orElseThrow(); assertEquals(name, value.getName()); assertEquals(enabled, value.getEnabled()); }
+        else { var value = tasks.findById(id).orElseThrow(); assertEquals(name, value.getTitle()); assertEquals(enabled, value.getEnabled()); }
+    }
+
+    private List<Object> graphRows() { return List.of(accountRows(), companyRows(), clientRows(), taskRows()); }
     private List<List<Object>> taskRows() {
         return rows("select t.id, t.title, t.description, t.dueDate, t.status, t.enabled, t.createdAt, t.updatedAt, "
                 + "t.client.id, t.assignedUser.id from Task t order by t.id");
