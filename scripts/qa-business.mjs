@@ -11,6 +11,16 @@ export const businessApiEntries = Object.freeze([
   Object.freeze({ id: 'BA08', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'confirmationCooldownReplacementAndExpiryUseOriginalClock' }),
   Object.freeze({ id: 'BA09', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'publicContactPersistsAndOnlyAdminCanReadListAndSearch' }),
   Object.freeze({ id: 'BA10', className: 'com.Guimero.GestionTotal.BusinessApiMySqlIT', method: 'userQueriesUniquenessAndProtectedFieldsMatchPersistedRows' }),
+  Object.freeze({ id: 'BA11', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'companyUniquenessValidationAndDisabledWritesPreserveRows' }),
+  Object.freeze({ id: 'BA12', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'clientUniquenessOptionalAndMissingDisabledRelationsAreReal' }),
+  Object.freeze({ id: 'BA13', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'taskValidationMissingDisabledRelationsAndDeleteRemainConsistent' }),
+  Object.freeze({ id: 'BA14', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'userDeletesPreserveActiveHiddenAndConfirmationRelations' }),
+  Object.freeze({ id: 'BA15', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'pageCapsSearchAndResponsibleFilterUseFreshRows' }),
+  Object.freeze({ id: 'CA01', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'concurrentEmailUniquenessPreservesSingleAccountAndToken' }),
+  Object.freeze({ id: 'CA02', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'concurrentCuitUniquenessPreservesSingleCompany' }),
+  Object.freeze({ id: 'CA03', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'concurrentDniUniquenessPreservesSingleClient' }),
+  Object.freeze({ id: 'CA04', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'concurrentAuthorizedUpdateAndDeniedHardDeletePreserveWitnessGraph' }),
+  Object.freeze({ id: 'CA05', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'concurrentUpdatesRecordFinalRowWithoutInventingWinnerPolicy' }),
 ]);
 
 function reject(code) { throw Object.assign(new Error(code), { code }); }

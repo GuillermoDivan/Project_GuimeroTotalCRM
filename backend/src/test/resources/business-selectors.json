@@ -50,6 +50,36 @@
       "id": "BA10",
       "className": "com.Guimero.GestionTotal.BusinessApiMySqlIT",
       "method": "userQueriesUniquenessAndProtectedFieldsMatchPersistedRows"
+    },
+    {
+      "id": "BA11", "className": "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "method": "companyUniquenessValidationAndDisabledWritesPreserveRows"
+    },
+    {
+      "id": "BA12", "className": "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "method": "clientUniquenessOptionalAndMissingDisabledRelationsAreReal"
+    },
+    {
+      "id": "BA13", "className": "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "method": "taskValidationMissingDisabledRelationsAndDeleteRemainConsistent"
+    },
+    {
+      "id": "BA14", "className": "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "method": "userDeletesPreserveActiveHiddenAndConfirmationRelations"
+    },
+    {
+      "id": "BA15", "className": "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "method": "pageCapsSearchAndResponsibleFilterUseFreshRows"
+    },
+    {
+      "id": "CA01", "className": "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "method": "concurrentEmailUniquenessPreservesSingleAccountAndToken"
+    },
+    {
+      "id": "CA02", "className": "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "method": "concurrentCuitUniquenessPreservesSingleCompany"
+    },
+    {
+      "id": "CA03", "className": "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "method": "concurrentDniUniquenessPreservesSingleClient"
+    },
+    {
+      "id": "CA04", "className": "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "method": "concurrentAuthorizedUpdateAndDeniedHardDeletePreserveWitnessGraph"
+    },
+    {
+      "id": "CA05", "className": "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "method": "concurrentUpdatesRecordFinalRowWithoutInventingWinnerPolicy"
     }
   ]
 }

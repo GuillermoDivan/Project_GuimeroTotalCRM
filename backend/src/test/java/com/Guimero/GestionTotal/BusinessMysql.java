@@ -21,17 +21,21 @@ final class BusinessMysql extends MySQLContainer<BusinessMysql> {
     private String created, sqlUuid;
     private int attempts;
     private List<String> volumes = List.of();
+    private final String route;
+    private BusinessLoopbackRelay relay;
+    private int recordedJdbcPort;
 
     BusinessMysql(BusinessFixtureSession owner) throws Exception {
         super(DockerImageName.parse("mysql@" + IMAGE).asCompatibleSubstituteFor("mysql"));
         this.owner = owner; owner.active(true);
         String endpoint = System.getenv("DOCKER_HOST");
         require(endpoint != null); QaBoundary.validateDockerEndpoint(endpoint);
-        require("127.0.0.1".equals(System.getenv("CRM_QA_DOCKER_ROUTE_HOST"))
-                && !"true".equals(System.getenv("TESTCONTAINERS_RYUK_DISABLED")));
+        route=System.getenv("CRM_QA_DOCKER_ROUTE_HOST");
+        require(route != null && !"true".equals(System.getenv("TESTCONTAINERS_RYUK_DISABLED")));
         daemon = System.getenv("CRM_QA_DOCKER_ID");
         BusinessFixtureMain.session(owner.ids, DockerClientFactory.SESSION_ID);
         require(daemon != null && daemon.equals(DockerClientFactory.instance().client().infoCmd().exec().getId()));
+        validateRoute(endpoint);
         withDatabaseName(schema).withUsername("business_test").withPassword(UUID.randomUUID().toString());
         owner.registry.register(PrivacyCanaries.Kind.PASSWORD, getPassword());
         withLabel("crm.qa.run", owner.ids.run()).withLabel("crm.qa.business", "CRM-054")
@@ -88,9 +92,41 @@ final class BusinessMysql extends MySQLContainer<BusinessMysql> {
         var ports = info.getNetworkSettings().getPorts().getBindings().get(ExposedPort.tcp(3306));
         require(ports != null && ports.length == 1 && "127.0.0.1".equals(ports[0].getHostIp())
                 && Integer.toString(getMappedPort(3306)).equals(ports[0].getHostPortSpec()) && getMappedPort(3306) != 3306);
-        require(Set.of("localhost", "127.0.0.1").contains(getHost()));
+        require(route.equals(getHost()));
     }
-    String url() { bound(); return "jdbc:mysql://127.0.0.1:" + getMappedPort(3306) + "/" + schema + "?useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=5000&socketTimeout=10000"; }
+    private void validateRoute(String endpoint) throws Exception {
+        require(route.equals(System.getenv("TESTCONTAINERS_HOST_OVERRIDE")));
+        if(Set.of("127.0.0.1","localhost").contains(route))return;
+        require(System.getProperty("os.name").equals("Linux") && endpoint.startsWith("unix:///"));
+        var socket=java.nio.file.Path.of(java.net.URI.create(endpoint)).toRealPath();
+        require((((Number)java.nio.file.Files.getAttribute(socket,"unix:mode")).intValue() & 0170000)==0140000);
+        String runner=System.getenv("CRM_QA_DOCKER_RUNNER_ID"), override=System.getenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE");
+        require(runner != null && runner.matches("[a-f0-9]{64}"));
+        var own=org.testcontainers.DockerClientFactory.instance().client().inspectContainerCmd(runner).exec();
+        String hostname=java.nio.file.Files.readString(java.nio.file.Path.of("/etc/hostname")).trim();
+        require(runner.equals(own.getId()) && runner.startsWith(hostname) && hostname.equals(own.getConfig().getHostName())
+                && "CRM-048".equals(own.getConfig().getLabels().get("crm.qa.runner")));
+        require(override != null && own.getMounts().stream().anyMatch(m->{
+            try{return java.nio.file.Path.of(m.getDestination().getPath()).toRealPath().equals(socket) && override.equals(m.getSource());}
+            catch(Exception failure){return false;}
+        }));
+        String gateway=java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/net/route")).stream().map(line->line.trim().split("\\s+"))
+                .filter(parts->parts.length>2 && parts[1].equals("00000000")).map(parts->{
+                    String h=parts[2];return Integer.parseInt(h.substring(6,8),16)+"."+Integer.parseInt(h.substring(4,6),16)+"."+Integer.parseInt(h.substring(2,4),16)+"."+Integer.parseInt(h.substring(0,2),16);
+                }).findFirst().orElse("");
+        require(Set.of("host.docker.internal","gateway.docker.internal").contains(route) || route.equals(gateway));
+        for(var address:java.net.InetAddress.getAllByName(route)) require(address.isLoopbackAddress() || address.isSiteLocalAddress());
+    }
+    synchronized String url() {
+        bound();int port=getMappedPort(3306);
+        if(!Set.of("localhost","127.0.0.1").contains(route)) {
+            try { if(relay==null)relay=new BusinessLoopbackRelay(route,port);port=relay.port(); }
+            catch(Exception failure){throw new IllegalStateException("BUSINESS_MYSQL_RELAY_INCOMPLETE");}
+        }
+        if(recordedJdbcPort==0){recordedJdbcPort=port;BusinessFixtureMain.route(created,route,getMappedPort(3306),port);}
+        require(recordedJdbcPort==port);
+        return "jdbc:mysql://127.0.0.1:"+port+"/"+schema+"?useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=5000&socketTimeout=10000";
+    }
     Connection firstConnection() throws SQLException {
         var connection = DriverManager.getConnection(url(), getUsername(), getPassword());
         try { verifySql(connection); return connection; }
@@ -112,6 +148,7 @@ final class BusinessMysql extends MySQLContainer<BusinessMysql> {
         BusinessFixtureMain.resource(owner.ids, created, DockerClientFactory.SESSION_ID, volumes, stage);
     }
     void disposeOwned() {
+        if(relay!=null) { try { relay.close(); } catch(Exception failure){throw new IllegalStateException("BUSINESS_MYSQL_RELAY_CLOSE_INCOMPLETE");} }
         if (created == null) return;
         require(daemon.equals(dockerClient.infoCmd().exec().getId()));
         identity(dockerClient.inspectContainerCmd(created).exec());

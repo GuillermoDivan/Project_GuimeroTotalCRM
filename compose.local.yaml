@@ -1,0 +1,103 @@
+name: ${CRM_PROJECT:?Use scripts/local-stack.mjs}
+x-labels: &labels
+  crm.local.stack: CRM-057
+  crm.local.run: ${CRM_RUN_ID:?Required run}
+  crm.local.owner: ${CRM_OWNER:?Required owner}
+services:
+  secret-init:
+    image: ${CRM_PROJECT:?Required project}-secret-init:2-local
+    platform: linux/amd64
+    build: {context: ., target: secret-init}
+    labels: *labels
+    network_mode: none
+    secrets: [DB_PASSWORD, JWT_SECRET]
+    volumes: ["api-secrets:/run/crm-secrets", "operational-logs:/var/lib/crm-operational"]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    restart: "no"
+    stop_grace_period: 10s
+  mysql:
+    image: mysql:8.0.36@sha256:a532724022429812ec797c285c1b540a644c15e248579c6bfdf12a8fbaab4964
+    platform: linux/amd64
+    labels: *labels
+    environment:
+      MYSQL_DATABASE: ${CRM_SCHEMA:?Required schema}
+      MYSQL_USER: crm_local
+      MYSQL_PASSWORD_FILE: /run/secrets/DB_PASSWORD
+      MYSQL_ROOT_PASSWORD_FILE: /run/secrets/DB_ROOT_PASSWORD
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci", "--lower-case-table-names=0"]
+    secrets: [DB_PASSWORD, DB_ROOT_PASSWORD, mysql-health]
+    volumes: ["db:/var/lib/mysql"]
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8025:8025"
+    networks: [local]
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$$(mysql --defaults-extra-file=/run/secrets/mysql-health --connect-timeout=3 --batch --skip-column-names --execute='SELECT 1' 2>/dev/null)\" = 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 24
+      start_period: 30s
+    stop_grace_period: 30s
+  mail:
+    image: ${CRM_PROJECT:?Required project}-mail:1-local
+    platform: linux/amd64
+    build: {context: ., target: mail}
+    labels: *labels
+    network_mode: service:mysql
+    depends_on: {mysql: {condition: service_healthy}}
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    healthcheck:
+      test: ["CMD", "java", "-cp", "/opt/crm/tools", "HealthProbe", "mail"]
+      interval: 5s
+      timeout: 8s
+      retries: 12
+    stop_grace_period: 15s
+  api:
+    image: ${CRM_PROJECT:?Required project}-api:0.0.1-local
+    platform: linux/amd64
+    build: {context: ., target: api}
+    labels: *labels
+    # Share only the network namespace, NOT PID/filesystem: JDBC stays genuine loopback.
+    network_mode: service:mysql
+    depends_on:
+      mysql: {condition: service_healthy}
+      mail: {condition: service_healthy}
+      secret-init: {condition: service_completed_successfully}
+    environment:
+      SPRING_PROFILES_ACTIVE: local-migrated
+      SPRING_CONFIG_ADDITIONAL_LOCATION: file:/opt/crm/local.properties
+      SPRING_CONFIG_IMPORT: configtree:/run/crm-secrets/
+      DB_URL: jdbc:mysql://127.0.0.1:3306/${CRM_SCHEMA:?Required schema}?useSSL=false&allowPublicKeyRetrieval=true&connectTimeout=5000&socketTimeout=10000
+      DB_USERNAME: crm_local
+      FRONTEND_URL: http://localhost:4200
+      MAIL_USERNAME: local@example.invalid
+      MAIL_PASSWORD: unused-local-capture
+      CONTACT_NOTIFICATION_TO: local-recipient@example.invalid
+    volumes: ["api-secrets:/run/crm-secrets:ro", "operational-logs:/var/lib/crm-operational"]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    healthcheck:
+      test: ["CMD", "java", "--add-modules", "jdk.attach", "-cp", "/opt/crm/tools", "HealthProbe", "api"]
+      interval: 10s
+      timeout: 10s
+      retries: 18
+      start_period: 30s
+    stop_grace_period: 30s
+networks:
+  local:
+    internal: true
+    labels: *labels
+volumes:
+  db:
+    labels: *labels
+  api-secrets:
+    labels: *labels
+  operational-logs:
+    labels: *labels
+secrets:
+  DB_PASSWORD: {file: "${CRM_STATE_DIR:?Required state directory}/secrets/DB_PASSWORD"}
+  DB_ROOT_PASSWORD: {file: "${CRM_STATE_DIR:?Required state directory}/secrets/DB_ROOT_PASSWORD"}
+  JWT_SECRET: {file: "${CRM_STATE_DIR:?Required state directory}/secrets/JWT_SECRET"}
+  mysql-health: {file: "${CRM_STATE_DIR:?Required state directory}/secrets/mysql-health"}

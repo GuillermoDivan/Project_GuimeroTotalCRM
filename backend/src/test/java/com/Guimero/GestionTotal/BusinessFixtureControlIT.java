@@ -30,7 +30,11 @@ class BusinessFixtureControlIT {
         boolean rejected = false;
         try (fixture) {
             try { fixture.restartApplication(); }
-            catch (IllegalStateException failure) { rejected = "BUSINESS_BOOT_READY_REJECTED".equals(failure.getMessage()); }
+            catch (IllegalStateException failure) {
+                rejected = point == BusinessAcceptanceFixture.FailurePoint.SECOND_BOOT
+                        ? BusinessAcceptanceFixture.isInjectedSecondBootstrapFailure(failure)
+                        : "BUSINESS_BOOT_READY_REJECTED".equals(failure.getMessage());
+            }
             check(rejected);
         }
         check(fixture.physicallyClosedApplications(2));

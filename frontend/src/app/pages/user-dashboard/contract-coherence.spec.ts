@@ -34,23 +34,25 @@ const listCases = [
 
 describe('CRM-056 active criteria, not just request parameters', () => {
   beforeEach(() => vi.useFakeTimers());
-  afterEach(() => { TestBed.resetTestingModule(); vi.useRealTimers(); });
+  afterEach(() => { TestBed.resetTestingModule(); vi.restoreAllMocks(); vi.useRealTimers(); });
   for (const config of listCases) {
     function mount() {
       const pending: Subject<any>[] = [];
       const request = vi.fn(() => { const source = new Subject<any>(); pending.push(source); return source; });
+      const deleting = new Subject<void>();
+      const remove = vi.fn(() => deleting);
       const limits = { remainingOperation: vi.fn(() => 0) };
       const role = signal('admin');
       TestBed.configureTestingModule({ imports: [config.type], providers: [
         { provide: CompanyService, useValue: { getCompanyOptions: () => of([]) } },
         { provide: AuthService, useValue: { role, isAdmin: computed(() => role() === 'admin') } },
         { provide: RateLimitService, useValue: limits },
-        { provide: config.service, useValue: { [config.list]: request, [config.search]: request, getCompanyOptions: () => of([]) } },
+        { provide: config.service, useValue: { [config.list]: request, [config.search]: request, getCompanyOptions: () => of([]), deleteClient: remove, deleteCompany: remove, deleteTask: remove, softDeleteUser: remove, hardDeleteUser: remove } },
       ] });
       TestBed.overrideComponent(config.type as Type<any>, { set: { template: '' } });
       const fixture = TestBed.createComponent(config.type as Type<any>);
       fixture.detectChanges();
-      return { fixture, view: fixture.componentInstance, pending, request, limits };
+      return { fixture, view: fixture.componentInstance, pending, request, limits, deleting, remove };
     }
     it(`${config.type.name}: cancels A immediately, ignores late A and keeps B metadata`, () => {
       const { fixture, view, pending, request } = mount();
@@ -86,6 +88,59 @@ describe('CRM-056 active criteria, not just request parameters', () => {
       view[config.load]('new', 1); fixture.destroy(); vi.advanceTimersByTime(config.delay);
       expect(request).toHaveBeenCalledTimes(1);
     });
+    it(`${config.type.name}: distinguishes loading, failed reload and empty result without losing active context`, () => {
+      const { fixture, view, pending, request } = mount();
+      const toast = vi.spyOn(view, 'showToast');
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      view[config.load](' active ', 3); vi.advanceTimersByTime(config.delay);
+      expect(view[config.busy]()).toBe(true);
+      pending[0].next({ content: [{ id: 'previous', enabled: true }], totalElements: 21 }); pending[0].complete();
+      view[config.load](); vi.advanceTimersByTime(config.delay);
+      expect(view[config.busy]()).toBe(true);
+      pending[1].error({ status: 500 });
+      expect(view[config.busy]()).toBe(false);
+      expect(toast).toHaveBeenCalledWith(expect.any(String), 'error');
+      expect(view[config.rows]()).toEqual([{ id: 'previous', enabled: true }]);
+      expect(view[config.total]()).toBe(21);
+      expect(view.searchTerm()).toBe('active'); expect(view.currentPage()).toBe(3);
+      vi.advanceTimersByTime(60_000); expect(request).toHaveBeenCalledTimes(2);
+      view[config.load](); vi.advanceTimersByTime(config.delay);
+      expect(request).toHaveBeenLastCalledWith('active', 2, 10);
+      pending[2].next({ content: [], totalElements: 0 }); pending[2].complete();
+      expect(view[config.rows]()).toEqual([]); expect(view[config.total]()).toBe(0);
+      expect(view[config.busy]()).toBe(false); expect(view.currentPage()).toBe(3);
+      view[config.load](); vi.advanceTimersByTime(config.delay);
+      fixture.destroy(); expect(pending[3].observed).toBe(false);
+      pending[3].next({ content: [{ id: 'late', enabled: true }], totalElements: 999 });
+      expect(view[config.rows]()).toEqual([]); expect(view[config.total]()).toBe(0);
+    });
+    const deletion = [
+      { type: ClientListView, confirm: 'confirmDeleteClient', execute: 'deleteClient' },
+      { type: CompanyListView, confirm: 'confirmDeleteCompany', execute: 'deleteCompany' },
+      { type: TasksView, confirm: 'confirmDeleteTask', execute: 'deleteTask' },
+      { type: UsersView, confirm: 'confirmDeleteUser', execute: 'deleteUser' },
+    ].find(item => item.type === config.type);
+    if (deletion) for (const hard of [false, true]) {
+      it(`${config.type.name}: ${hard ? 'hard' : 'soft'} delete reloads the same last-page filter without automatic page jump`, () => {
+        const { fixture, view, pending, request, deleting, remove } = mount();
+        view[config.load](' current ', 3); vi.advanceTimersByTime(config.delay);
+        pending[0].next({ content: [{ id: 'last-row', enabled: true }], totalElements: 21 }); pending[0].complete();
+        view[deletion.confirm]('last-row', hard); view[deletion.execute]();
+        expect(deleting.observed).toBe(true); expect(remove).toHaveBeenCalledTimes(1);
+        if (config.type === UsersView) expect(remove).toHaveBeenCalledWith('last-row');
+        else expect(remove).toHaveBeenCalledWith('last-row', hard);
+        deleting.next(); deleting.complete();
+        expect(view.isDeleteModalOpen()).toBe(false);
+        vi.advanceTimersByTime(config.delay);
+        expect(request).toHaveBeenLastCalledWith('current', 2, 10);
+        pending[1].next({ content: [], totalElements: 20 }); pending[1].complete();
+        expect(view[config.rows]()).toEqual([]); expect(view[config.total]()).toBe(20);
+        expect(view.searchTerm()).toBe('current'); expect(view.currentPage()).toBe(3);
+        expect(view[config.busy]()).toBe(false);
+        vi.advanceTimersByTime(config.delay); expect(request).toHaveBeenCalledTimes(2);
+        fixture.destroy();
+      });
+    }
   }
 });
 
