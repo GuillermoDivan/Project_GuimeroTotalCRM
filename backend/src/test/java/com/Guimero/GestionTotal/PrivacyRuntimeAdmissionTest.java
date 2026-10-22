@@ -185,12 +185,14 @@ public class PrivacyRuntimeAdmissionTest {
         counter.expectWarningState("01000"); expect(IllegalStateException.class, () -> counter.expectWarningState("01000"));
         counter.observe("unrelated", "SQL Warning Code: 1292, SQLState: 01000");
         counter.observe(source, "SQL Warning Code: 1292, SQLState: 22007"); require(counter.warningEvents() == 0);
+        counter.observe("unrelated", "Cadena de avisos JDBC incompleta (sin diagnóstico individual)"); require(counter.warningTruncations() == 0);
         // Pure control through the original Logback capture, not evidence of a real SQL failure.
         var capture = new PrivacyLogCapture((name, event) -> counter.observe(name, event.getFormattedMessage()));
         try {
             require(capture.installed()); org.slf4j.LoggerFactory.getLogger(source).warn(metadata);
             org.slf4j.LoggerFactory.getLogger(source).warn("SQL Warning Code: 1292, SQLState: 01000");
-            require(counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1 && counter.warningEvents() == 1);
+            org.slf4j.LoggerFactory.getLogger(source).warn("Cadena de avisos JDBC incompleta (sin diagnóstico individual)");
+            require(counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1 && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
         } finally { capture.close(); }
         require(capture.evaluate(c.registry).state() == PrivacyCanaries.State.CLEAN);
         warningAccessCounterRegression();

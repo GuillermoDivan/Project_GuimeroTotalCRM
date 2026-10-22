@@ -452,7 +452,37 @@ public final class DiagnosticPrivacyRuntimeIT {
             r09SqlUnique();
             r09SqlForeignKey();
             r09JdbcWarning();
+            r09WarningTraversal();
             r09WarningAccessFailure();
+        }
+        void r09WarningTraversal() throws Exception {
+            // R09-WARNING-BOUNDARY: 17 real server warnings -> 16 projected warnings + explicit incomplete marker.
+            var helper = context.getBean(jakarta.persistence.EntityManagerFactory.class)
+                    .unwrap(org.hibernate.engine.spi.SessionFactoryImplementor.class).getJdbcServices().getSqlExceptionHelper();
+            require(sql.warningEvents() == 1 && sql.warningTruncations() == 0);
+            rejectedWithoutWrites(() -> {
+                active(); String query = "SELECT " + String.join(",", Collections.nCopies(17, "CAST(? AS UNSIGNED)"));
+                try (var connection = context.getBean(javax.sql.DataSource.class).getConnection(); var statement = connection.prepareStatement(query)) {
+                    statement.setQueryTimeout(5); for (int i = 1; i <= 17; i++) statement.setString(i, publicUser.email());
+                    try (var result = statement.executeQuery()) {
+                        require(result.next()); for (int i = 1; i <= 17; i++) require(result.getLong(i) == 0); require(!result.next());
+                    }
+                    var original = statement.getWarnings(); requireOriginalWarnings(original);
+                    helper.logAndClearWarnings(statement);
+                    require(sql.warningEvents() == 17 && sql.warningTruncations() == 1 && statement.getWarnings() == null);
+                    requireOriginalWarnings(original); // Real source chain remains intact in RAM, not rewritten to pass the gate.
+                }
+            });
+        }
+        void requireOriginalWarnings(java.sql.SQLWarning original) {
+            int count = 0; java.sql.SQLException current = original;
+            var seen = Collections.newSetFromMap(new IdentityHashMap<java.sql.SQLException, Boolean>());
+            while (current != null && count < 18 && seen.add(current)) {
+                require(current instanceof java.sql.SQLWarning && current.getErrorCode() == 1292 && current.getSQLState() != null
+                        && current.getSQLState().matches("[A-Z0-9]{5}") && current.getMessage() != null && current.getMessage().contains(publicUser.email()));
+                count++; current = current.getNextException();
+            }
+            require(count == 17 && current == null);
         }
         void r09WarningAccessFailure() throws Exception {
             // R09-WARNING-ACCESS: failed housekeeping on an already closed real statement, not successful warning cleanup.
@@ -740,6 +770,7 @@ public final class DiagnosticPrivacyRuntimeIT {
         private final java.util.concurrent.atomic.AtomicInteger foreignKeys = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger unique = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger warnings = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger warningTruncations = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger warningReads = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger warningClears = new java.util.concurrent.atomic.AtomicInteger();
         private volatile String expectedWarning;
@@ -777,10 +808,13 @@ public final class DiagnosticPrivacyRuntimeIT {
                     && "SQL Error: 1062, SQLState: 23000".equals(message)) unique.incrementAndGet();
             if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
                     && expectedWarning != null && expectedWarning.equals(message)) warnings.incrementAndGet();
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && "Cadena de avisos JDBC incompleta (sin diagnóstico individual)".equals(message)) warningTruncations.incrementAndGet();
         }
         int foreignKeyFailures() { return foreignKeys.get(); }
         int uniqueFailures() { return unique.get(); }
         int warningEvents() { return warnings.get(); }
+        int warningTruncations() { return warningTruncations.get(); }
         int warningReadFailures() { return warningReads.get(); }
         int warningClearFailures() { return warningClears.get(); }
     }
