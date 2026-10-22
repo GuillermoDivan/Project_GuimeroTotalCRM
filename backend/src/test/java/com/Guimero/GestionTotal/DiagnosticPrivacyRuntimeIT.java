@@ -451,6 +451,7 @@ public final class DiagnosticPrivacyRuntimeIT {
             r09OtherMissingResources(client);
             r09SqlUnique();
             r09SqlForeignKey();
+            r09SqlForeignKeyInsert();
             r09JdbcWarning();
             r09WarningTraversal();
             r09WarningAccessFailure();
@@ -561,6 +562,43 @@ public final class DiagnosticPrivacyRuntimeIT {
                 businessConflict(JSON.readTree(original), "La operación entra en conflicto con datos relacionados o duplicados");
             });
             require(sql.uniqueFailures() == 1);
+        }
+        void r09SqlForeignKeyInsert() throws Exception {
+            // R09-SQL-1452: real repository/JPA/MySQL insert, not HTTP or TaskService precheck.
+            UUID missing = UUID.randomUUID();
+            String title = "FK-Task-" + missing, description = "FK-Description-" + missing;
+            registry.register(Kind.BODY, missing.toString()); registry.register(Kind.BODY, title); registry.register(Kind.BODY, description);
+            var assigned = find(admin);
+            require(!context.getBean(ClientRepository.class).existsById(missing)
+                    && assigned.getRole() == RoleEnum.ADMIN && assigned.getEnabled() && sql.foreignKeyInsertFailures() == 0);
+            int previousForeignKeys = sql.foreignKeyFailures(), previousUnique = sql.uniqueFailures();
+            rejectedWithoutWrites(() -> {
+                try (var manager = context.getBean(jakarta.persistence.EntityManagerFactory.class).createEntityManager()) {
+                    // Identifier-only proxy, no transient Client and no forced load; repository owns the write transaction.
+                    var reference = manager.getReference(Client.class, missing);
+                    require(!org.hibernate.Hibernate.isInitialized(reference));
+                    var task = Task.builder().title(title).description(description).dueDate(LocalDate.now().plusDays(2))
+                            .status(com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING).enabled(true)
+                            .client(reference).assignedUser(assigned).build();
+                    org.springframework.dao.DataIntegrityViolationException failure = null;
+                    try { context.getBean(TaskRepository.class).saveAndFlush(task); }
+                    catch (org.springframework.dao.DataIntegrityViolationException rejected) { failure = rejected; }
+                    require(failure != null);
+                    java.sql.SQLException databaseFailure = null;
+                    var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+                    for (Throwable cause = failure; cause != null && seen.size() < 16 && seen.add(cause); cause = cause.getCause()) {
+                        if (cause instanceof java.sql.SQLException error && error.getErrorCode() == 1452 && "23000".equals(error.getSQLState())) {
+                            databaseFailure = error; break;
+                        }
+                    }
+                    require(databaseFailure != null); // FK messages need not contain title/UUID; original driver data stays in RAM.
+                    var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleIntegrityConflict(failure);
+                    byte[] original = JSON.writeValueAsBytes(response.getBody()); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                    require(response.getStatusCode().value() == 409 && response.getBody() != null);
+                    businessConflict(JSON.readTree(original), "La operación entra en conflicto con datos relacionados o duplicados");
+                }
+            });
+            require(sql.foreignKeyInsertFailures() == 1 && sql.foreignKeyFailures() == previousForeignKeys && sql.uniqueFailures() == previousUnique);
         }
         void r09OtherMissingResources(UUID client) throws Exception {
             // R09-OTHER-404: three missing resources, two rejected creates, one legitimate task, one rejected update.
@@ -776,6 +814,7 @@ public final class DiagnosticPrivacyRuntimeIT {
     /** Observes metadata after bounded original capture. Never stores a SQL statement, exception or free-text diagnostic. */
     static final class SqlDiagnostics {
         private final java.util.concurrent.atomic.AtomicInteger foreignKeys = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger foreignKeyInserts = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger unique = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger warnings = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger warningTruncations = new java.util.concurrent.atomic.AtomicInteger();
@@ -813,6 +852,8 @@ public final class DiagnosticPrivacyRuntimeIT {
             if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
                     && "SQL Error: 1451, SQLState: 23000".equals(message)) foreignKeys.incrementAndGet();
             if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && "SQL Error: 1452, SQLState: 23000".equals(message)) foreignKeyInserts.incrementAndGet();
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
                     && "SQL Error: 1062, SQLState: 23000".equals(message)) unique.incrementAndGet();
             if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
                     && expectedWarning != null && expectedWarning.equals(message)) warnings.incrementAndGet();
@@ -820,6 +861,7 @@ public final class DiagnosticPrivacyRuntimeIT {
                     && "Cadena de avisos JDBC incompleta (sin diagnóstico individual)".equals(message)) warningTruncations.incrementAndGet();
         }
         int foreignKeyFailures() { return foreignKeys.get(); }
+        int foreignKeyInsertFailures() { return foreignKeyInserts.get(); }
         int uniqueFailures() { return unique.get(); }
         int warningEvents() { return warnings.get(); }
         int warningTruncations() { return warningTruncations.get(); }

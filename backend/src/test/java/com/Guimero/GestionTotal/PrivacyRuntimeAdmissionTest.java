@@ -181,6 +181,12 @@ public class PrivacyRuntimeAdmissionTest {
         counter.observe("unrelated", metadata); counter.observe(source, "SQL Error: 1062, SQLState: 23000");
         counter.observe(source, "SQL Error: 1451, SQLState: 99999"); counter.observe(source, metadata + " extra");
         counter.observe(null, null); require(counter.foreignKeyFailures() == 0 && counter.uniqueFailures() == 1);
+        String insertMetadata = "SQL Error: 1452, SQLState: 23000";
+        for (String wrongSource : List.of("unrelated", source + ".other")) counter.observe(wrongSource, insertMetadata);
+        counter.observe(null, insertMetadata);
+        for (String invalid : List.of("SQL Error: 1452, SQLState: 99999", "SQL Error: 1452, SQLState: 2300",
+                insertMetadata + " extra", " " + insertMetadata, "sql Error: 1452, SQLState: 23000")) counter.observe(source, invalid);
+        require(counter.foreignKeyInsertFailures() == 0 && counter.foreignKeyFailures() == 0 && counter.uniqueFailures() == 1);
         expect(IllegalStateException.class, () -> counter.expectWarningState("private-state"));
         counter.expectWarningState("01000"); expect(IllegalStateException.class, () -> counter.expectWarningState("01000"));
         counter.observe("unrelated", "SQL Warning Code: 1292, SQLState: 01000");
@@ -190,9 +196,12 @@ public class PrivacyRuntimeAdmissionTest {
         var capture = new PrivacyLogCapture((name, event) -> counter.observe(name, event.getFormattedMessage()));
         try {
             require(capture.installed()); org.slf4j.LoggerFactory.getLogger(source).warn(metadata);
+            require(counter.foreignKeyFailures() == 1 && counter.foreignKeyInsertFailures() == 0 && counter.uniqueFailures() == 1);
+            org.slf4j.LoggerFactory.getLogger(source).warn(insertMetadata);
             org.slf4j.LoggerFactory.getLogger(source).warn("SQL Warning Code: 1292, SQLState: 01000");
             org.slf4j.LoggerFactory.getLogger(source).warn("Cadena de avisos JDBC incompleta (sin diagnóstico individual)");
-            require(counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1 && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
+            require(counter.foreignKeyFailures() == 1 && counter.foreignKeyInsertFailures() == 1 && counter.uniqueFailures() == 1
+                    && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
         } finally { capture.close(); }
         require(capture.evaluate(c.registry).state() == PrivacyCanaries.State.CLEAN);
         warningAccessCounterRegression();
