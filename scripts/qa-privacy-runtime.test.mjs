@@ -4,7 +4,7 @@ import { options, privacyDockerConfig, privacyRuntimeCases, validatePrivacyTrans
 import { validateDockerSelection } from './qa-docker.mjs';
 import { requireRunnerPhase, BROWSER_FIXTURES_PAUSED, FIXTURE_PHASE } from './qa-process-ownership.mjs';
 import { parseIdentity } from './qa-runtime.mjs';
-import { detector, notFoundEntries, otherNotFoundEntries, sqlErrorEntries, sqlWarningEntries } from './qa-privacy.mjs';
+import { detector, notFoundEntries, otherNotFoundEntries, sqlErrorEntries, sqlWarningEntries, warningAccessEntries } from './qa-privacy.mjs';
 import { readFile } from 'node:fs/promises';
 
 const run = 'pure-preview';
@@ -56,6 +56,16 @@ test('SQL warnings fixes two component methods and retains previous SQL cases', 
   assert.deepEqual(manifest['sql-warnings'], entries); assert.deepEqual(manifest['sql-errors'], sqlErrorEntries());
   assert.equal(privacyRuntimeCases.length, 10);
   await assert.rejects(detector('unused-fixture-jdk', 'sql-warnings-extra'), /CLOSED_SELECTOR_ONLY/);
+});
+test('warning access fixes two failure methods without changing warning or HTTP inventories', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../backend/src/test/resources/privacy-selectors.json', import.meta.url), 'utf8'));
+  const entries = warningAccessEntries();
+  assert.deepEqual(entries.map(entry => entry.id), ['S06', 'S07']);
+  assert.deepEqual(entries.map(entry => entry.method), ['s06WarningReadFailures', 's07WarningClearFailures']);
+  assert.ok(entries.every(entry => entry.className === 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest'));
+  assert.deepEqual(manifest['warning-access'], entries); assert.deepEqual(manifest['sql-warnings'], sqlWarningEntries());
+  assert.equal(privacyRuntimeCases.length, 10);
+  await assert.rejects(detector('unused-fixture-jdk', 'warning-access-extra'), /CLOSED_SELECTOR_ONLY/);
 });
 test('privacy selection is explicit and does not unhold mysql/browser/all', () => {
   assert.equal(options(['privacy-backend']).command, 'privacy-backend'); requireRunnerPhase('privacy-backend');

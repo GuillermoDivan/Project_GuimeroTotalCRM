@@ -423,6 +423,54 @@ public class DiagnosticPrivacyTest {
             require(warning.getMessage().equals(c.body));
         });
     }
+    private void withWarningDebug(SqlExceptionHelper helper, SqlAction action) throws Exception {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class);
+        var level = logger.getLevel();
+        try { logger.setLevel(ch.qos.logback.classic.Level.DEBUG); action.run(helper); }
+        finally { logger.setLevel(level); }
+    }
+    @Test void s06WarningReadFailures() throws Exception {
+        withSqlHelper(new SqlExceptionHelper(true), helper -> {
+            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            var readConnection = new java.sql.SQLException(c.email, "HY000", 101);
+            readConnection.initCause(new java.sql.SQLException(c.password)); readConnection.addSuppressed(new java.sql.SQLException(c.body));
+            var readStatement = new java.sql.SQLException(c.body, c.password, Integer.MAX_VALUE);
+            when(connection.getWarnings()).thenThrow(readConnection); when(statement.getWarnings()).thenThrow(readStatement);
+            withWarningDebug(helper, current -> {
+                current.logAndClearWarnings(connection);
+                current.handleAndClearWarnings(statement, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+            });
+            verify(connection).getWarnings(); verify(statement).getWarnings();
+            verify(connection).clearWarnings(); verify(statement).clearWarnings(); // Attempts continue after the read error; no real-JDBC cleanup claim.
+            require(readConnection.getMessage().equals(c.email) && readConnection.getCause().getMessage().equals(c.password)
+                    && readConnection.getSuppressed()[0].getMessage().equals(c.body)
+                    && readStatement.getSQLState().equals(c.password) && readStatement.getErrorCode() == Integer.MAX_VALUE);
+        });
+    }
+    @Test void s07WarningClearFailures() throws Exception {
+        for (boolean enabled : new boolean[]{false, true}) withSqlHelper(new SqlExceptionHelper(enabled), helper -> {
+            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            var clearConnection = new java.sql.SQLException(c.password, "HY000", 102);
+            clearConnection.initCause(new java.sql.SQLException(c.email)); clearConnection.addSuppressed(new java.sql.SQLException(c.body));
+            var clearStatement = new java.sql.SQLException(c.body, c.email, Integer.MAX_VALUE);
+            doThrow(clearConnection).when(connection).clearWarnings(); doThrow(clearStatement).when(statement).clearWarnings();
+            withWarningDebug(helper, current -> {
+                current.handleAndClearWarnings(connection, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+                current.logAndClearWarnings(statement);
+            });
+            verify(connection, times(enabled ? 1 : 0)).getWarnings(); verify(statement, times(enabled ? 1 : 0)).getWarnings();
+            verify(connection).clearWarnings(); verify(statement).clearWarnings(); // Failure is intentional, not verified successful clearing.
+            require(clearConnection.getMessage().equals(c.password) && clearConnection.getCause().getMessage().equals(c.email)
+                    && clearConnection.getSuppressed()[0].getMessage().equals(c.body)
+                    && clearStatement.getSQLState().equals(c.email) && clearStatement.getErrorCode() == Integer.MAX_VALUE);
+        });
+        withSqlHelper(new SqlExceptionHelper(true), helper -> {
+            var connection = mock(java.sql.Connection.class); var original = new IllegalStateException(c.body);
+            when(connection.getWarnings()).thenThrow(original);
+            require(expect(IllegalStateException.class, () -> helper.logAndClearWarnings(connection)) == original);
+            verify(connection, never()).clearWarnings(); // Preserve the existing unchecked-exception contract, not a fabricated SQLException.
+        });
+    }
     @Test void a13Malformed() throws Exception {
         var request = new MockHttpServletRequest(); request.setContent((c.body + c.password).getBytes(StandardCharsets.UTF_8));
         var malformed = new org.springframework.http.converter.HttpMessageNotReadableException(c.body, new IllegalArgumentException(c.password), new org.springframework.http.server.ServletServerHttpRequest(request));

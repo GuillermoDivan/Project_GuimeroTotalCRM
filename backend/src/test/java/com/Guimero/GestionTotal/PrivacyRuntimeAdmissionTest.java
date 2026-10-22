@@ -193,5 +193,26 @@ public class PrivacyRuntimeAdmissionTest {
             require(counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1 && counter.warningEvents() == 1);
         } finally { capture.close(); }
         require(capture.evaluate(c.registry).state() == PrivacyCanaries.State.CLEAN);
+        warningAccessCounterRegression();
+    }
+    private void warningAccessCounterRegression() {
+        var counter = new DiagnosticPrivacyRuntimeIT.SqlDiagnostics();
+        var read = new SQLException("fixture read", "HY000", 1); var clear = new SQLException("fixture clear", null, Integer.MAX_VALUE);
+        counter.expectWarningAccessFailures(read, clear);
+        expect(IllegalStateException.class, () -> counter.expectWarningAccessFailures(read, clear));
+        var safeRead = new SQLException("Fallo JDBC al leer avisos; SQLState: HY000; code: 1", "HY000", 1);
+        var safeClear = new SQLException("Fallo JDBC al limpiar avisos; SQLState: UNKNOWN; code: 0", null, 0);
+        safeRead.setStackTrace(new StackTraceElement[0]); safeClear.setStackTrace(new StackTraceElement[0]);
+        String source = "org.hibernate.engine.jdbc.spi.SqlExceptionHelper";
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(source);
+        var readEvent = new ch.qos.logback.classic.spi.LoggingEvent("fixture", logger, ch.qos.logback.classic.Level.DEBUG, "could not log warnings", safeRead, null);
+        counter.observeWarningAccess("unrelated", readEvent); require(counter.warningReadFailures() == 0);
+        var infoEvent = new ch.qos.logback.classic.spi.LoggingEvent("fixture", logger, ch.qos.logback.classic.Level.INFO, "could not log warnings", safeRead, null);
+        counter.observeWarningAccess(source, infoEvent); require(counter.warningReadFailures() == 0);
+        var rawEvent = new ch.qos.logback.classic.spi.LoggingEvent("fixture", logger, ch.qos.logback.classic.Level.DEBUG, "could not log warnings", read, null);
+        counter.observeWarningAccess(source, rawEvent); require(counter.warningReadFailures() == 0);
+        counter.observeWarningAccess(source, readEvent); require(counter.warningReadFailures() == 1);
+        var clearEvent = new ch.qos.logback.classic.spi.LoggingEvent("fixture", logger, ch.qos.logback.classic.Level.DEBUG, "could not clear warnings", safeClear, null);
+        counter.observeWarningAccess(source, clearEvent); require(counter.warningClearFailures() == 1);
     }
 }

@@ -4,6 +4,8 @@ import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.SQLWarning;
 import java.sql.Statement;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -65,6 +67,31 @@ public final class SqlDiagnosticPrivacyContributor implements ServiceContributor
         private static WarningHandler diagnosticHandler(WarningHandler handler) {
             return handler == STANDARD_WARNING_HANDLER ? DEFAULT_DIAGNOSTICS : handler;
         }
+        private static SQLException warningAccessFailure(SQLException original, String operation) {
+            String state = diagnosticState(original.getSQLState()); int code = diagnosticCode(original.getErrorCode());
+            String action = operation.equals("getWarnings") ? "leer" : "limpiar";
+            var safe = new SQLException("Fallo JDBC al " + action + " avisos; SQLState: " + (state == null ? "UNKNOWN" : state) + "; code: " + code, state, code);
+            safe.setStackTrace(new StackTraceElement[0]); return safe;
+        }
+        /** Private view used only by Hibernate's warning housekeeping; never exposed as an application connection. */
+        private static <T> T warningAccess(Class<T> role, T target) {
+            return role.cast(Proxy.newProxyInstance(role.getClassLoader(), new Class<?>[]{role}, (proxy, method, arguments) -> {
+                if (method.getDeclaringClass() == Object.class) return switch (method.getName()) {
+                    case "toString" -> "JDBC warning access";
+                    case "hashCode" -> System.identityHashCode(proxy);
+                    case "equals" -> proxy == arguments[0];
+                    default -> throw new UnsupportedOperationException("JDBC_WARNING_ACCESS_ONLY");
+                };
+                String operation = method.getName();
+                if (method.getParameterCount() != 0 || !(operation.equals("getWarnings") || operation.equals("clearWarnings")))
+                    throw new UnsupportedOperationException("JDBC_WARNING_ACCESS_ONLY");
+                try { return method.invoke(target, arguments); }
+                catch (InvocationTargetException failure) {
+                    if (failure.getCause() instanceof SQLException original) throw warningAccessFailure(original, operation);
+                    throw failure.getCause(); // Preserve unchecked failures rather than relabeling them as JDBC warnings.
+                }
+            }));
+        }
 
         @Override public void logExceptions(SQLException exception, String message) {
             SQLException first = null, last = null, current = exception;
@@ -84,9 +111,9 @@ public final class SqlDiagnosticPrivacyContributor implements ServiceContributor
 
         // The delegate retains the logWarnings flag and JDBC cleanup. Custom handlers retain original warning objects.
         @Override public void walkWarnings(SQLWarning warning, WarningHandler handler) { delegate.walkWarnings(warning, diagnosticHandler(handler)); }
-        @Override public void logAndClearWarnings(Connection connection) { delegate.handleAndClearWarnings(connection, DEFAULT_DIAGNOSTICS); }
-        @Override public void logAndClearWarnings(Statement statement) { delegate.handleAndClearWarnings(statement, DEFAULT_DIAGNOSTICS); }
-        @Override public void handleAndClearWarnings(Connection connection, WarningHandler handler) { delegate.handleAndClearWarnings(connection, diagnosticHandler(handler)); }
-        @Override public void handleAndClearWarnings(Statement statement, WarningHandler handler) { delegate.handleAndClearWarnings(statement, diagnosticHandler(handler)); }
+        @Override public void logAndClearWarnings(Connection connection) { delegate.handleAndClearWarnings(warningAccess(Connection.class, connection), DEFAULT_DIAGNOSTICS); }
+        @Override public void logAndClearWarnings(Statement statement) { delegate.handleAndClearWarnings(warningAccess(Statement.class, statement), DEFAULT_DIAGNOSTICS); }
+        @Override public void handleAndClearWarnings(Connection connection, WarningHandler handler) { delegate.handleAndClearWarnings(warningAccess(Connection.class, connection), diagnosticHandler(handler)); }
+        @Override public void handleAndClearWarnings(Statement statement, WarningHandler handler) { delegate.handleAndClearWarnings(warningAccess(Statement.class, statement), diagnosticHandler(handler)); }
     }
 }

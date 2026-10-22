@@ -452,6 +452,35 @@ public final class DiagnosticPrivacyRuntimeIT {
             r09SqlUnique();
             r09SqlForeignKey();
             r09JdbcWarning();
+            r09WarningAccessFailure();
+        }
+        void r09WarningAccessFailure() throws Exception {
+            // R09-WARNING-ACCESS: failed housekeeping on an already closed real statement, not successful warning cleanup.
+            var helper = context.getBean(jakarta.persistence.EntityManagerFactory.class)
+                    .unwrap(org.hibernate.engine.spi.SessionFactoryImplementor.class).getJdbcServices().getSqlExceptionHelper();
+            require(sql.warningReadFailures() == 0 && sql.warningClearFailures() == 0);
+            rejectedWithoutWrites(() -> {
+                active();
+                try (var connection = context.getBean(javax.sql.DataSource.class).getConnection();
+                     var statement = connection.prepareStatement("SELECT 1")) {
+                    statement.close(); require(statement.isClosed());
+                    java.sql.SQLException readFailure = null, clearFailure = null;
+                    try { statement.getWarnings(); } catch (java.sql.SQLException failure) { readFailure = failure; }
+                    try { statement.clearWarnings(); } catch (java.sql.SQLException failure) { clearFailure = failure; }
+                    require(readFailure != null && clearFailure != null);
+                    String readMessage = readFailure.getMessage(), clearMessage = clearFailure.getMessage();
+                    registry.register(Kind.BODY, readMessage); registry.register(Kind.BODY, clearMessage);
+                    sql.expectWarningAccessFailures(readFailure, clearFailure);
+                    var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(org.hibernate.engine.jdbc.spi.SqlExceptionHelper.class);
+                    var level = logger.getLevel();
+                    try {
+                        logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+                        helper.logAndClearWarnings(statement);
+                    } finally { logger.setLevel(level); }
+                    require(sql.warningReadFailures() == 1 && sql.warningClearFailures() == 1 && statement.isClosed()
+                            && readMessage.equals(readFailure.getMessage()) && clearMessage.equals(clearFailure.getMessage()));
+                }
+            });
         }
         void r09JdbcWarning() throws Exception {
             // R09-SQL-WARNING: real JDBC/MySQL warning + direct default helper, not an HTTP/automatic-ORM warning claim.
@@ -695,7 +724,9 @@ public final class DiagnosticPrivacyRuntimeIT {
         final Scope scope; final Capture streams = new Capture(Set.of()), diagnostic = new Capture(Set.of()); final PrivacyLogCapture logs;
         Window(Scope scope) throws Exception {
             this.scope = scope; scope.active(); streams.installSystemStreams();
-            logs = new PrivacyLogCapture((source, event) -> scope.sql.observe(source, event.getFormattedMessage()));
+            logs = new PrivacyLogCapture((source, event) -> {
+                scope.sql.observe(source, event.getFormattedMessage()); scope.sql.observeWarningAccess(source, event);
+            });
             require(logs.installed());
         }
         @Override public void close() {
@@ -709,7 +740,32 @@ public final class DiagnosticPrivacyRuntimeIT {
         private final java.util.concurrent.atomic.AtomicInteger foreignKeys = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger unique = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger warnings = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger warningReads = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger warningClears = new java.util.concurrent.atomic.AtomicInteger();
         private volatile String expectedWarning;
+        private volatile String expectedReadFailure, expectedClearFailure;
+        void expectWarningAccessFailures(java.sql.SQLException readFailure, java.sql.SQLException clearFailure) {
+            require(expectedReadFailure == null && expectedClearFailure == null && readFailure != null && clearFailure != null
+                    && warningReads.get() == 0 && warningClears.get() == 0);
+            expectedReadFailure = accessMessage("leer", readFailure); expectedClearFailure = accessMessage("limpiar", clearFailure);
+        }
+        private static String accessMessage(String operation, java.sql.SQLException original) {
+            String state = original.getSQLState(); int code = original.getErrorCode();
+            return "Fallo JDBC al " + operation + " avisos; SQLState: "
+                    + (state != null && state.length() == 5 && state.matches("[A-Z0-9]{5}") ? state : "UNKNOWN")
+                    + "; code: " + (code >= 0 && code <= 65535 ? code : 0);
+        }
+        void observeWarningAccess(String source, ch.qos.logback.classic.spi.ILoggingEvent event) {
+            if (!"org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source) || event.getLevel() != ch.qos.logback.classic.Level.DEBUG) return;
+            var failure = event.getThrowableProxy();
+            if (failure == null || !failure.getClassName().equals("java.sql.SQLException") || failure.getCause() != null
+                    || failure.getSuppressed() != null && failure.getSuppressed().length != 0
+                    || failure.getStackTraceElementProxyArray() == null || failure.getStackTraceElementProxyArray().length != 0) return;
+            if (expectedReadFailure != null && expectedReadFailure.equals(failure.getMessage())
+                    && "could not log warnings".equals(event.getFormattedMessage())) warningReads.incrementAndGet();
+            if (expectedClearFailure != null && expectedClearFailure.equals(failure.getMessage())
+                    && "could not clear warnings".equals(event.getFormattedMessage())) warningClears.incrementAndGet();
+        }
         void expectWarningState(String state) {
             require(expectedWarning == null && state != null && state.matches("[A-Z0-9]{5}") && warnings.get() == 0);
             expectedWarning = "SQL Warning Code: 1292, SQLState: " + state;
@@ -725,6 +781,8 @@ public final class DiagnosticPrivacyRuntimeIT {
         int foreignKeyFailures() { return foreignKeys.get(); }
         int uniqueFailures() { return unique.get(); }
         int warningEvents() { return warnings.get(); }
+        int warningReadFailures() { return warningReads.get(); }
+        int warningClearFailures() { return warningClears.get(); }
     }
     static final class BoundedBody implements HttpResponse.BodySubscriber<String> {
         final CompletableFuture<String> result = new CompletableFuture<>(); final ByteArrayOutputStream bytes = new ByteArrayOutputStream(); Flow.Subscription subscription;
