@@ -14,6 +14,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.orm.jpa.EntityManagerFactoryUtils;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -459,6 +462,7 @@ public final class DiagnosticPrivacyRuntimeIT {
             r09SqlForeignKey();
             r09SqlForeignKeyInsert();
             r09SqlForeignKeyUpdate();
+            r09TaskDateValidation();
             r09JdbcWarning();
             r09WarningTraversal();
             r09WarningAccessFailure();
@@ -663,6 +667,68 @@ public final class DiagnosticPrivacyRuntimeIT {
             });
             // Historical accessor names the 1452 metadata counter, including both INSERT and UPDATE.
             require(sql.foreignKeyInsertFailures() == 2 && sql.foreignKeyFailures() == previousForeignKeys && sql.uniqueFailures() == previousUnique);
+        }
+        void r09TaskDateValidation() throws Exception {
+            // R09-TASK-DATE: real proxied service + synthetic fixture identity, not HTTP/JWT authentication.
+            var tasks = context.getBean(TaskRepository.class);
+            var existing = tasks.findAll(); require(existing.size() == 1);
+            var persisted = existing.getFirst(); UUID taskId = persisted.getId();
+            String title = "Date-Task-" + taskId, description = "Date-Description-" + taskId;
+            var yesterday = LocalDate.now().minusDays(1);
+            registry.register(Kind.BODY, taskId.toString()); registry.register(Kind.BODY, title);
+            registry.register(Kind.BODY, description); registry.register(Kind.BODY, yesterday.toString());
+            // The existing task UUID is legitimate functional data; its registration forbids diagnostic copies, not that channel.
+            var actor = find(admin);
+            UUID clientId = persisted.getClient().getId(), assignedId = persisted.getAssignedUser().getId();
+            require(persisted.getEnabled() && persisted.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING
+                    && !persisted.getTitle().equals(title) && !persisted.getDescription().equals(description)
+                    && actor.getRole() == RoleEnum.ADMIN && actor.getEnabled() && assignedId.equals(actor.getId())
+                    && context.getBean(ClientRepository.class).findById(clientId).filter(value -> Boolean.TRUE.equals(value.getEnabled())).isPresent()
+                    && context.getBean(UserRepository.class).findById(assignedId).filter(value -> Boolean.TRUE.equals(value.getEnabled())).isPresent());
+            var dto = new com.Guimero.GestionTotal.Dtos.Task.UpdateTaskDTO(title, description, yesterday,
+                    com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.IN_PROGRESS, false, clientId, assignedId);
+            var service = context.getBean(com.Guimero.GestionTotal.Services.Interfaces.ITaskService.class);
+            require(org.springframework.aop.support.AopUtils.isAopProxy(service)
+                    && org.springframework.aop.support.AopUtils.getTargetClass(service) == com.Guimero.GestionTotal.Services.TaskService.class);
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var transaction = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+            transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            int previousForeignKeys = sql.foreignKeyFailures(), previousInserts = sql.foreignKeyInsertFailures(), previousUnique = sql.uniqueFailures();
+            rejectedWithoutWrites(() -> {
+                var manager = new jakarta.persistence.EntityManager[1]; int[] completion = {-1};
+                var originalSecurity = SecurityContextHolder.getContext();
+                var fixtureSecurity = SecurityContextHolder.createEmptyContext();
+                fixtureSecurity.setAuthentication(new UsernamePasswordAuthenticationToken(actor.getEmail(), null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+                com.Guimero.GestionTotal.Exceptions.TaskValidationException failure = null;
+                try {
+                    SecurityContextHolder.setContext(fixtureSecurity);
+                    transaction.executeWithoutResult(status -> {
+                        manager[0] = EntityManagerFactoryUtils.getTransactionalEntityManager(factory);
+                        require(manager[0] != null && TransactionSynchronizationManager.isActualTransactionActive());
+                        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                            @Override public void afterCompletion(int outcome) { completion[0] = outcome; }
+                        });
+                        var task = tasks.findById(taskId).orElseThrow();
+                        require(manager[0].contains(task) && task.getEnabled()
+                                && task.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING);
+                        service.update(taskId, dto); // Let the real mapper/reference lookups/business rule produce the exception.
+                    });
+                } catch (com.Guimero.GestionTotal.Exceptions.TaskValidationException rejected) { failure = rejected; }
+                finally {
+                    SecurityContextHolder.setContext(originalSecurity);
+                    require(SecurityContextHolder.getContext() == originalSecurity);
+                }
+                require(failure != null && completion[0] == TransactionSynchronization.STATUS_ROLLED_BACK
+                        && manager[0] != null && !manager[0].isOpen() && !TransactionSynchronizationManager.hasResource(factory)
+                        && !TransactionSynchronizationManager.isActualTransactionActive() && SecurityContextHolder.getContext() == originalSecurity);
+                var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleTaskValidation(failure);
+                byte[] original = JSON.writeValueAsBytes(response); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                String message = "La fecha límite no puede ser anterior a hoy para tareas pendientes o en progreso";
+                require(message.equals(failure.getMessage()));
+                badRequest(JSON.readTree(original), "TASK_VALIDATION_ERROR", message, Map.of()); // Direct advice body, not a received HTTP status.
+            });
+            require(sql.foreignKeyFailures() == previousForeignKeys && sql.foreignKeyInsertFailures() == previousInserts && sql.uniqueFailures() == previousUnique);
         }
         void r09OtherMissingResources(UUID client) throws Exception {
             // R09-OTHER-404: three missing resources, two rejected creates, one legitimate task, one rejected update.
