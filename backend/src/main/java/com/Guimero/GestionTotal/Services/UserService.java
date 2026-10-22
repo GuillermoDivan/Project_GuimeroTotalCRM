@@ -151,7 +151,7 @@ public class UserService implements IUserService {
 
     private User getUser(UUID id) {
         return userRepository.findById(id).orElseThrow(() ->
-                new EntityNotFoundException("Usuario no encontrado con id: " + id));
+                new EntityNotFoundException("Usuario no encontrado"));
     }
 
     private void validateUniqueFields(String username, String email, UUID currentId) {

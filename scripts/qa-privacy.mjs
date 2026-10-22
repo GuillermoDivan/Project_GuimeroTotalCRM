@@ -23,10 +23,14 @@ function stderrCodes(bytes) {
   return [...codes].sort();
 }
 
-const modes = ['detector', 'auth-mail', 'regression', 'conflicts', 'not-found', 'capture-controls', 'wire-components', 'wire-framing', 'runtime-admission', 'runtime-diagnostics', 'perimeter-config', 'perimeter-mvc', 'perimeter-body-unit', 'perimeter-policy-mvc', 'perimeter-body-wire', 'perimeter-replay-wire', 'perimeter-contract-wire', 'perimeter-contract-edge', 'perimeter-lifecycle'];
+const modes = ['detector', 'auth-mail', 'regression', 'conflicts', 'not-found', 'other-not-found', 'capture-controls', 'wire-components', 'wire-framing', 'runtime-admission', 'runtime-diagnostics', 'perimeter-config', 'perimeter-mvc', 'perimeter-body-unit', 'perimeter-policy-mvc', 'perimeter-body-wire', 'perimeter-replay-wire', 'perimeter-contract-wire', 'perimeter-contract-edge', 'perimeter-lifecycle'];
 export function notFoundEntries() {
   return ['a19MissingCompany', 'a20MissingClient', 'a21MissingResponsible', 'a22MissingCompanyReference']
     .map((method, i) => ({ id: `A${19 + i}`, className: 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest', method }));
+}
+export function otherNotFoundEntries() {
+  return ['a23MissingUser', 'a24MissingTask', 'a25MissingContact', 'a26MissingTaskClient', 'a27MissingTaskAssignee']
+    .map((method, i) => ({ id: `A${23 + i}`, className: 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest', method }));
 }
 export function perimeterEntries(mode) {
   const base = 'com.Guimero.GestionTotal.';
@@ -80,15 +84,17 @@ export async function detector(javaHome, mode = 'detector') {
   const manifestPath = 'backend/src/test/resources/privacy-selectors.json';
   const manifests = JSON.parse(await readFile(await owned(path.join(root, manifestPath)), 'utf8'));
   const entries = mode === 'detector' ? [] : mode === 'conflicts' ? manifests['auth-mail'].filter(entry => ['A11', 'A12'].includes(entry.id)) : mode === 'wire-framing' ? manifests['wire-components'].filter(entry => entry.id === 'W07') : manifests[mode];
-  const count = perimeter ? perimeter.length : ['runtime-diagnostics', 'not-found'].includes(mode) ? 4 : mode === 'detector' || mode === 'runtime-admission' ? 8 : mode === 'regression' ? 17 : mode === 'conflicts' ? 2 : mode === 'capture-controls' ? 3 : mode === 'wire-components' ? 7 : mode === 'wire-framing' ? 1 : 24;
+  const count = perimeter ? perimeter.length : mode === 'other-not-found' ? 5 : ['runtime-diagnostics', 'not-found'].includes(mode) ? 4 : mode === 'detector' || mode === 'runtime-admission' ? 8 : mode === 'regression' ? 17 : mode === 'conflicts' ? 2 : mode === 'capture-controls' ? 3 : mode === 'wire-components' ? 7 : mode === 'wire-framing' ? 1 : 24;
   const selector = mode === 'detector' ? 'D01-D08' : mode;
   const allowedClasses = new Set(['PrivacyRuntimeDiagnosticsTest', 'PrivacyRuntimeAdmissionTest', 'PrivacySmtpWireTest', 'PrivacyWindowTest', 'Services.DiagnosticPrivacyTest', 'Security.RateLimiting.RateLimitPrivacyTest',
     'Services.AuthServiceTest', 'Services.UserServiceTest', 'Services.EmailVerificationServiceTest', 'Services.ContactNotificationServiceTest'].map(name => `com.Guimero.GestionTotal.${name}`));
   const expectedIds = mode === 'auth-mail' ? [...Array.from({ length: 18 }, (_, i) => `A${String(i + 1).padStart(2, '0')}`), ...Array.from({ length: 6 }, (_, i) => `M${String(i + 1).padStart(2, '0')}`)]
     : mode === 'not-found' ? ['A19', 'A20', 'A21', 'A22']
+    : mode === 'other-not-found' ? ['A23', 'A24', 'A25', 'A26', 'A27']
     : mode === 'regression' ? Array.from({ length: 17 }, (_, i) => `R${String(i + 1).padStart(2, '0')}`) : mode === 'runtime-diagnostics' ? ['T01', 'T02', 'T03', 'T04'] : mode === 'runtime-admission' ? Array.from({ length: 8 }, (_, i) => `N${String(i + 1).padStart(2, '0')}`) : mode === 'capture-controls' ? ['C01', 'C02', 'M06'] : mode === 'wire-components' ? ['W01', 'W02', 'W03', 'W04', 'W05', 'W06', 'W07'] : mode === 'wire-framing' ? ['W07'] : ['A11', 'A12'];
   if (perimeter && JSON.stringify(entries) !== JSON.stringify(perimeter)) throw new Error('CLOSED_MANIFEST_BINDING_CHANGED');
   if (mode === 'not-found' && JSON.stringify(entries) !== JSON.stringify(notFoundEntries())) throw new Error('CLOSED_MANIFEST_BINDING_CHANGED');
+  if (mode === 'other-not-found' && JSON.stringify(entries) !== JSON.stringify(otherNotFoundEntries())) throw new Error('CLOSED_MANIFEST_BINDING_CHANGED');
   if (!perimeter && mode !== 'detector' && (entries.length !== count || entries.some((entry, i) => entry.id !== expectedIds[i]
     || Object.keys(entry).sort().join() !== 'className,id,method' || !allowedClasses.has(entry.className) || !/^[a-z][a-zA-Z0-9]{1,100}$/.test(entry.method))
     || new Set(entries.map(entry => `${entry.className}#${entry.method}`)).size !== count)) throw new Error('CLOSED_MANIFEST_INVALID');
@@ -126,6 +132,9 @@ export async function detector(javaHome, mode = 'detector') {
       'Repositories/CompanyRepository', 'Repositories/ClientRepository', 'Repositories/UserRepository', 'Repositories/TaskRepository',
       'Mappers/CompanyMapper', 'Mappers/ClientMapper', 'Dtos/Company/CreateCompanyDTO', 'Dtos/Company/UpdateCompanyDTO', 'Dtos/Company/CompanyResponseDTO',
       'Dtos/Client/CreateClientDTO', 'Dtos/Client/UpdateClientDTO', 'Dtos/Client/ClientResponseDTO']
+      .map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`),
+    ...['Services/TaskService', 'Entities/Task', 'Entities/Contact', 'Entities/Enum/TaskStatusEnum', 'Repositories/ContactRepository',
+      'Mappers/TaskMapper', 'Mappers/ContactMapper', 'Dtos/Task/CreateTaskDTO', 'Dtos/Task/UpdateTaskDTO', 'Dtos/Task/TaskResponseDTO', 'Dtos/User/UpdateUserDTO']
       .map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`)];
   if (perimeter) sources.push('backend/src/test/java/com/Guimero/GestionTotal/HttpPerimeterConfigTest.java',
     'scripts/qa-perimeter-temporaries.mjs', 'backend/src/test/java/com/Guimero/GestionTotal/PerimeterTemporaryFiles.java',

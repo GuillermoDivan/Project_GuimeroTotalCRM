@@ -7,6 +7,7 @@ import com.Guimero.GestionTotal.Dtos.User.*;
 import com.Guimero.GestionTotal.Dtos.Contact.*;
 import com.Guimero.GestionTotal.Dtos.Company.*;
 import com.Guimero.GestionTotal.Dtos.Client.*;
+import com.Guimero.GestionTotal.Dtos.Task.*;
 import com.Guimero.GestionTotal.Entities.*;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Exceptions.*;
@@ -251,6 +252,62 @@ public class DiagnosticPrivacyTest {
         var error = advice.handleNotFound(exception); c.diagnostic(error);
         require(error.status() == 404 && error.code().equals("RESOURCE_NOT_FOUND") && error.errors().isEmpty()
                 && error.message().startsWith(expected)); // Original canary capture rejects an appended identifier.
+    }
+    @Test void a23MissingUser() throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var f = users(); when(f.repo().findById(missing)).thenReturn(Optional.empty());
+        notFound(() -> f.service().getById(missing), "Usuario no encontrado");
+        notFound(() -> f.service().update(missing, new UpdateUserDTO("Prueba", "Local", c.username, c.email, c.password, RoleEnum.USER, true)), "Usuario no encontrado");
+        notFound(() -> f.service().delete(missing, false), "Usuario no encontrado");
+        verify(f.repo(), times(3)).findById(missing); verify(f.repo(), never()).save(any()); verify(f.repo(), never()).delete(any());
+        verifyNoInteractions(f.mapper(), f.encoder().value(), f.verification(), f.limiter());
+    }
+    @Test void a24MissingTask() throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var tasks = mock(TaskRepository.class); var clients = mock(ClientRepository.class); var users = mock(UserRepository.class);
+        var mapper = mock(TaskMapper.class); var service = new TaskService(tasks, clients, users, mapper, mock(AuthService.class));
+        when(tasks.findById(missing)).thenReturn(Optional.empty());
+        notFound(() -> service.getById(missing), "Tarea no encontrada");
+        notFound(() -> service.update(missing, new UpdateTaskDTO("Tarea", c.body, LocalDate.now().plusDays(2),
+                com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING, true, UUID.randomUUID(), UUID.randomUUID())), "Tarea no encontrada");
+        notFound(() -> service.delete(missing, false), "Tarea no encontrada");
+        verify(tasks, times(3)).findById(missing); verify(tasks, never()).save(any()); verify(tasks, never()).delete(any());
+        verifyNoInteractions(mapper, clients, users);
+    }
+    @Test void a25MissingContact() throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var contacts = mock(ContactRepository.class); var mapper = mock(ContactMapper.class);
+        var notification = mock(ContactNotificationService.class); var limiter = mock(RateLimitService.class);
+        var service = new ContactService(contacts, mapper, notification, limiter, PrivacyCase.transactions());
+        when(contacts.findById(missing)).thenReturn(Optional.empty());
+        notFound(() -> service.getById(missing), "Contacto no encontrado");
+        verify(contacts).findById(missing); verify(contacts, never()).saveAndFlush(any());
+        verifyNoInteractions(mapper, notification, limiter);
+    }
+    @Test void a26MissingTaskClient() throws Exception { missingTaskReference(true); }
+    @Test void a27MissingTaskAssignee() throws Exception { missingTaskReference(false); }
+    private void missingTaskReference(boolean clientMissing) throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var tasks = mock(TaskRepository.class); var clients = mock(ClientRepository.class); var users = mock(UserRepository.class);
+        var mapper = mock(TaskMapper.class); var service = new TaskService(tasks, clients, users, mapper, mock(AuthService.class));
+        var existing = new Task(); existing.setId(UUID.randomUUID()); existing.setEnabled(true);
+        var create = new CreateTaskDTO("Tarea", c.body, LocalDate.now().plusDays(2),
+                clientMissing ? missing : UUID.randomUUID(), clientMissing ? UUID.randomUUID() : missing);
+        var update = new UpdateTaskDTO(create.title(), create.description(), create.dueDate(),
+                com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING, true, create.clientId(), create.assignedUserId());
+        when(mapper.toEntity(create)).thenReturn(new Task()); when(tasks.findById(existing.getId())).thenReturn(Optional.of(existing));
+        when(mapper.updateEntity(update, existing)).thenReturn(existing);
+        if (clientMissing) when(clients.findById(missing)).thenReturn(Optional.empty());
+        else {
+            var client = new Client(); client.setEnabled(true);
+            when(clients.findById(create.clientId())).thenReturn(Optional.of(client));
+            when(users.findById(missing)).thenReturn(Optional.empty());
+        }
+        String message = clientMissing ? "Cliente no encontrado" : "Usuario no encontrado";
+        notFound(() -> service.create(create), message); notFound(() -> service.update(existing.getId(), update), message);
+        verify(tasks, never()).save(any()); verify(tasks, never()).delete(any()); verify(mapper, never()).toResponseDTO(any());
+        if (clientMissing) { verify(clients, times(2)).findById(missing); verifyNoInteractions(users); }
+        else { verify(clients, times(2)).findById(create.clientId()); verify(users, times(2)).findById(missing); }
     }
     @Test void a13Malformed() throws Exception {
         var request = new MockHttpServletRequest(); request.setContent((c.body + c.password).getBytes(StandardCharsets.UTF_8));

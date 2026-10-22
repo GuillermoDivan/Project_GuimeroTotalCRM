@@ -4,7 +4,7 @@ import { options, privacyDockerConfig, privacyRuntimeCases, validatePrivacyTrans
 import { validateDockerSelection } from './qa-docker.mjs';
 import { requireRunnerPhase, BROWSER_FIXTURES_PAUSED, FIXTURE_PHASE } from './qa-process-ownership.mjs';
 import { parseIdentity } from './qa-runtime.mjs';
-import { detector, notFoundEntries } from './qa-privacy.mjs';
+import { detector, notFoundEntries, otherNotFoundEntries } from './qa-privacy.mjs';
 import { readFile } from 'node:fs/promises';
 
 const run = 'pure-preview';
@@ -26,6 +26,16 @@ test('not-found selects four fixed methods and preserves existing inventories', 
   assert.deepEqual(manifest['not-found'], entries);
   assert.equal(manifest['auth-mail'].length, 24); assert.equal(manifest['runtime-admission'].length, 8);
   await assert.rejects(detector('unused-fixture-jdk', 'not-found-extra'), /CLOSED_SELECTOR_ONLY/);
+});
+test('other-not-found fixes five methods without expanding prior selections', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../backend/src/test/resources/privacy-selectors.json', import.meta.url), 'utf8'));
+  const entries = otherNotFoundEntries();
+  assert.deepEqual(entries.map(entry => entry.id), ['A23', 'A24', 'A25', 'A26', 'A27']);
+  assert.deepEqual(entries.map(entry => entry.method), ['a23MissingUser', 'a24MissingTask', 'a25MissingContact', 'a26MissingTaskClient', 'a27MissingTaskAssignee']);
+  assert.ok(entries.every(entry => entry.className === 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest'));
+  assert.deepEqual(manifest['other-not-found'], entries); assert.deepEqual(manifest['not-found'], notFoundEntries());
+  assert.equal(manifest['auth-mail'].length, 24); assert.equal(manifest['runtime-admission'].length, 8);
+  await assert.rejects(detector('unused-fixture-jdk', 'other-not-found-extra'), /CLOSED_SELECTOR_ONLY/);
 });
 test('privacy selection is explicit and does not unhold mysql/browser/all', () => {
   assert.equal(options(['privacy-backend']).command, 'privacy-backend'); requireRunnerPhase('privacy-backend');

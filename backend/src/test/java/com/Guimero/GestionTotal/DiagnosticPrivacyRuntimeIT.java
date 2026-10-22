@@ -234,7 +234,7 @@ public final class DiagnosticPrivacyRuntimeIT {
                     && response.path("errors").equals(JSON.valueToTree(errors)));
         }
         // Fresh scalar queries: no entity/first-level-cache equality and no count-only update blind spot.
-        // Only these five small fixture tables, all persisted scalar fields; not a full-DB audit.
+        // Only these six small fixture tables, all persisted scalar fields; not a full-DB audit.
         List<List<List<Object>>> rejectionSnapshot() throws Exception {
             active();
             try (var manager = context.getBean(jakarta.persistence.EntityManagerFactory.class).createEntityManager()) {
@@ -244,7 +244,8 @@ public final class DiagnosticPrivacyRuntimeIT {
                         "select t.id,t.user.id,t.tokenHash,t.createdAt,t.expiresAt,t.consumedAt from EmailVerificationToken t order by t.id",
                         "select c.id,c.name,c.email,c.company,c.subject,c.message,c.createdAt from Contact c order by c.id",
                         "select c.id,c.name,c.cuit,c.email,c.phone,c.enabled,c.createdAt,c.updatedAt from Company c order by c.id",
-                        "select c.id,c.name,c.lastname,c.email,c.dni,c.dateOfBirth,c.phone,c.status,c.enabled,c.company.id,c.responsibleUser.id,c.createdAt,c.updatedAt from Client c order by c.id")) {
+                        "select c.id,c.name,c.lastname,c.email,c.dni,c.dateOfBirth,c.phone,c.status,c.enabled,c.company.id,c.responsibleUser.id,c.createdAt,c.updatedAt from Client c order by c.id",
+                        "select t.id,t.title,t.description,t.dueDate,t.status,t.enabled,t.client.id,t.assignedUser.id,t.createdAt,t.updatedAt from Task t order by t.id")) {
                     var rows = manager.createQuery(query, Object[].class).setMaxResults(65).getResultList();
                     require(rows.size() <= 64); // Reject an incomplete projection, never accept a truncated snapshot.
                     snapshot.add(rows.stream().map(Arrays::asList).toList());
@@ -446,7 +447,45 @@ public final class DiagnosticPrivacyRuntimeIT {
             var company = r09BusinessConflicts(true, null);
             var client = r09BusinessConflicts(false, company);
             r09MissingBusinessResources(company, client);
+            r09OtherMissingResources(client);
             r09SqlForeignKey();
+        }
+        void r09OtherMissingResources(UUID client) throws Exception {
+            // R09-OTHER-404: three missing resources, two rejected task references, one legitimate task creation.
+            UUID missing = UUID.randomUUID(); registry.register(Kind.BODY, missing.toString());
+            var tasks = context.getBean(TaskRepository.class);
+            require(!context.getBean(UserRepository.class).existsById(missing) && !tasks.existsById(missing)
+                    && !context.getBean(ContactRepository.class).existsById(missing)
+                    && !context.getBean(ClientRepository.class).existsById(missing) && tasks.count() == 0);
+            rejectedWithoutWrites(() -> notFound(http("GET", "/api/users/" + missing, null, adminTokens.access(), 404), "Usuario no encontrado"));
+            rejectedWithoutWrites(() -> notFound(http("GET", "/api/tasks/" + missing, null, adminTokens.access(), 404), "Tarea no encontrada"));
+            rejectedWithoutWrites(() -> notFound(http("GET", "/api/contact-message/" + missing, null, adminTokens.access(), 404), "Contacto no encontrado"));
+
+            String title = "Task-" + UUID.randomUUID().toString().substring(0, 12), description = "Description-" + UUID.randomUUID();
+            registry.register(Kind.BODY, title); registry.register(Kind.BODY, description);
+            var body = Map.of("title", title, "description", description, "dueDate", LocalDate.now().plusDays(2).toString(),
+                    "clientId", client.toString(), "assignedUserId", find(admin).getId().toString());
+            for (String reference : List.of("clientId", "assignedUserId")) {
+                var rejected = new LinkedHashMap<>(body); rejected.put(reference, missing.toString());
+                String message = reference.equals("clientId") ? "Cliente no encontrado" : "Usuario no encontrado";
+                rejectedWithoutWrites(() -> notFound(http("POST", "/api/tasks", rejected, adminTokens.access(), 404), message));
+            }
+            var response = http("POST", "/api/tasks", body, adminTokens.access(), 201);
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(response.isObject() && fields.equals(Set.of("id", "title", "description", "dueDate", "status", "enabled", "createdAt", "updatedAt",
+                    "clientId", "clientName", "companyName", "assignedUserId", "assignedUserName")));
+            for (String field : body.keySet()) require(response.path(field).isTextual() && response.path(field).asText().equals(body.get(field)));
+            require(response.path("status").asText().equals("PENDING") && response.path("enabled").isBoolean() && response.path("enabled").booleanValue()
+                    && response.path("clientName").asText().equals("Persona Prueba") && response.path("companyName").asText().equals("Empresa")
+                    && response.path("assignedUserName").asText().equals("Real Fixture")
+                    && response.path("createdAt").isTextual() && !response.path("createdAt").asText().isBlank()
+                    && response.path("updatedAt").isTextual() && !response.path("updatedAt").asText().isBlank());
+            var persisted = tasks.findById(UUID.fromString(response.path("id").asText())).orElseThrow();
+            require(tasks.count() == 1 && persisted.getTitle().equals(title) && persisted.getDescription().equals(description)
+                    && persisted.getDueDate().toString().equals(body.get("dueDate")) && persisted.getEnabled()
+                    && persisted.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING
+                    && persisted.getClient().getId().equals(client) && persisted.getAssignedUser().getId().toString().equals(body.get("assignedUserId"))
+                    && smtp.noPendingAttempts());
         }
         void notFound(JsonNode response, String message) {
             var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);

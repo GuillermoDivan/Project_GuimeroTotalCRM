@@ -67,6 +67,13 @@
     {"id":"P23","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p23MetricsOptionsPrecedence"},
     {"id":"P24","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p24SecureHeaderFlag"}
   ],
+  "other-not-found": [
+    {"id":"A23","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a23MissingUser"},
+    {"id":"A24","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a24MissingTask"},
+    {"id":"A25","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a25MissingContact"},
+    {"id":"A26","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a26MissingTaskClient"},
+    {"id":"A27","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a27MissingTaskAssignee"}
+  ],
   "not-found": [
     {"id":"A19","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a19MissingCompany"},
     {"id":"A20","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a20MissingClient"},

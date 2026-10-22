@@ -74,7 +74,7 @@ public class ContactService implements IContactService {
 
     private Contact getContact(UUID id) {
         return contactRepository.findById(id).orElseThrow(() ->
-                new EntityNotFoundException("Contacto no encontrado con id: " + id));
+                new EntityNotFoundException("Contacto no encontrado"));
     }
 
     private String normalizeOptional(String value) {
