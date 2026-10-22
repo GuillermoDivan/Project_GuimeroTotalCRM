@@ -202,6 +202,9 @@ public class PrivacyRuntimeAdmissionTest {
             org.slf4j.LoggerFactory.getLogger(source).warn("Cadena de avisos JDBC incompleta (sin diagnóstico individual)");
             require(counter.foreignKeyFailures() == 1 && counter.foreignKeyInsertFailures() == 1 && counter.uniqueFailures() == 1
                     && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
+            org.slf4j.LoggerFactory.getLogger(source).warn(insertMetadata); // Second 1452 event; pure control, not SQL execution.
+            require(counter.foreignKeyInsertFailures() == 2 && counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1
+                    && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
         } finally { capture.close(); }
         require(capture.evaluate(c.registry).state() == PrivacyCanaries.State.CLEAN);
         warningAccessCounterRegression();

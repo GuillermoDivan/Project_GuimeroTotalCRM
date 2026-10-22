@@ -13,7 +13,13 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.orm.jpa.EntityManagerFactoryUtils;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.MySQLContainer;
 import java.io.*;
 import java.net.*;
@@ -452,6 +458,7 @@ public final class DiagnosticPrivacyRuntimeIT {
             r09SqlUnique();
             r09SqlForeignKey();
             r09SqlForeignKeyInsert();
+            r09SqlForeignKeyUpdate();
             r09JdbcWarning();
             r09WarningTraversal();
             r09WarningAccessFailure();
@@ -599,6 +606,63 @@ public final class DiagnosticPrivacyRuntimeIT {
                 }
             });
             require(sql.foreignKeyInsertFailures() == 1 && sql.foreignKeyFailures() == previousForeignKeys && sql.uniqueFailures() == previousUnique);
+        }
+        void r09SqlForeignKeyUpdate() throws Exception {
+            // R09-SQL-1452-UPDATE: existing task, real repository flush and rollback; no HTTP/precheck claim.
+            UUID missing = UUID.randomUUID();
+            String title = "FK-Update-Task-" + missing, description = "FK-Update-Description-" + missing;
+            registry.register(Kind.BODY, missing.toString()); registry.register(Kind.BODY, title); registry.register(Kind.BODY, description);
+            var tasks = context.getBean(TaskRepository.class);
+            require(!context.getBean(ClientRepository.class).existsById(missing) && sql.foreignKeyInsertFailures() == 1);
+            var existing = tasks.findAll(); require(existing.size() == 1);
+            UUID taskId = existing.getFirst().getId();
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var transaction = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+            transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            int previousForeignKeys = sql.foreignKeyFailures(), previousUnique = sql.uniqueFailures();
+            rejectedWithoutWrites(() -> {
+                var manager = new jakarta.persistence.EntityManager[1]; int[] completion = {-1};
+                org.springframework.dao.DataIntegrityViolationException failure = null;
+                try {
+                    transaction.executeWithoutResult(status -> {
+                        manager[0] = EntityManagerFactoryUtils.getTransactionalEntityManager(factory);
+                        require(manager[0] != null && TransactionSynchronizationManager.isActualTransactionActive());
+                        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                            @Override public void afterCompletion(int outcome) { completion[0] = outcome; }
+                        });
+                        var task = tasks.findById(taskId).orElseThrow();
+                        require(manager[0].contains(task) && task.getEnabled()
+                                && task.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING
+                                && !task.getTitle().equals(title) && !task.getDescription().equals(description));
+                        var dueDate = task.getDueDate().plusDays(1); require(dueDate.isAfter(LocalDate.now()));
+                        var reference = manager[0].getReference(Client.class, missing);
+                        require(!org.hibernate.Hibernate.isInitialized(reference));
+                        task.setTitle(title); task.setDescription(description); task.setDueDate(dueDate);
+                        task.setStatus(com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.IN_PROGRESS); task.setEnabled(false);
+                        task.setClient(reference);
+                        tasks.saveAndFlush(task); // Repository translates the real provider failure to Spring's exception.
+                    });
+                } catch (org.springframework.dao.DataIntegrityViolationException rejected) { failure = rejected; }
+                // Template has completed rollback/cleanup before advice and before the wrapper's fresh snapshots.
+                require(failure != null && completion[0] == TransactionSynchronization.STATUS_ROLLED_BACK
+                        && manager[0] != null && !manager[0].isOpen() && !TransactionSynchronizationManager.hasResource(factory)
+                        && !TransactionSynchronizationManager.isActualTransactionActive());
+                java.sql.SQLException databaseFailure = null;
+                var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+                for (Throwable cause = failure; cause != null && seen.size() < 16 && seen.add(cause); cause = cause.getCause()) {
+                    if (cause instanceof java.sql.SQLException error && error.getErrorCode() == 1452 && "23000".equals(error.getSQLState())) {
+                        databaseFailure = error; break;
+                    }
+                }
+                require(databaseFailure != null); // No non-contractual assertion about the original FK message content.
+                var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleIntegrityConflict(failure);
+                byte[] original = JSON.writeValueAsBytes(response.getBody()); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                require(response.getStatusCode().value() == 409 && response.getBody() != null);
+                businessConflict(JSON.readTree(original), "La operación entra en conflicto con datos relacionados o duplicados");
+            });
+            // Historical accessor names the 1452 metadata counter, including both INSERT and UPDATE.
+            require(sql.foreignKeyInsertFailures() == 2 && sql.foreignKeyFailures() == previousForeignKeys && sql.uniqueFailures() == previousUnique);
         }
         void r09OtherMissingResources(UUID client) throws Exception {
             // R09-OTHER-404: three missing resources, two rejected creates, one legitimate task, one rejected update.
