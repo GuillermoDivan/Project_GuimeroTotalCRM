@@ -13,7 +13,12 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.ConnectionHolder;
+import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.orm.jpa.EntityManagerHolder;
 import org.springframework.orm.jpa.EntityManagerFactoryUtils;
+import org.springframework.orm.jpa.JpaTransactionManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -463,6 +468,7 @@ public final class DiagnosticPrivacyRuntimeIT {
             r09SqlForeignKeyInsert();
             r09SqlForeignKeyUpdate();
             r09TaskDateValidation();
+            r09SqlNotNullFallback();
             r09JdbcWarning();
             r09WarningTraversal();
             r09WarningAccessFailure();
@@ -730,6 +736,82 @@ public final class DiagnosticPrivacyRuntimeIT {
             });
             require(sql.foreignKeyFailures() == previousForeignKeys && sql.foreignKeyInsertFailures() == previousInserts && sql.uniqueFailures() == previousUnique);
         }
+        void r09SqlNotNullFallback() throws Exception {
+            // R09-SQL-1048: real Spring JDBC/MySQL rejection + direct helper/advice, not HTTP or automatic ORM logging.
+            var existing = context.getBean(TaskRepository.class).findAll(); require(existing.size() == 1);
+            var task = existing.getFirst(); UUID taskId = task.getId();
+            String diagnosticMessage = "Not-null-diagnostic-" + taskId;
+            registry.register(Kind.BODY, taskId.toString()); registry.register(Kind.BODY, diagnosticMessage);
+            require(task.getEnabled() && task.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING
+                    && task.getTitle() != null && !task.getTitle().isBlank() && sql.notNullFailures() == 0);
+            // MySQL schema declares binary(16); bind the UUID's two longs as network-order bytes, never setObject(UUID).
+            byte[] idBytes = ByteBuffer.allocate(16).order(java.nio.ByteOrder.BIG_ENDIAN)
+                    .putLong(taskId.getMostSignificantBits()).putLong(taskId.getLeastSignificantBits()).array();
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            var dataSource = context.getBean(javax.sql.DataSource.class);
+            var jdbc = context.getBean(JdbcTemplate.class); var owner = context.getBean(JpaTransactionManager.class);
+            require(jdbc.getDataSource() == dataSource && owner.getDataSource() == dataSource && owner.getEntityManagerFactory() == factory
+                    && !TransactionSynchronizationManager.isActualTransactionActive()
+                    && !TransactionSynchronizationManager.hasResource(factory) && !TransactionSynchronizationManager.hasResource(dataSource));
+            var transaction = new TransactionTemplate(owner);
+            transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            var helper = factory.unwrap(org.hibernate.engine.spi.SessionFactoryImplementor.class).getJdbcServices().getSqlExceptionHelper();
+            require(helper.getClass().getName().equals("com.Guimero.GestionTotal.Observability.SqlDiagnosticPrivacyContributor$PrivacySqlExceptionHelper"));
+            int previousForeignKeys = sql.foreignKeyFailures(), previousInserts = sql.foreignKeyInsertFailures(), previousUnique = sql.uniqueFailures();
+            rejectedWithoutWrites(() -> {
+                var manager = new jakarta.persistence.EntityManager[1]; var connection = new java.sql.Connection[1]; int[] completion = {-1};
+                org.springframework.dao.DataIntegrityViolationException failure = null;
+                try {
+                    transaction.executeWithoutResult(status -> {
+                        // Inspect the owner's already-bound resources; do not create another EM or close a shared connection.
+                        var entityResource = TransactionSynchronizationManager.getResource(factory);
+                        var jdbcResource = TransactionSynchronizationManager.getResource(dataSource);
+                        require(entityResource instanceof EntityManagerHolder && jdbcResource instanceof ConnectionHolder);
+                        manager[0] = ((EntityManagerHolder) entityResource).getEntityManager();
+                        connection[0] = ((ConnectionHolder) jdbcResource).getConnection();
+                        require(TransactionSynchronizationManager.isActualTransactionActive() && DataSourceUtils.isConnectionTransactional(connection[0], dataSource));
+                        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                            @Override public void afterCompletion(int outcome) { completion[0] = outcome; }
+                        });
+                        require(jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'tareas' AND "
+                                + "((column_name = 'id' AND data_type = 'binary' AND character_maximum_length = 16) OR (column_name = 'title' AND is_nullable = 'NO'))", Integer.class) == 2);
+                        jdbc.query("SELECT title FROM tareas WHERE id = ?", statement -> statement.setBytes(1, idBytes), result -> {
+                            require(result.next() && task.getTitle().equals(result.getString(1))); require(!result.next()); return true;
+                        }); // Prove binary binding reaches exactly the existing row before attempting the rejected write.
+                        int changed = jdbc.update("UPDATE tareas SET title = NULL WHERE id = ?", statement -> {
+                            require(DataSourceUtils.isConnectionTransactional(statement.getConnection(), dataSource)); statement.setBytes(1, idBytes);
+                        });
+                        require(changed == 1); // Zero rows cannot satisfy this case; any successful return is also a failure.
+                        throw new IllegalStateException("PRIVACY_EXPECTED_NOT_NULL_REJECTION");
+                    });
+                } catch (org.springframework.dao.DataIntegrityViolationException rejected) { failure = rejected; }
+                require(failure != null && completion[0] == TransactionSynchronization.STATUS_ROLLED_BACK
+                        && manager[0] != null && !manager[0].isOpen() && connection[0] != null && connection[0].isClosed()
+                        && !TransactionSynchronizationManager.hasResource(factory) && !TransactionSynchronizationManager.hasResource(dataSource)
+                        && !TransactionSynchronizationManager.isActualTransactionActive());
+                java.sql.SQLException databaseFailure = null;
+                var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+                for (Throwable cause = failure; cause != null && seen.size() < 16 && seen.add(cause); cause = cause.getCause()) {
+                    if (cause instanceof java.sql.SQLException error && error.getErrorCode() == 1048 && "23000".equals(error.getSQLState())) {
+                        databaseFailure = error; break;
+                    }
+                }
+                require(databaseFailure != null && sql.notNullFailures() == 0); // No assumption that the NOT NULL message contains UUID data.
+                helper.logExceptions(databaseFailure, diagnosticMessage); // Original SQLException + canary, direct producer call after rollback.
+                require(sql.notNullFailures() == 1);
+                var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleIntegrityConflict(failure);
+                byte[] original = JSON.writeValueAsBytes(response.getBody()); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                require(response.getStatusCode().value() == 500 && response.getBody() != null);
+                var body = JSON.readTree(original); var fields = new HashSet<String>(); body.fieldNames().forEachRemaining(fields::add);
+                require(body.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                        && body.path("status").isIntegralNumber() && body.path("status").intValue() == 500
+                        && body.path("code").isTextual() && body.path("code").asText().equals("INTERNAL_ERROR")
+                        && body.path("message").isTextual() && body.path("message").asText().equals("Ocurrió un error inesperado")
+                        && body.path("errors").isObject() && body.path("errors").isEmpty());
+            });
+            require(sql.notNullFailures() == 1 && sql.foreignKeyFailures() == previousForeignKeys
+                    && sql.foreignKeyInsertFailures() == previousInserts && sql.uniqueFailures() == previousUnique);
+        }
         void r09OtherMissingResources(UUID client) throws Exception {
             // R09-OTHER-404: three missing resources, two rejected creates, one legitimate task, one rejected update.
             UUID missing = UUID.randomUUID(); registry.register(Kind.BODY, missing.toString());
@@ -946,6 +1028,7 @@ public final class DiagnosticPrivacyRuntimeIT {
         private final java.util.concurrent.atomic.AtomicInteger foreignKeys = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger foreignKeyInserts = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger unique = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger notNull = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger warnings = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger warningTruncations = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger warningReads = new java.util.concurrent.atomic.AtomicInteger();
@@ -986,6 +1069,8 @@ public final class DiagnosticPrivacyRuntimeIT {
             if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
                     && "SQL Error: 1062, SQLState: 23000".equals(message)) unique.incrementAndGet();
             if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && "SQL Error: 1048, SQLState: 23000".equals(message)) notNull.incrementAndGet();
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
                     && expectedWarning != null && expectedWarning.equals(message)) warnings.incrementAndGet();
             if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
                     && "Cadena de avisos JDBC incompleta (sin diagnóstico individual)".equals(message)) warningTruncations.incrementAndGet();
@@ -993,6 +1078,7 @@ public final class DiagnosticPrivacyRuntimeIT {
         int foreignKeyFailures() { return foreignKeys.get(); }
         int foreignKeyInsertFailures() { return foreignKeyInserts.get(); }
         int uniqueFailures() { return unique.get(); }
+        int notNullFailures() { return notNull.get(); }
         int warningEvents() { return warnings.get(); }
         int warningTruncations() { return warningTruncations.get(); }
         int warningReadFailures() { return warningReads.get(); }

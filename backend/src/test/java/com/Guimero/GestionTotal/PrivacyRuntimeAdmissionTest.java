@@ -187,6 +187,13 @@ public class PrivacyRuntimeAdmissionTest {
         for (String invalid : List.of("SQL Error: 1452, SQLState: 99999", "SQL Error: 1452, SQLState: 2300",
                 insertMetadata + " extra", " " + insertMetadata, "sql Error: 1452, SQLState: 23000")) counter.observe(source, invalid);
         require(counter.foreignKeyInsertFailures() == 0 && counter.foreignKeyFailures() == 0 && counter.uniqueFailures() == 1);
+        String notNullMetadata = "SQL Error: 1048, SQLState: 23000";
+        for (String wrongSource : List.of("unrelated", source + ".other")) counter.observe(wrongSource, notNullMetadata);
+        counter.observe(null, notNullMetadata); counter.observe(source, null);
+        for (String invalid : List.of("SQL Error: 1048, SQLState: 99999", "SQL Error: 1048, SQLState: 2300",
+                "SQL Error: 10480, SQLState: 23000", notNullMetadata + " extra", " " + notNullMetadata,
+                "sql Error: 1048, SQLState: 23000")) counter.observe(source, invalid);
+        require(counter.notNullFailures() == 0 && counter.foreignKeyFailures() == 0 && counter.foreignKeyInsertFailures() == 0 && counter.uniqueFailures() == 1);
         expect(IllegalStateException.class, () -> counter.expectWarningState("private-state"));
         counter.expectWarningState("01000"); expect(IllegalStateException.class, () -> counter.expectWarningState("01000"));
         counter.observe("unrelated", "SQL Warning Code: 1292, SQLState: 01000");
@@ -205,6 +212,10 @@ public class PrivacyRuntimeAdmissionTest {
             org.slf4j.LoggerFactory.getLogger(source).warn(insertMetadata); // Second 1452 event; pure control, not SQL execution.
             require(counter.foreignKeyInsertFailures() == 2 && counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1
                     && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
+            require(counter.notNullFailures() == 0); // The previous 1451/1452/1062 events are not 1048 events.
+            org.slf4j.LoggerFactory.getLogger(source).warn(notNullMetadata); // Pure metadata control, not a real NOT NULL failure.
+            require(counter.notNullFailures() == 1 && counter.foreignKeyFailures() == 1 && counter.foreignKeyInsertFailures() == 2
+                    && counter.uniqueFailures() == 1 && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
         } finally { capture.close(); }
         require(capture.evaluate(c.registry).state() == PrivacyCanaries.State.CLEAN);
         warningAccessCounterRegression();
