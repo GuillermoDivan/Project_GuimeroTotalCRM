@@ -573,6 +573,59 @@ public final class DiagnosticPrivacyRuntimeIT {
             registry.register(Kind.BODY, stored.getFirst().toString());
             // The generated row ID is only known after the parent-side snapshot; the closed child retains its original bytes.
             require(logs.evaluateOperation(registry).state() == State.CLEAN);
+            r06RejectOldTokenAndConfirmReplacement(person, previousToken, replacementToken);
+        }
+        void r06RejectOldTokenAndConfirmReplacement(Person person, String previousToken, String replacementToken) throws Exception {
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var service = context.getBean(com.Guimero.GestionTotal.Services.EmailVerificationService.class);
+            require(org.springframework.aop.support.AopUtils.isAopProxy(service)
+                    && org.springframework.aop.support.AopUtils.getTargetClass(service) == com.Guimero.GestionTotal.Services.EmailVerificationService.class);
+            rejectedWithoutWrites(() -> { // This call really rejects the superseded token; no synthetic exception or HTTP status.
+                com.Guimero.GestionTotal.Exceptions.EmailVerificationException failure = null;
+                try { service.verify(previousToken); }
+                catch (com.Guimero.GestionTotal.Exceptions.EmailVerificationException rejected) { failure = rejected; }
+                require(failure != null && !TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+                var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleEmailVerification(failure);
+                byte[] original = JSON.writeValueAsBytes(response); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                String message = "El enlace de confirmación no es válido o ya venció";
+                require(message.equals(failure.getMessage()));
+                badRequest(JSON.readTree(original), "EMAIL_VERIFICATION_FAILED", message, Map.of()); // Direct advice body, not received HTTP400.
+            });
+            var before = rejectionSnapshot();
+            var pending = before.get(0).stream().filter(row -> person.username().equals(row.get(3)) && person.email().equals(row.get(4))).toList();
+            require(pending.size() == 1); var userBefore = pending.getFirst(); UUID userId = (UUID) userBefore.getFirst();
+            var tokensBefore = before.get(1).stream().filter(row -> userId.equals(row.get(1))).toList(); require(tokensBefore.size() == 1);
+            var tokenBefore = tokensBefore.getFirst();
+            String replacementHash = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(replacementToken.getBytes(StandardCharsets.UTF_8)));
+            require(userBefore.get(6) == RoleEnum.USER && Boolean.TRUE.equals(userBefore.get(7)) && Boolean.FALSE.equals(userBefore.get(8))
+                    && replacementHash.equals(tokenBefore.get(2)) && tokenBefore.get(5) == null);
+            int attempts = smtp.attemptCount(); require(smtp.noPendingAttempts());
+            Instant started = Instant.now(); LocalDateTime updateStarted = LocalDateTime.now();
+            service.verify(replacementToken); // Service owns its real BusinessTransactions commit; no outer fixture transaction.
+            Instant finished = Instant.now(); LocalDateTime updateFinished = LocalDateTime.now();
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var after = rejectionSnapshot();
+            var userAfter = after.get(0).stream().filter(row -> userId.equals(row.getFirst())).findFirst().orElseThrow();
+            var tokenAfter = after.get(1).stream().filter(row -> tokenBefore.getFirst().equals(row.getFirst())).findFirst().orElseThrow();
+            var previousUpdated = (LocalDateTime) userBefore.get(10); var updated = (LocalDateTime) userAfter.get(10);
+            var consumed = (Instant) tokenAfter.get(5);
+            require(updated != null && previousUpdated != null && !updated.isBefore(previousUpdated)
+                    && (updated.equals(previousUpdated) || !updated.isBefore(updateStarted.minusNanos(1_000_000))
+                    && !updated.isAfter(updateFinished.plusNanos(1_000_000)))); // Equal persisted precision is allowed, arbitrary dates are not.
+            require(consumed != null && !consumed.isBefore(started.minusMillis(1)) && !consumed.isAfter(finished.plusMillis(1)));
+            var expected = new ArrayList<>(before);
+            var expectedUsers = new ArrayList<>(before.get(0)); var expectedUser = new ArrayList<>(userBefore);
+            expectedUser.set(8, true); expectedUser.set(10, updated); // Only emailVerified and the bounded onUpdate timestamp may change.
+            expectedUsers.set(before.get(0).indexOf(userBefore), expectedUser); expected.set(0, expectedUsers);
+            var expectedTokens = new ArrayList<>(before.get(1)); var expectedToken = new ArrayList<>(tokenBefore);
+            expectedToken.set(5, consumed); expectedTokens.set(before.get(1).indexOf(tokenBefore), expectedToken); expected.set(1, expectedTokens);
+            require(expected.equals(after)); // Full projections retain all IDs, hashes, roles, enabled, password, other fields/rows/tables and counts.
+            require(smtp.attemptCount() == attempts && smtp.noPendingAttempts());
+            rejectedWithoutWrites(() -> { // Successful NO-OP, not rejection: the legacy wrapper only checks unchanged scalar projections/SMTP.
+                service.verify(replacementToken);
+                require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            });
         }
         Map<String, Object> contact(Person person) {
             String body = "contact-" + UUID.randomUUID(); registry.register(Kind.BODY, body);
