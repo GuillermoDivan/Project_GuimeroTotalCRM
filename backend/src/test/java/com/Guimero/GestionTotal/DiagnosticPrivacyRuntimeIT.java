@@ -3,6 +3,9 @@ package com.Guimero.GestionTotal;
 import com.Guimero.GestionTotal.Entities.*;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Repositories.*;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService;
+import io.micrometer.core.instrument.MeterRegistry;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.boot.SpringApplication;
@@ -132,6 +135,9 @@ public final class DiagnosticPrivacyRuntimeIT {
             String jwtSecret = UUID.randomUUID().toString().repeat(2); registry.register(Kind.PASSWORD, jwtSecret);
             properties.put("security.jwt.secret", jwtSecret); properties.put("security.jwt.access-token-expiration", "600000"); properties.put("security.jwt.refresh-token-expiration", "600000");
             properties.put("security.email-verification.expiration", "86400000"); properties.put("security.email-verification.resend-cooldown", "60000");
+            // Fixture-only: first real logout is still admitted; its immediate repeat exhausts this token's bucket.
+            properties.put("security.rate-limit.policies.auth-logout-token.capacity", "1");
+            properties.put("security.rate-limit.policies.auth-logout-token.window", "5m");
             // Existing cooldown semantics, not a global clock/rate-policy change. No disabling of SQL/security/mail diagnostics.
             properties.put("logging.level.org.springframework.security", "INFO"); properties.put("spring.main.banner-mode", "off");
             preSpringLogs.close(); require(preSpringLogs.evaluateOperation(registry).state() == State.CLEAN);
@@ -149,6 +155,7 @@ public final class DiagnosticPrivacyRuntimeIT {
             diagnostics.at(BEANS_READY);
             active(); require(bootstrapLogs != null && bootstrapLogs.installed()); smtp.requirePrivacySender(context.getBean(JavaMailSenderImpl.class));
             capability.beansReady(context);
+            rateLimitFixtureProperties();
             try (var connection = context.getBean(javax.sql.DataSource.class).getConnection()) { require(connection.isValid(2)); }
             client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).followRedirects(HttpClient.Redirect.NEVER)
                     .proxy(new ProxySelector() {
@@ -169,6 +176,17 @@ public final class DiagnosticPrivacyRuntimeIT {
         }
         Map<String, Object> registration(Person person) { return Map.of("name", "Real", "lastname", "Fixture", "username", person.username(), "email", person.email(), "password", person.password()); }
         User find(Person person) { return context.getBean(UserRepository.class).findByEmail(person.email()).orElseThrow(); }
+        void rateLimitFixtureProperties() {
+            var actual = context.getBean(RateLimitProperties.class); var defaults = new RateLimitProperties();
+            require(actual.isEnabled() && actual.isMetricsEnabled() && actual.getMode() == RateLimitProperties.Mode.ENFORCE
+                    && actual.getOperations().isEmpty() && actual.getGlobalConcurrency() == defaults.getGlobalConcurrency()
+                    && actual.getPolicies().keySet().equals(defaults.getPolicies().keySet()));
+            defaults.getPolicies().forEach((name, expected) -> {
+                var observed = actual.getPolicies().get(name);
+                require(observed.isEnabled() && observed.getWindow().equals(expected.getWindow())
+                        && observed.getCapacity() == (name.equals("auth-logout-token") ? 1 : expected.getCapacity()));
+            });
+        }
         JsonNode http(String method, String path, Object body, String token, int status) throws Exception {
             return httpBytes(method, path, body == null ? null : JSON.writeValueAsBytes(body), token, status);
         }
@@ -187,7 +205,24 @@ public final class DiagnosticPrivacyRuntimeIT {
             if (response.statusCode() >= 400) window.diagnostic.stream(Sink.DIAGNOSTIC).write(response.body().getBytes(StandardCharsets.UTF_8));
             require(response.statusCode() == status);
             require(response.headers().allValues("Authorization").isEmpty());
+            if (status == 429) {
+                var retry = response.headers().allValues("Retry-After");
+                require(retry.size() == 1 && retry.getFirst().matches("[0-9]{1,18}") && Long.parseLong(retry.getFirst()) > 0);
+            }
             return response.body().isBlank() ? JSON.createObjectNode() : JSON.readTree(response.body());
+        }
+        void rateLimited(JsonNode response) {
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(response.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                    && response.path("status").isIntegralNumber() && response.path("status").intValue() == 429
+                    && response.path("code").isTextual() && response.path("code").asText().equals("RATE_LIMIT_EXCEEDED")
+                    && response.path("message").isTextual() && response.path("message").asText().equals("Demasiadas solicitudes. Reintenta mas tarde.")
+                    && response.path("errors").isObject() && response.path("errors").isEmpty());
+        }
+        double decisions(String operation, String policy, String result) {
+            return context.getBean(MeterRegistry.class).find("crm.rate.limit.decisions")
+                    .tags("operation", operation, "policy", policy, "result", result, "mode", "enforce")
+                    .counters().stream().mapToDouble(counter -> counter.count()).sum();
         }
         void badRequest(JsonNode response, String code, String message, Map<String, List<String>> errors) {
             var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
@@ -299,6 +334,7 @@ public final class DiagnosticPrivacyRuntimeIT {
             http("POST", "/api/auth/login", Map.of("email", pending.email(), "password", pending.password()), null, 403);
             http("POST", "/api/auth/login", Map.of("email", publicUser.email(), "password", disabled.password()), null, 401);
             r04BadRequests();
+            r04PrefilterRateLimit();
         }
         void r04BadRequests() throws Exception {
             // R04-MALFORMED: all three registered canaries occur before the deliberately unfinished value.
@@ -324,12 +360,47 @@ public final class DiagnosticPrivacyRuntimeIT {
             rejectedWithoutWrites(() -> badRequest(http("POST", "/api/auth/register", invalid, null, 400),
                     "VALIDATION_ERROR", "Los datos enviados no son válidos", expected));
         }
+        void r04PrefilterRateLimit() throws Exception {
+            // R04-429-PREFILTER: real concurrency permits, no HTTP flood, mock or injected exception.
+            var limiter = context.getBean(RateLimitService.class);
+            int capacity = context.getBean(RateLimitProperties.class).getGlobalConcurrency(), acquired = 0;
+            require(limiter.activeRequests() == 0);
+            var rejected = person();
+            double concurrency = decisions("application", "concurrency", "reject");
+            double ip = decisions("auth-register", "auth-register-ip", "allow");
+            double email = decisions("auth-register", "auth-register-email", "allow");
+            try {
+                for (; acquired < capacity; acquired++) require(limiter.enter(RateLimitProperties.Mode.ENFORCE));
+                require(limiter.activeRequests() == capacity);
+                rejectedWithoutWrites(() -> rateLimited(http("POST", "/api/auth/register", registration(rejected), null, 429)));
+                require(decisions("application", "concurrency", "reject") == concurrency + 1
+                        && decisions("auth-register", "auth-register-ip", "allow") == ip
+                        && decisions("auth-register", "auth-register-email", "allow") == email);
+            } finally {
+                for (int i = 0; i < acquired; i++) limiter.leave();
+            }
+            require(limiter.activeRequests() == 0);
+        }
         void r05() throws Exception {
             var rotated = tokens(http("POST", "/api/auth/refresh", Map.of("refresh", publicTokens.refresh()), null, 200), "USER");
             http("POST", "/api/auth/refresh", Map.of("refresh", publicTokens.refresh()), null, 401);
             http("POST", "/api/auth/refresh", Map.of("refresh", rotated.access()), null, 401);
             http("POST", "/api/auth/logout", Map.of("refresh", rotated.refresh()), null, 204);
+            r05ServiceRateLimit(rotated.refresh());
             http("POST", "/api/auth/refresh", Map.of("refresh", rotated.refresh()), null, 401); publicTokens = rotated;
+        }
+        void r05ServiceRateLimit(String refresh) throws Exception {
+            // R05-429-SERVICE: repeat the same registered real token after the admitted logout above.
+            // AuthService.logout -> RateLimitService.checkToken -> real bucket rejection -> GlobalExceptionHandler.
+            double rejected = decisions("auth-logout", "auth-logout-token", "reject");
+            double ip = decisions("auth-logout", "auth-logout-ip", "allow");
+            double global = decisions("auth-logout", "auth-logout-global", "allow");
+            double concurrency = decisions("application", "concurrency", "reject");
+            rejectedWithoutWrites(() -> rateLimited(http("POST", "/api/auth/logout", Map.of("refresh", refresh), null, 429)));
+            require(decisions("auth-logout", "auth-logout-token", "reject") == rejected + 1
+                    && decisions("auth-logout", "auth-logout-ip", "allow") == ip + 1
+                    && decisions("auth-logout", "auth-logout-global", "allow") == global + 1
+                    && decisions("application", "concurrency", "reject") == concurrency);
         }
         void r06() throws Exception {
             smtp.nextMode(LoopbackSmtpFixture.Mode.REJECT_DATA); var person = person();

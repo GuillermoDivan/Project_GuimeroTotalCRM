@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.junit.jupiter.api.*;
 import org.springframework.mock.env.MockEnvironment;
 import java.sql.*;
@@ -80,6 +83,8 @@ public class PrivacyRuntimeAdmissionTest {
         map.put("spring.jpa.show-sql", "true"); map.put("server.address", "127.0.0.1"); map.put("server.port", "0");
         map.put("spring.mail.host", "127.0.0.1"); map.put("spring.mail.port", "2501"); map.put("spring.mail.username", c.email); map.put("spring.mail.password", c.password);
         map.put("spring.mail.test-connection", "false"); map.put("management.health.mail.enabled", "false"); map.put("spring.autoconfigure.exclude", "org.springframework.boot.autoconfigure.mail.MailSenderAutoConfiguration");
+        map.put("security.rate-limit.policies.auth-logout-token.capacity", "1");
+        map.put("security.rate-limit.policies.auth-logout-token.window", "5m");
         for (String key : List.of("mail.debug", "mail.debug.auth", "mail.smtp.auth", "mail.smtp.starttls.enable", "mail.smtp.starttls.required", "mail.smtp.ssl.enable")) map.put("spring.mail.properties." + key, "false");
         return map;
     }
@@ -107,6 +112,45 @@ public class PrivacyRuntimeAdmissionTest {
             var map = properties(); map.put(entry.getKey(), entry.getValue()); expect(IllegalStateException.class, () -> validate(environment(map)));
         }
         var profile = environment(properties()); profile.setActiveProfiles("default"); expect(IllegalStateException.class, () -> validate(profile));
+        for (String capacity : List.of("0", "2", "30")) {
+            var map = properties(); map.put("security.rate-limit.policies.auth-logout-token.capacity", capacity);
+            expect(IllegalStateException.class, () -> validate(environment(map)));
+        }
+        var missing = properties(); missing.remove("security.rate-limit.policies.auth-logout-token.capacity");
+        expect(IllegalStateException.class, () -> validate(environment(missing)));
+        for (String window : List.of("0s", "1m", "10m")) {
+            var map = properties(); map.put("security.rate-limit.policies.auth-logout-token.window", window);
+            expect(IllegalStateException.class, () -> validate(environment(map)));
+        }
+        var missingWindow = properties(); missingWindow.remove("security.rate-limit.policies.auth-logout-token.window");
+        expect(IllegalStateException.class, () -> validate(environment(missingWindow)));
+        rateLimitBindingRegression();
+    }
+    private RateLimitProperties bindRateLimits(Map<String, Object> values) {
+        return Binder.get(environment(values)).bind("security.rate-limit", Bindable.ofInstance(new RateLimitProperties()))
+                .orElseGet(RateLimitProperties::new);
+    }
+    private void rateLimitBindingRegression() {
+        // Production type and real Spring Binder, without application refresh, DB, network or mocked policy.
+        var original = bindRateLimits(Map.of()); original.validate();
+        var incomplete = bindRateLimits(Map.of("security.rate-limit.policies.auth-logout-token.capacity", "1"));
+        require(incomplete.getPolicies().get("auth-logout-token").getCapacity() == 1
+                && incomplete.getPolicies().get("auth-logout-token").getWindow() == null);
+        expect(IllegalArgumentException.class, incomplete::validate);
+        var complete = bindRateLimits(Map.of("security.rate-limit.policies.auth-logout-token.capacity", "1",
+                "security.rate-limit.policies.auth-logout-token.window", "5m"));
+        complete.validate();
+        var fixture = bindRateLimits(properties()); fixture.validate();
+        require(complete.getPolicies().keySet().equals(original.getPolicies().keySet()));
+        require(fixture.getPolicies().keySet().equals(original.getPolicies().keySet()));
+        original.getPolicies().forEach((name, expected) -> {
+            var actual = complete.getPolicies().get(name);
+            require(actual.isEnabled() == expected.isEnabled() && actual.getWindow().equals(expected.getWindow())
+                    && actual.getCapacity() == (name.equals("auth-logout-token") ? 1 : expected.getCapacity()));
+            var configured = fixture.getPolicies().get(name);
+            require(configured.isEnabled() == actual.isEnabled() && configured.getWindow().equals(actual.getWindow())
+                    && configured.getCapacity() == actual.getCapacity());
+        });
     }
     @Test void n08ManifestBudgetAndLegacyHolds() {
         require(PrivacyRuntimePolicy.CASES.size() == 10 && new HashSet<>(PrivacyRuntimePolicy.CASES).size() == 10);
