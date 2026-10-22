@@ -138,14 +138,14 @@ public class ClientService implements IClientService {
                 ? clientRepository.existsByEmailIgnoreCase(email)
                 : clientRepository.existsByEmailIgnoreCaseAndIdNot(email, currentId);
         if (emailTaken) {
-            throw new BusinessConflictException("El email ya está registrado: " + email);
+            throw new BusinessConflictException("El email ya está registrado");
         }
 
         boolean dniTaken = currentId == null
                 ? clientRepository.existsByDniIgnoreCase(dni)
                 : clientRepository.existsByDniIgnoreCaseAndIdNot(dni, currentId);
         if (dniTaken) {
-            throw new BusinessConflictException("El DNI ya está registrado: " + dni);
+            throw new BusinessConflictException("El DNI ya está registrado");
         }
     }
 }

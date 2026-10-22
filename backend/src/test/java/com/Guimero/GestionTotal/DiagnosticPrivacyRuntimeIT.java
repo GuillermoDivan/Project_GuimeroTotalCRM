@@ -74,6 +74,7 @@ public final class DiagnosticPrivacyRuntimeIT {
         final PrivacyCanaries registry = new PrivacyCanaries();
         final PrivacyRuntimeDiagnostics diagnostics = new PrivacyRuntimeDiagnostics();
         final PrivacyRuntimePolicy.Requests requests = new PrivacyRuntimePolicy.Requests();
+        final SqlDiagnostics sql = new SqlDiagnostics();
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(285);
         QaBoundary.PrivacyRuntime capability;
         Capture bootstrap, debug;
@@ -194,7 +195,7 @@ public final class DiagnosticPrivacyRuntimeIT {
         JsonNode httpBytes(String method, String path, byte[] body, String token, int status) throws Exception {
             require(body == null || body.length <= 4096);
             active(); requests.admit(); smtp.requirePrivacySender(sender);
-            require(path.matches("/api/[a-zA-Z0-9/\\-]+"));
+            require(PrivacyRuntimePolicy.httpPath(method, path));
             var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + context.getWebServer().getPort() + path)).timeout(Duration.ofSeconds(5));
             if (token != null) request.header("Authorization", "Bearer " + token);
             request.header("Content-Type", "application/json"); request.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
@@ -233,7 +234,7 @@ public final class DiagnosticPrivacyRuntimeIT {
                     && response.path("errors").equals(JSON.valueToTree(errors)));
         }
         // Fresh scalar queries: no entity/first-level-cache equality and no count-only update blind spot.
-        // Only these three small fixture tables, all persisted scalar fields; not a full-DB audit.
+        // Only these five small fixture tables, all persisted scalar fields; not a full-DB audit.
         List<List<List<Object>>> rejectionSnapshot() throws Exception {
             active();
             try (var manager = context.getBean(jakarta.persistence.EntityManagerFactory.class).createEntityManager()) {
@@ -241,7 +242,9 @@ public final class DiagnosticPrivacyRuntimeIT {
                 for (String query : List.of(
                         "select u.id,u.name,u.lastname,u.username,u.email,u.password,u.role,u.enabled,u.emailVerified,u.createdAt,u.updatedAt from User u order by u.id",
                         "select t.id,t.user.id,t.tokenHash,t.createdAt,t.expiresAt,t.consumedAt from EmailVerificationToken t order by t.id",
-                        "select c.id,c.name,c.email,c.company,c.subject,c.message,c.createdAt from Contact c order by c.id")) {
+                        "select c.id,c.name,c.email,c.company,c.subject,c.message,c.createdAt from Contact c order by c.id",
+                        "select c.id,c.name,c.cuit,c.email,c.phone,c.enabled,c.createdAt,c.updatedAt from Company c order by c.id",
+                        "select c.id,c.name,c.lastname,c.email,c.dni,c.dateOfBirth,c.phone,c.status,c.enabled,c.company.id,c.responsibleUser.id,c.createdAt,c.updatedAt from Client c order by c.id")) {
                     var rows = manager.createQuery(query, Object[].class).setMaxResults(65).getResultList();
                     require(rows.size() <= 64); // Reject an incomplete projection, never accept a truncated snapshot.
                     snapshot.add(rows.stream().map(Arrays::asList).toList());
@@ -440,6 +443,101 @@ public final class DiagnosticPrivacyRuntimeIT {
             http("GET", "/api/users/" + other, null, publicTokens.access(), 403); http("GET", "/api/users/" + self, null, null, 401);
             http("GET", "/api/users/" + other, null, adminTokens.access(), 200);
             http("POST", "/api/users", registration(person()), publicTokens.access(), 403); require(smtp.noPendingAttempts());
+            var company = r09BusinessConflicts(true, null);
+            r09BusinessConflicts(false, company);
+            r09SqlForeignKey();
+        }
+        Map<String, Object> businessData(boolean company, UUID companyId) {
+            String digits = Long.toString(10_000_000L + Math.floorMod(UUID.randomUUID().getLeastSignificantBits(), 90_000_000L));
+            String document = company ? "20" + digits + "1" : digits;
+            String email = "b" + UUID.randomUUID().toString().substring(0, 12) + "@example.invalid";
+            registry.register(Kind.EMAIL, email); registry.register(Kind.BODY, document);
+            var data = new LinkedHashMap<String, Object>();
+            data.put("name", company ? "Empresa" : "Persona"); data.put("email", email); data.put("phone", "1234567890");
+            data.put(company ? "cuit" : "dni", document);
+            if (!company) {
+                data.put("lastname", "Prueba"); data.put("dateOfBirth", "1990-01-01");
+                data.put("companyId", companyId.toString()); data.put("responsibleUserId", find(admin).getId().toString());
+            }
+            return data;
+        }
+        Map<String, Object> businessUpdate(Map<String, Object> data, boolean company) {
+            var update = new LinkedHashMap<>(data); update.put("enabled", true);
+            if (!company) update.put("status", "LEAD");
+            return update;
+        }
+        UUID businessResponse(JsonNode response, Map<String, Object> data, boolean company) {
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(response.isObject() && fields.equals(company
+                    ? Set.of("id", "name", "cuit", "email", "phone", "enabled", "createdAt", "updatedAt")
+                    : Set.of("id", "name", "lastname", "email", "dni", "dateOfBirth", "phone", "status", "enabled", "createdAt", "updatedAt",
+                            "companyId", "responsibleUserId", "responsibleUsername", "responsibleName", "responsibleLastname")));
+            for (String field : List.of("name", "email", "phone", company ? "cuit" : "dni"))
+                require(response.path(field).isTextual() && response.path(field).asText().equals(data.get(field)));
+            require(response.path("enabled").isBoolean() && response.path("enabled").booleanValue()
+                    && response.path("createdAt").isTextual() && !response.path("createdAt").asText().isBlank()
+                    && response.path("updatedAt").isTextual() && !response.path("updatedAt").asText().isBlank());
+            if (!company) require(response.path("lastname").asText().equals(data.get("lastname"))
+                    && response.path("dateOfBirth").asText().startsWith("1990-01-01") && response.path("status").asText().equals("LEAD")
+                    && response.path("companyId").asText().equals(data.get("companyId"))
+                    && response.path("responsibleUserId").asText().equals(data.get("responsibleUserId"))
+                    && response.path("responsibleUsername").asText().equals(admin.username())
+                    && response.path("responsibleName").asText().equals("Real") && response.path("responsibleLastname").asText().equals("Fixture"));
+            return UUID.fromString(response.path("id").asText());
+        }
+        void businessConflict(JsonNode response, String message) {
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(response.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                    && response.path("status").isIntegralNumber() && response.path("status").intValue() == 409
+                    && response.path("code").isTextual() && response.path("code").asText().equals("BUSINESS_CONFLICT")
+                    && response.path("message").isTextual() && response.path("message").asText().equals(message)
+                    && response.path("errors").isObject() && response.path("errors").isEmpty());
+        }
+        UUID r09BusinessConflicts(boolean company, UUID companyId) throws Exception {
+            // R09-BUSINESS-409: real prechecks, not a fabricated SQL 1062 or a concurrency race.
+            String path = company ? "/api/companies" : "/api/clients", document = company ? "cuit" : "dni";
+            var first = businessData(company, companyId); var second = businessData(company, companyId);
+            require(!first.get("email").equals(second.get("email")) && !first.get(document).equals(second.get(document)));
+            UUID firstId = businessResponse(http("POST", path, first, adminTokens.access(), 201), first, company);
+            UUID secondId = businessResponse(http("POST", path, second, adminTokens.access(), 201), second, company);
+            for (String field : List.of("email", document)) {
+                var create = businessData(company, companyId); var update = businessUpdate(second, company);
+                String duplicate = first.get(field).toString();
+                if (field.equals("email")) { duplicate = duplicate.toUpperCase(Locale.ROOT); registry.register(Kind.EMAIL, duplicate); }
+                create.put(field, duplicate); update.put(field, duplicate);
+                String message = field.equals("email") ? "El email ya está registrado"
+                        : company ? "El CUIT ya está registrado" : "El DNI ya está registrado";
+                rejectedWithoutWrites(() -> businessConflict(http("POST", path, create, adminTokens.access(), 409), message));
+                rejectedWithoutWrites(() -> businessConflict(http("PUT", path + "/" + secondId, update, adminTokens.access(), 409), message));
+            }
+            require(businessResponse(http("PUT", path + "/" + secondId, businessUpdate(second, company), adminTokens.access(), 200), second, company).equals(secondId));
+            require(businessResponse(http("GET", path + "/" + secondId, null, adminTokens.access(), 200), second, company).equals(secondId));
+            require(smtp.noPendingAttempts()); return firstId;
+        }
+        void r09SqlForeignKey() throws Exception {
+            // R09-SQL-FK: consumed confirmation remains a real FK; do not delete the token to admit the operation.
+            var user = find(publicUser);
+            var token = context.getBean(EmailVerificationTokenRepository.class).findByUser(user).orElseThrow();
+            require(user.getEmailVerified() && token.getConsumedAt() != null
+                    && !context.getBean(ClientRepository.class).existsByResponsibleUserId(user.getId())
+                    && !context.getBean(TaskRepository.class).existsByAssignedUser_Id(user.getId())
+                    && sql.foreignKeyFailures() == 0);
+            String path = "/api/users/" + user.getId() + "?hardDelete=true";
+            rejectedWithoutWrites(() -> {
+                var denied = http("DELETE", path, null, publicTokens.access(), 403);
+                require(denied.path("code").asText().equals("ACCESS_DENIED"));
+            });
+            require(sql.foreignKeyFailures() == 0);
+            rejectedWithoutWrites(() -> {
+                var response = http("DELETE", path, null, adminTokens.access(), 409);
+                var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+                require(response.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                        && response.path("status").isIntegralNumber() && response.path("status").intValue() == 409
+                        && response.path("code").asText().equals("BUSINESS_CONFLICT")
+                        && response.path("message").asText().equals("La operación entra en conflicto con datos relacionados o duplicados")
+                        && response.path("errors").isObject() && response.path("errors").isEmpty());
+            });
+            require(sql.foreignKeyFailures() == 1);
         }
         void contactResponse(JsonNode response, Map<String, Object> body) {
             var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
@@ -478,12 +576,25 @@ public final class DiagnosticPrivacyRuntimeIT {
     }
     private static final class Window implements AutoCloseable {
         final Scope scope; final Capture streams = new Capture(Set.of()), diagnostic = new Capture(Set.of()); final PrivacyLogCapture logs;
-        Window(Scope scope) throws Exception { this.scope = scope; scope.active(); streams.installSystemStreams(); logs = new PrivacyLogCapture(); require(logs.installed()); }
+        Window(Scope scope) throws Exception {
+            this.scope = scope; scope.active(); streams.installSystemStreams();
+            logs = new PrivacyLogCapture((source, event) -> scope.sql.observe(source, event.getFormattedMessage()));
+            require(logs.installed());
+        }
         @Override public void close() {
             logs.close(); streams.close(); diagnostic.close();
             require(logs.evaluateOperation(scope.registry).state() == State.CLEAN && streams.evaluateOperation(scope.registry).state() == State.CLEAN
                     && diagnostic.evaluateOperation(scope.registry).state() == State.CLEAN);
         }
+    }
+    /** Observes metadata after bounded original capture. Never stores a SQL statement, exception or free-text diagnostic. */
+    static final class SqlDiagnostics {
+        private final java.util.concurrent.atomic.AtomicInteger foreignKeys = new java.util.concurrent.atomic.AtomicInteger();
+        void observe(String source, String message) {
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && "SQL Error: 1451, SQLState: 23000".equals(message)) foreignKeys.incrementAndGet();
+        }
+        int foreignKeyFailures() { return foreignKeys.get(); }
     }
     static final class BoundedBody implements HttpResponse.BodySubscriber<String> {
         final CompletableFuture<String> result = new CompletableFuture<>(); final ByteArrayOutputStream bytes = new ByteArrayOutputStream(); Flow.Subscription subscription;

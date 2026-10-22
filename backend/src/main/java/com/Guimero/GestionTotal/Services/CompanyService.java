@@ -109,14 +109,14 @@ public class CompanyService implements ICompanyService {
                 ? companyRepository.existsByEmailIgnoreCase(email)
                 : companyRepository.existsByEmailIgnoreCaseAndIdNot(email, currentId);
         if (emailTaken) {
-            throw new BusinessConflictException("El email ya está registrado: " + email);
+            throw new BusinessConflictException("El email ya está registrado");
         }
 
         boolean cuitTaken = currentId == null
                 ? companyRepository.existsByCuitIgnoreCase(cuit)
                 : companyRepository.existsByCuitIgnoreCaseAndIdNot(cuit, currentId);
         if (cuitTaken) {
-            throw new BusinessConflictException("El CUIT ya está registrado: " + cuit);
+            throw new BusinessConflictException("El CUIT ya está registrado");
         }
     }
 }

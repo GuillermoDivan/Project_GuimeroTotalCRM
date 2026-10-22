@@ -159,5 +159,29 @@ public class PrivacyRuntimeAdmissionTest {
         expect(IllegalStateException.class, () -> QaBoundary.mysql("unadmitted"));
         expect(IllegalStateException.class, () -> QaBoundary.requireFixtureLayer("privacy-runtime")); // Generic route remains held; capability install is separate.
         expect(IllegalStateException.class, () -> QaBoundary.requireFixtureLayer("browser-h2"));
+        sqlPathAndObserverRegression();
+    }
+    private void sqlPathAndObserverRegression() {
+        String path = "/api/users/11111111-1111-1111-1111-111111111111?hardDelete=true";
+        require(PrivacyRuntimePolicy.httpPath("DELETE", path));
+        require(PrivacyRuntimePolicy.httpPath("POST", "/api/auth/register"));
+        for (String method : List.of("GET", "POST", "PUT", "PATCH")) require(!PrivacyRuntimePolicy.httpPath(method, path));
+        for (String invalid : List.of(path + "&extra=true", path + "#fragment", path.replace("true", "false"),
+                path.replace("/users/", "/clients/"), path.replace("11111111-1111-1111-1111-111111111111", "not-a-uuid"),
+                path.replace("?hardDelete", "?other"), "http://localhost" + path, "/api/users/../users/fixture?hardDelete=true"))
+            require(!PrivacyRuntimePolicy.httpPath("DELETE", invalid));
+        require(!PrivacyRuntimePolicy.httpPath("DELETE", null));
+        var counter = new DiagnosticPrivacyRuntimeIT.SqlDiagnostics();
+        String source = "org.hibernate.engine.jdbc.spi.SqlExceptionHelper", metadata = "SQL Error: 1451, SQLState: 23000";
+        counter.observe("unrelated", metadata); counter.observe(source, "SQL Error: 1062, SQLState: 23000");
+        counter.observe(source, "SQL Error: 1451, SQLState: 99999"); counter.observe(source, metadata + " extra");
+        counter.observe(null, null); require(counter.foreignKeyFailures() == 0);
+        // Pure control through the original Logback capture, not evidence of a real SQL failure.
+        var capture = new PrivacyLogCapture((name, event) -> counter.observe(name, event.getFormattedMessage()));
+        try {
+            require(capture.installed()); org.slf4j.LoggerFactory.getLogger(source).warn(metadata);
+            require(counter.foreignKeyFailures() == 1);
+        } finally { capture.close(); }
+        require(capture.evaluate(c.registry).state() == PrivacyCanaries.State.CLEAN);
     }
 }

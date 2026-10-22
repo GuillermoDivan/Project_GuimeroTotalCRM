@@ -115,7 +115,12 @@ export async function detector(javaHome, mode = 'detector') {
       'Services/BusinessTransactions', 'Exceptions/GlobalExceptionHandler', 'Exceptions/ApiErrorResponse', 'Security/JwtService', 'SecurityConfig',
       'Controllers/AuthController', 'Controllers/UserController', 'Security/RateLimiting/RateLimitService', 'Security/RateLimiting/RateLimitProperties',
       'Security/RateLimiting/RateLimitFilter', 'Security/RateLimiting/AuthenticatedRateLimitFilter', 'Security/RateLimiting/RateLimitResponseWriter',
-      'Security/RateLimiting/RateLimitRouteResolver', 'Security/RateLimiting/RateLimitBucketStore'].map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`)];
+       'Security/RateLimiting/RateLimitRouteResolver', 'Security/RateLimiting/RateLimitBucketStore'].map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`),
+    ...['Services/CompanyService', 'Services/ClientService', 'Entities/Company', 'Entities/Client', 'Entities/User', 'Entities/Enum/ClientStatusEnum',
+      'Repositories/CompanyRepository', 'Repositories/ClientRepository', 'Repositories/UserRepository', 'Repositories/TaskRepository',
+      'Mappers/CompanyMapper', 'Mappers/ClientMapper', 'Dtos/Company/CreateCompanyDTO', 'Dtos/Company/UpdateCompanyDTO', 'Dtos/Company/CompanyResponseDTO',
+      'Dtos/Client/CreateClientDTO', 'Dtos/Client/UpdateClientDTO', 'Dtos/Client/ClientResponseDTO']
+      .map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`)];
   if (perimeter) sources.push('backend/src/test/java/com/Guimero/GestionTotal/HttpPerimeterConfigTest.java',
     'scripts/qa-perimeter-temporaries.mjs', 'backend/src/test/java/com/Guimero/GestionTotal/PerimeterTemporaryFiles.java',
     'scripts/qa-perimeter-temporaries.test.mjs',

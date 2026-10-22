@@ -15,6 +15,10 @@ final class PrivacyRuntimePolicy {
                     String schema, Map<String, String> labels, List<String> mounts) { }
     static void require(boolean valid) { if (!valid) throw new IllegalStateException("PRIVACY_RUNTIME_ADMISSION_REJECTED"); }
     static void control(boolean bound, boolean stopped, boolean bootstrapAllowed) { require(bound && !stopped && bootstrapAllowed); }
+    static boolean httpPath(String method, String path) {
+        return path != null && (path.matches("/api/[a-zA-Z0-9/\\-]+") || "DELETE".equals(method)
+                && path.matches("/api/users/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\\?hardDelete=true"));
+    }
     static void identity(Identity expected, Identity observed) {
         require(expected != null && observed != null && expected.equals(observed));
         require(expected.run().matches("[a-zA-Z0-9-]{1,100}") && expected.daemon().matches("[A-Za-z0-9:-]+")

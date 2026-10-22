@@ -5,6 +5,8 @@ import com.Guimero.GestionTotal.Controllers.*;
 import com.Guimero.GestionTotal.Dtos.Auth.*;
 import com.Guimero.GestionTotal.Dtos.User.*;
 import com.Guimero.GestionTotal.Dtos.Contact.*;
+import com.Guimero.GestionTotal.Dtos.Company.*;
+import com.Guimero.GestionTotal.Dtos.Client.*;
 import com.Guimero.GestionTotal.Entities.*;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Exceptions.*;
@@ -143,6 +145,56 @@ public class DiagnosticPrivacyTest {
         require(error.status() == 409 && error.code().equals("BUSINESS_CONFLICT")
                 && error.message().startsWith(email ? "El email ya está registrado" : "El username ya está registrado"));
         c.diagnostic(error); verifyNoInteractions(f.mapper(), f.encoder().value(), f.verification());
+        businessConflicts(email);
+    }
+    private void businessConflicts(boolean email) throws Exception {
+        String digits = Long.toString(10_000_000L + Math.floorMod(UUID.randomUUID().getLeastSignificantBits(), 90_000_000L));
+        String cuit = "20" + digits + "1"; c.registry.register(BODY, digits); c.registry.register(BODY, cuit);
+        var companies = mock(CompanyRepository.class); var companyMapper = mock(CompanyMapper.class);
+        var companyClients = mock(ClientRepository.class); var auth = mock(AuthService.class);
+        var companyService = new CompanyService(companies, companyClients, companyMapper, auth);
+        var company = new Company(); company.setId(UUID.randomUUID()); company.setEnabled(true);
+        when(companies.findById(company.getId())).thenReturn(Optional.of(company));
+        if (email) {
+            when(companies.existsByEmailIgnoreCase(c.email)).thenReturn(true);
+            when(companies.existsByEmailIgnoreCaseAndIdNot(c.email, company.getId())).thenReturn(true);
+        } else {
+            when(companies.existsByCuitIgnoreCase(cuit)).thenReturn(true);
+            when(companies.existsByCuitIgnoreCaseAndIdNot(cuit, company.getId())).thenReturn(true);
+        }
+        var companyCreate = new CreateCompanyDTO("Empresa", cuit, c.email, "1234567890");
+        var companyUpdate = new UpdateCompanyDTO("Empresa", cuit, c.email, "1234567890", true);
+        businessConflict(() -> companyService.create(companyCreate), email ? "El email ya está registrado" : "El CUIT ya está registrado");
+        businessConflict(() -> companyService.update(company.getId(), companyUpdate), email ? "El email ya está registrado" : "El CUIT ya está registrado");
+        verify(companies, never()).save(any()); verify(companies, never()).delete(any());
+        verifyNoInteractions(companyMapper, companyClients);
+
+        var clients = mock(ClientRepository.class); var clientCompanies = mock(CompanyRepository.class);
+        var users = mock(UserRepository.class); var tasks = mock(TaskRepository.class); var clientMapper = mock(ClientMapper.class);
+        var clientService = new ClientService(clients, clientCompanies, users, tasks, clientMapper, auth);
+        var client = new Client(); client.setId(UUID.randomUUID()); client.setEnabled(true);
+        when(clients.findById(client.getId())).thenReturn(Optional.of(client));
+        if (email) {
+            when(clients.existsByEmailIgnoreCase(c.email)).thenReturn(true);
+            when(clients.existsByEmailIgnoreCaseAndIdNot(c.email, client.getId())).thenReturn(true);
+        } else {
+            when(clients.existsByDniIgnoreCase(digits)).thenReturn(true);
+            when(clients.existsByDniIgnoreCaseAndIdNot(digits, client.getId())).thenReturn(true);
+        }
+        UUID responsible = UUID.randomUUID(); var birth = new Date(0);
+        var clientCreate = new CreateClientDTO("Persona", "Prueba", c.email, digits, birth, "1234567890", null, responsible);
+        var clientUpdate = new UpdateClientDTO("Persona", "Prueba", c.email, digits, birth, "1234567890", null,
+                com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum.LEAD, true, responsible);
+        businessConflict(() -> clientService.create(clientCreate), email ? "El email ya está registrado" : "El DNI ya está registrado");
+        businessConflict(() -> clientService.update(client.getId(), clientUpdate), email ? "El email ya está registrado" : "El DNI ya está registrado");
+        verify(clients, never()).save(any()); verify(clients, never()).delete(any());
+        verifyNoInteractions(clientMapper, clientCompanies, users, tasks);
+    }
+    private void businessConflict(org.junit.jupiter.api.function.Executable action, String expected) throws Exception {
+        var exception = expect(BusinessConflictException.class, action);
+        var error = advice.handleConflict(exception); c.diagnostic(error);
+        require(error.status() == 409 && error.code().equals("BUSINESS_CONFLICT") && error.errors().isEmpty()
+                && error.message().startsWith(expected)); // Canary capture rejects a value appended to this field-specific message.
     }
     @Test void a11DuplicateEmail() throws Exception { conflict(true); }
     @Test void a12DuplicateUsername() throws Exception { conflict(false); }
