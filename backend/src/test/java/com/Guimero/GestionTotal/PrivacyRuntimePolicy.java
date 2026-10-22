@@ -59,6 +59,8 @@ final class PrivacyRuntimePolicy {
         for (String key : List.of("mail.debug", "mail.debug.auth", "mail.smtp.auth", "mail.smtp.starttls.enable", "mail.smtp.starttls.required", "mail.smtp.ssl.enable"))
             require("false".equals(env.getProperty("spring.mail.properties." + key)));
         require("org.springframework.boot.autoconfigure.mail.MailSenderAutoConfiguration".equals(env.getProperty("spring.autoconfigure.exclude")));
+        require("1".equals(env.getProperty("security.rate-limit.policies.auth-logout-token.capacity")));
+        require("5m".equals(env.getProperty("security.rate-limit.policies.auth-logout-token.window")));
         // No inherited JNDI/session/proxy/socket factory may redirect the admitted manual sender or datasource.
         for (String key : List.of("spring.mail.jndi-name", "spring.datasource.jndi-name", "spring.mail.properties.mail.smtp.proxy.host",
                 "spring.mail.properties.mail.smtp.socks.host", "spring.mail.properties.mail.smtp.socketFactory.class")) require(env.getProperty(key) == null);

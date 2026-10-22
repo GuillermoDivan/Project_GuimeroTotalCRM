@@ -5,6 +5,7 @@ import {randomUUID,randomBytes,createHash} from 'node:crypto';
 import {mkdir,open,readFile,writeFile,realpath,lstat,unlink,rename} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import net from 'node:net';
+import http from 'node:http';
 import {localEndpoint,validateDockerSelection} from './qa-docker.mjs';
 import {OriginalOutputCapture} from './qa-runtime.mjs';
 
@@ -12,7 +13,7 @@ const root=path.resolve(fileURLToPath(new URL('../',import.meta.url)));
 const home=path.join(root,'reports','local-stack');
 const compose=path.join(root,'compose.local.yaml');
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-let current,cancelled=false;
+let current,currentHttp,cancelled=false;
 const commandCapture={commands:0,stdoutBytes:0,stderrBytes:0,diagnosticCommands:0,last:null};
 const infrastructureNames=new Set(['PATH','SYSTEMROOT','WINDIR','COMSPEC','HOME','USERPROFILE','LOCALAPPDATA','APPDATA','TEMP','TMP','LANG','LC_ALL','LC_CTYPE',
   'PROGRAMFILES','PROGRAMFILES(X86)','PROGRAMW6432','PROGRAMDATA']);
@@ -51,7 +52,7 @@ function docker(args,{timeout=30000}={}){
       if(code!==0||signal||spawnError||!verified||timedOut)reject(Object.assign(new Error('DOCKER_COMMAND_FAILED'),{code:'DOCKER_COMMAND_FAILED',nativeExit:code??1,timedOut,overflow,captureCode:capture.failureCode,stderrBytes}));else resolve(capture.text('stdout').trim());});
   });
 }
-function cancel(){cancelled=true;console.error('INCIDENCIA LOCAL: cancellation requested; own operation cleanup will run after CLI exit.');current?.kill('SIGINT');}
+function cancel(){cancelled=true;console.error('INCIDENCIA LOCAL: cancellation requested; own operation cleanup will run after CLI/request close.');currentHttp?.();current?.kill('SIGINT');}
 process.once('SIGINT',cancel);process.once('SIGTERM',cancel);
 async function daemon(){
   const endpoint=await docker(['context','inspect','--format','{{.Endpoints.docker.Host}}']);localEndpoint(endpoint);
@@ -116,6 +117,8 @@ async function inventory(state){
   for(const kind of ['network','volume'])for(const id of await ids(kind,state)){
     if(kind==='network'?!/^[a-f0-9]{64}$/.test(id):!/^[a-z0-9_-]{1,100}$/.test(id))fail('RESOURCE_ID_INVALID');
     const data=JSON.parse(await docker([kind,'inspect',id]))[0];if(!own(data.Labels,state))fail('RESOURCE_OWNERSHIP_CHANGED');
+    if(kind==='network'&&(data.Name!==state.project+'_local'||data.Driver!=='bridge'||data.Internal!==false
+      ||data.Labels['com.docker.compose.network']!=='local'))fail('LOCAL_BRIDGE_POLICY_CHANGED');
     resources[kind==='network'?'networks':'volumes'].push(id);
   }
   for(const kind of ['container','network','volume']){
@@ -126,6 +129,83 @@ async function inventory(state){
   return resources;
 }
 async function remember(state){const found=await inventory(state);const api=found.containers.find(row=>row.service==='api');if(api)state.applicationImage=api.image;state.containers=found.containers;state.networks=found.networks;state.volumes=[...new Set([...(state.volumes||[]),...found.volumes])];await persist(state);return found;}
+async function verifyPublication(state,effective){
+  const found=await remember(state),mysql=found.containers.find(row=>row.service==='mysql');
+  if(!mysql||found.networks.length!==1)fail('PUBLICATION_NAMESPACE_MISSING');
+  const network=found.networks[0],name=state.project+'_local';
+  const data=JSON.parse(await docker(['inspect',mysql.id]))[0];
+  if(data.Id!==mysql.id||!own(data.Config.Labels,state)||data.Image!==mysql.image
+    ||![name,network].includes(data.HostConfig.NetworkMode))fail('PUBLICATION_NAMESPACE_CHANGED');
+  for(const service of ['api','mail']){
+    const row=found.containers.find(item=>item.service===service);if(!row)fail('PUBLICATION_SERVICE_MISSING');
+    const shared=JSON.parse(await docker(['inspect',row.id]))[0];
+    if(shared.Id!==row.id||!own(shared.Config.Labels,state)||shared.Image!==row.image
+      ||shared.HostConfig.NetworkMode!=='container:'+mysql.id
+      ||Object.keys(shared.HostConfig.PortBindings||{}).length)fail('NETWORK_NAMESPACE_CHANGED');
+  }
+  const expected={'8080/tcp':8080,'8025/tcp':8025,...(state.dbPort?{'3306/tcp':state.dbPort}:{})};
+  const memberships=data.NetworkSettings?.Networks||{};
+  if(Object.keys(memberships).length&&(Object.keys(memberships).join()!==name
+    ||memberships[name].NetworkID&&memberships[name].NetworkID!==network))fail('NETWORK_NAMESPACE_CHANGED');
+  const requested=data.HostConfig.PortBindings||{};
+  if(Object.keys(requested).sort().join()!==Object.keys(expected).sort().join())fail('PORT_BINDING_CHANGED');
+  const check=(port,bindings)=>Array.isArray(bindings)&&bindings.length===1&&bindings[0].HostIp==='127.0.0.1'
+    &&String(bindings[0].HostPort)===String(expected[port]);
+  for(const port of Object.keys(expected))if(!check(port,requested[port]))fail('PORT_BINDING_CHANGED');
+  if(effective){
+    if(!data.State.Running)fail('PUBLICATION_NAMESPACE_NOT_RUNNING');
+    if(Object.keys(memberships).join()!==name||memberships[name].NetworkID!==network)fail('NETWORK_NAMESPACE_CHANGED');
+    const actual=data.NetworkSettings?.Ports||{};
+    for(const port of Object.keys(expected))if(!check(port,actual[port]))fail('PORT_PUBLICATION_NOT_EFFECTIVE');
+    // Exposed-only MySQL ports (3306/33060 with null bindings) are NOT host publications.
+    for(const [port,bindings]of Object.entries(actual)){
+      if(bindings===null)continue;
+      if(!Array.isArray(bindings)||bindings.length&&(!Object.hasOwn(expected,port)||!check(port,bindings)))fail('UNEXPECTED_EFFECTIVE_PUBLICATION');
+    }
+  }
+  state.publication={requested:true,effective,namespaceOwned:true,bridgeEgress:true,apiPort:8080,mailboxPort:8025,databasePort:state.dbPort??null};
+  await persist(state);
+}
+async function publishedHttp(service){
+  if(!['api','mail'].includes(service))fail('CLOSED_HOST_PROBE_REQUIRED');if(cancelled)fail('CANCELLED');
+  const api=service==='api',correlation=api?randomUUID():null;
+  return new Promise((resolve,reject)=>{
+    let response,requestClosed=false,responseClosed=false,complete=false,reason=null,bytes=0,status=null,correlationMatched=false,mailMatches=true;
+    const finish=()=>{
+      if(!requestClosed||response&&!responseClosed)return;
+      clearTimeout(timer);if(currentHttp===abort)currentHttp=null;
+      if(!reason&&!complete)reason='INCOMPLETE';
+      if(reason)reject(Object.assign(new Error('PUBLISHED_HTTP_NOT_READY'),{code:'PUBLISHED_HTTP_NOT_READY',httpCause:reason}));
+      else resolve({verified:true,status,bodyBytes:bytes,...(api?{correlationMatched}:{constantBodyMatched:mailMatches})});
+    };
+    const stop=code=>{reason??=code;request.destroy();response?.destroy();};
+    const abort=()=>stop('CANCELLED');
+    const request=http.request({hostname:'127.0.0.1',port:api?8080:8025,path:api?'/actuator/health':'/health',method:'GET',
+      agent:false,proxyEnv:{},maxHeaderSize:8192,headers:{Connection:'close',...(api?{'X-Correlation-ID':correlation}:{})}},res=>{
+      response=res;status=res.statusCode;
+      res.once('close',()=>{responseClosed=true;finish();});
+      res.once('error',()=>stop('RESPONSE_ERROR'));res.once('aborted',()=>stop('INCOMPLETE'));
+      res.on('data',chunk=>{
+        const previous=bytes;bytes+=chunk.length;if(bytes>16384){stop('BODY_LIMIT');return;}
+        if(!api)for(let index=0;index<chunk.length;index++)if(previous+index>=2||chunk[index]!==[85,80][previous+index])mailMatches=false;
+      });
+      res.once('end',()=>{
+        complete=res.complete&&!res.aborted;
+        if(!api&&(!mailMatches||bytes!==2)){reason??='BODY_INVALID';mailMatches=false;}
+      });
+      if(status!==(api?401:200)){stop('STATUS');return;}
+      if(api){
+        const values=[];for(let i=0;i<res.rawHeaders.length;i+=2)if(res.rawHeaders[i].toLowerCase()==='x-correlation-id')values.push(res.rawHeaders[i+1]);
+        correlationMatched=values.length===1&&values[0]===correlation;if(!correlationMatched)stop('CORRELATION');
+      }
+    });
+    const timer=setTimeout(()=>stop('DEADLINE'),5000);
+    currentHttp=abort;
+    request.once('error',error=>{reason??=['ECONNREFUSED','ECONNRESET','ETIMEDOUT','EHOSTUNREACH','ENETUNREACH'].includes(error.code)?error.code:'TRANSPORT_ERROR';response?.destroy();});
+    request.once('close',()=>{requestClosed=true;finish();});
+    if(cancelled)abort();else request.end();
+  });
+}
 async function waitHealthy(state,service,seconds){
   const deadline=Date.now()+seconds*1000;
   while(Date.now()<deadline){if(cancelled)fail('CANCELLED');const found=await remember(state);const row=found.containers.find(row=>row.service===service);
@@ -190,13 +270,14 @@ async function createState(dbPort,daemonIdentity){
   await writeFile(path.join(directory,'runtime.env'),Object.entries(publicEnv).map(([key,value])=>`${key}='${value}'`).join('\n')+'\n',{flag:'wx',mode:0o600});
   if(dbPort)await writeFile(path.join(directory,'db-port.yaml'),`services:\n  mysql:\n    ports:\n      - "127.0.0.1:${dbPort}:3306"\n`,{flag:'wx'});
   const files=['Dockerfile','compose.local.yaml','ops/local/local.properties','ops/local/HealthProbe.java','ops/local/MailCapture.java','ops/local/SecretMaterializer.java',
-    'backend/src/main/java/com/Guimero/GestionTotal/Observability/PrivateLogFiles.java','backend/src/main/java/com/Guimero/GestionTotal/Observability/OperationalLogMaintenance.java'];
+    'backend/src/main/java/com/Guimero/GestionTotal/Observability/PrivateLogFiles.java','backend/src/main/java/com/Guimero/GestionTotal/Observability/OperationalLogMaintenance.java','scripts/local-stack.mjs'];
   const hashes={};for(const file of files)hashes[file]=createHash('sha256').update(await readFile(path.join(root,file))).digest('hex');
-  const state={schema:1,scope:'LOCAL_ONLY_NOT_QA_PASS',run,owner,project,database:schema,dbPort:dbPort??null,daemon:daemonIdentity,versions:{node:process.versions.node,java:'21.0.12_8',maven:'3.9.16',mysql:'8.0.36',mailCapture:'1-local',secretInit:'2-local',operationalRetentionHours:168},phase:'PREPARED',createdAt:new Date().toISOString(),sources:hashes,containers:[],networks:[],volumes:[]};
+  const state={schema:2,scope:'LOCAL_ONLY_NOT_QA_PASS',networkPolicy:'LOCAL_BRIDGE_EGRESS',run,owner,project,database:schema,dbPort:dbPort??null,daemon:daemonIdentity,versions:{operator:2,node:process.versions.node,java:'21.0.12_8',maven:'3.9.16',mysql:'8.0.36',mailCapture:'1-local',secretInit:'2-local',operationalRetentionHours:168},phase:'PREPARED',createdAt:new Date().toISOString(),sources:hashes,containers:[],networks:[],volumes:[]};
   await persist(state);return state;
 }
 async function main(){
   if(process.versions.node!=='24.14.1')fail('NODE_24_14_1_REQUIRED');
+  if(['NODE_OPTIONS','NODE_DEBUG','DEBUG'].some(key=>process.env[key]))fail('AMBIENT_NODE_DEBUG_OPTIONS_UNSUPPORTED');
   const args=process.argv.slice(2),action=args.shift();if(!['up','status','down','reset','purge-logs'].includes(action))fail('USAGE_up_OR_status_down_reset_purge-logs_RUN_UUID');
   let run,dbPort;if(action==='up'){if(args.length){if(args.shift()!=='--db-port'||args.length!==1||!/^\d+$/.test(args[0]))fail('INVALID_DB_PORT');dbPort=+args.shift();if(dbPort<1024||dbPort>65535||[3306,4200,8025,8080].includes(dbPort))fail('INVALID_DB_PORT');}}
   else {run=args.shift();if(!uuid.test(run||'')||args.length)fail('RUN_UUID_REQUIRED');}
@@ -207,7 +288,8 @@ async function main(){
     state=await createState(dbPort,identity);
   }else{
     state=JSON.parse(await readFile(await safe(path.join(home,run,'manifest.json')),'utf8'));
-    if(state.schema!==1||state.run!==run||!uuid.test(state.owner)||state.project!=='crm057-'+run.replaceAll('-','')||state.daemon.id!==identity.id)fail('RUN_OR_DAEMON_CHANGED');
+    if(state.schema!==2||state.networkPolicy!=='LOCAL_BRIDGE_EGRESS'||state.versions?.operator!==2)fail('RUN_NETWORK_POLICY_VERSION_UNSUPPORTED');
+    if(state.run!==run||!uuid.test(state.owner)||state.project!=='crm057-'+run.replaceAll('-','')||state.daemon.id!==identity.id)fail('RUN_OR_DAEMON_CHANGED');
   }
   const lock=await open(await safe(path.join(home,state.run,'operation.lock')),'wx');
   const lockIdentity=await lock.stat();let primary=null,secondary=null;
@@ -223,17 +305,21 @@ async function main(){
       // Inventory IDs, labels, images, bindings and volume ownership BEFORE first SQL/start.
       const found=await remember(state);await persist(state);
       if(found.containers.length!==4)fail('SERVICE_INVENTORY_INCOMPLETE');
-      const mysql=found.containers.find(row=>row.service==='mysql');
-      for(const row of found.containers.filter(row=>['api','mail'].includes(row.service))){const data=JSON.parse(await docker(['inspect',row.id]))[0];if(data.HostConfig.NetworkMode!=='container:'+mysql.id)fail('NETWORK_NAMESPACE_CHANGED');}
+      await verifyPublication(state,false);
       state.phase='MATERIALIZING_SECRETS';await persist(state);console.log(`LOCAL run=${state.run} phase=${state.phase} estimated=up-to-30s`);await docker(composeArgs(state,'start','secret-init'));await waitSecretInit(state);
-      for(const service of ['mysql','mail','api']){if(cancelled)fail('CANCELLED');state.phase='STARTING_'+service.toUpperCase();await persist(state);console.log(`LOCAL run=${state.run} phase=${state.phase} estimated=up-to-180s`);await docker(composeArgs(state,'start',service));await waitHealthy(state,service,180);}
-      state.phase='READY';state.readiness={mysql:'healthy',mail:'healthy',api:'healthy'};state.readinessScope='INTERNAL_HEALTH_AND_SERVLET_NOT_HOST_HTTP';await persist(state);
-      console.log(`LOCAL run=${state.run} READY scope=INTERNAL_HEALTH_AND_SERVLET hostPublication=NOT_PROBED api=http://localhost:8080/api mailbox=http://localhost:8025 frontend=host:4200`);
+      for(const service of ['mysql','mail','api']){if(cancelled)fail('CANCELLED');state.phase='STARTING_'+service.toUpperCase();await persist(state);console.log(`LOCAL run=${state.run} phase=${state.phase} estimated=up-to-180s`);await docker(composeArgs(state,'start',service));if(service==='mysql')await verifyPublication(state,true);await waitHealthy(state,service,180);}
+      state.phase='VERIFYING_HOST_PUBLICATION';await persist(state);await verifyPublication(state,true);
+      state.phase='VERIFYING_HOST_API';await persist(state);const apiHost=await publishedHttp('api');
+      state.phase='VERIFYING_HOST_MAIL';await persist(state);const mailHost=await publishedHttp('mail');
+      state.hostHttp={api:apiHost,mail:mailHost};
+      await verifyPublication(state,true);if(cancelled)fail('CANCELLED');
+      state.phase='READY';state.readiness={mysql:'healthy',mail:'healthy',api:'healthy'};state.readinessScope='INTERNAL_HEALTH_AND_HOST_HTTP';await persist(state);if(cancelled)fail('CANCELLED');
+      console.log(`LOCAL run=${state.run} READY scope=INTERNAL_HEALTH_AND_HOST_HTTP apiHostStatus=401 mailHostStatus=200 api=http://localhost:8080/api mailbox=http://localhost:8025 frontend=host:4200`);
     }else if(action==='purge-logs'){console.log(`LOCAL run=${state.run} phase=LOG_PURGE estimated=up-to-30s`);await purgeLogs(state);
     }else if(action==='status'){
       const current=await inventory(state);await persist(state);console.log(JSON.stringify({run:state.run,phase:state.phase,services:current.containers.map(({service,state,health})=>({service,state,health})),databaseHostPublished:!!state.dbPort},null,2));
     }else {console.log(`LOCAL run=${state.run} phase=${action.toUpperCase()} estimated=up-to-2min`);await cleanup(state,action==='reset');}
-  }catch(error){primary={code:error.code||'LOCAL_OPERATION_FAILED',nativeExit:error.nativeExit??1,phase:state.phase,timedOut:error.timedOut??false,outputOverflow:error.overflow??false,captureCode:error.captureCode??'NONE',stderrBytes:error.stderrBytes??0};
+  }catch(error){primary={code:error.code||'LOCAL_OPERATION_FAILED',nativeExit:error.nativeExit??1,phase:state.phase,timedOut:error.timedOut??false,outputOverflow:error.overflow??false,captureCode:error.captureCode??'NONE',stderrBytes:error.stderrBytes??0,httpCause:error.httpCause??null};
     if(error.secondaryMaintenanceCode)secondary={code:error.secondaryMaintenanceCode};
     console.error(`INCIDENCIA LOCAL: ${primary.code} phase=${primary.phase}; no raw Docker/app logs exported.`);
     if(action==='up'&&state.creationRequested){try{await cleanup(state,true);}catch(cleanupError){secondary={code:cleanupError.code||'CLEANUP_UNCONFIRMED'};}}

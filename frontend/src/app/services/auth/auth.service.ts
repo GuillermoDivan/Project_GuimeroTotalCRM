@@ -17,6 +17,7 @@ export class AuthService {
   private router = inject(Router);
 
   private _role = signal<string | null>(null);
+  private sessionGeneration = {};
   readonly role = this._role.asReadonly();
   readonly isAdmin = computed(() => this.role() === 'admin');
 
@@ -47,6 +48,7 @@ export class AuthService {
   }
 
   logout(): void {
+    this.sessionGeneration = {};
     localStorage.removeItem(this.TOKEN_KEY);
     localStorage.removeItem(this.REFRESH_KEY);
     localStorage.removeItem(AuthService.ROLE_KEY);
@@ -62,6 +64,7 @@ export class AuthService {
   }
 
   setSession(access: string, refresh: string, role: string): void {
+    this.sessionGeneration = {};
     localStorage.setItem(this.TOKEN_KEY, access);
     localStorage.setItem(this.REFRESH_KEY, refresh);
     const normalizedRole = role.toLowerCase();
@@ -79,8 +82,14 @@ export class AuthService {
   }
 
   refreshToken(refresh: string): Observable<RefreshResponse> {
+    const generation = this.sessionGeneration;
     return this.http.post<RefreshResponse>(`${this.baseUrl}/refresh`, { refresh }).pipe(
-      tap(response => this.setSession(response.access, response.refresh, response.role))
+      tap(response => {
+        // Preserve the HTTP response, but never restore a replaced or closed session.
+        if (generation === this.sessionGeneration) {
+          this.setSession(response.access, response.refresh, response.role);
+        }
+      })
     );
   }
 }

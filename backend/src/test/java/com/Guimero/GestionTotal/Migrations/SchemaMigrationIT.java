@@ -24,6 +24,7 @@ public class SchemaMigrationIT {
     static Path report;
     static final AtomicInteger webStarted = new AtomicInteger();
     static final AtomicInteger jpaInitialized = new AtomicInteger();
+    static com.zaxxer.hikari.HikariDataSource lastMysqlPool;
     static final String USER = "00000000000000000000000000000001", COMPANY = "00000000000000000000000000000002",
             CLIENT = "00000000000000000000000000000003", TASK = "00000000000000000000000000000004";
 
@@ -36,16 +37,35 @@ public class SchemaMigrationIT {
         snapshot("empty");
     }
     @AfterAll static void stop() {
-        if (database != null) { database.close(); System.out.println("CRM051_TEST_STOP pools=closed contexts=closed completed=true"); }
+        if (database != null) { MigrationFixtureControl.requireDatabaseClosable(); database.close(); System.out.println("CRM051_TEST_STOP pools=closed contexts=closed completed=true"); }
     }
     static class BoundSource extends AbstractDataSource {
         @Override public Connection getConnection() throws SQLException { return database.connect(); }
         @Override public Connection getConnection(String user, String password) throws SQLException { throw new SQLException("No overrides"); }
+        @Override public int getLoginTimeout() { return 5; } // Actual fixed Connector/J connectTimeout=5000, not AbstractDataSource's zero.
+        @Override public void setLoginTimeout(int seconds) throws SQLException {
+            if (seconds < 5) throw new java.sql.SQLFeatureNotSupportedException("Fixed owned connect timeout is five seconds");
+        }
     }
     @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
     static class FixtureBeans {
         @Bean @Primary javax.sql.DataSource dataSource() { return new BoundSource(); }
         @Bean @Primary JavaMailSender mailSender() { return org.mockito.Mockito.mock(JavaMailSender.class); }
+    }
+    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    static class HikariMysqlFixtureBeans {
+        @Bean @Primary JavaMailSender mailSender() { return org.mockito.Mockito.mock(JavaMailSender.class); }
+        @Bean(destroyMethod = "close") @Primary com.zaxxer.hikari.HikariDataSource dataSource() {
+            var pool = new com.zaxxer.hikari.HikariDataSource();
+            pool.setPoolName("crm051-owned-mysql"); pool.setDataSource(new BoundSource());
+            pool.setMaximumPoolSize(2); pool.setMinimumIdle(0); pool.setConnectionTimeout(15000);
+            pool.setThreadFactory(MigrationFixtureControl::poolThread);
+            pool.setInitializationFailTimeout(1); MigrationFixtureControl.pool(pool); lastMysqlPool = pool;
+            return pool;
+        }
+        @Bean org.springframework.boot.ApplicationRunner poolFailure(org.springframework.core.env.Environment env) {
+            return args -> { if (env.getProperty("fixture.pool.fail", Boolean.class, false)) throw new IllegalStateException("CRM051_INDUCED_POOL_STARTUP_FAILURE"); };
+        }
     }
     @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
     static class H2FixtureBeans {
@@ -74,10 +94,16 @@ public class SchemaMigrationIT {
         return context(extra, false);
     }
     static ConfigurableApplicationContext context(Map<String, String> extra, boolean lateOverride) {
+        return context(extra, lateOverride, false);
+    }
+    static ConfigurableApplicationContext hikariContext(Map<String, String> extra) {
+        return context(extra, false, true);
+    }
+    private static ConfigurableApplicationContext context(Map<String, String> extra, boolean lateOverride, boolean hikari) {
         database.assertBound();
         var app = extra.containsKey("fixture.jpa.destination-key") ? new SpringApplication(GestionTotalApplication.class, FixtureBeans.class, LateCatalogOverride.class)
                 : lateOverride ? new SpringApplication(GestionTotalApplication.class, FixtureBeans.class, LateJpaOverride.class)
-                : new SpringApplication(GestionTotalApplication.class, FixtureBeans.class);
+                : new SpringApplication(GestionTotalApplication.class, hikari ? HikariMysqlFixtureBeans.class : FixtureBeans.class);
         app.addInitializers(application -> {
             MigrationFixtureControl.context(application);
             application.addBeanFactoryPostProcessor(factory -> factory.addBeanPostProcessor(new org.springframework.beans.factory.config.BeanPostProcessor() {
@@ -371,6 +397,98 @@ public class SchemaMigrationIT {
             assertEquals("validate", properties.get("hibernate.hbm2ddl.auto"));
             assertNull(properties.get("hibernate.default_catalog")); assertNull(properties.get("hibernate.default_schema"));
         }
+    }
+    @Test @Order(14) void hikariMysqlJpaRoundtripPreservesTemporalUuidOrdinalAndNullValues() throws Exception {
+        reset();
+        var instant = java.time.Instant.parse("2026-01-02T03:04:05.123456Z");
+        var local = java.time.LocalDateTime.parse("2026-02-03T04:05:06.123456");
+        var birth = java.util.Date.from(java.time.Instant.parse("2000-02-03T12:34:56.123Z"));
+        com.zaxxer.hikari.HikariDataSource pool;
+        EntityManagerFactory factory;
+        var observation = new LinkedHashMap<String, Object>();
+        try (var app = hikariContext(Map.of())) {
+            pool = app.getBean(com.zaxxer.hikari.HikariDataSource.class); factory = app.getBean(EntityManagerFactory.class);
+            assertFalse(pool.isClosed()); assertTrue(factory.isOpen());
+            assertEquals("validate", factory.getProperties().get("hibernate.hbm2ddl.auto"));
+            assertSame(pool, app.getBean(Flyway.class).getConfiguration().getDataSource());
+            try (var em = factory.createEntityManager()) {
+                var transaction = em.getTransaction(); transaction.begin();
+                try {
+                    var user = com.Guimero.GestionTotal.Entities.User.builder().name("Roundtrip").lastname("Fixture")
+                            .username("roundtrip").email("roundtrip@example.test").password("synthetic-no-login").build();
+                    em.persist(user);
+                    var client = com.Guimero.GestionTotal.Entities.Client.builder().name("Roundtrip").lastname("Fixture")
+                            .email("roundtrip-client@example.test").dni("87654321").dateOfBirth(birth).createdAt(local)
+                            .responsibleUser(user).status(com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum.ACTIVE)
+                            .phone(null).company(null).enabled(null).build();
+                    em.persist(client);
+                    var token = new com.Guimero.GestionTotal.Entities.EmailVerificationToken();
+                    token.setUser(user); token.setTokenHash("c".repeat(64)); token.setCreatedAt(instant);
+                    token.setExpiresAt(instant.plusSeconds(3600)); token.setConsumedAt(null); em.persist(token);
+                    var clientId = client.getId(); var userId = user.getId(); var tokenId = token.getId();
+                    assertNotNull(clientId); assertNotNull(userId); assertNotNull(tokenId);
+                    em.flush(); em.clear();
+                    var loaded = em.find(com.Guimero.GestionTotal.Entities.Client.class, clientId);
+                    assertNotSame(client, loaded); assertEquals(clientId, loaded.getId()); assertEquals(userId, loaded.getResponsibleUser().getId());
+                    assertEquals(birth.getTime(), loaded.getDateOfBirth().getTime()); assertEquals(local, loaded.getCreatedAt());
+                    assertEquals(com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum.ACTIVE, loaded.getStatus());
+                    assertNull(loaded.getPhone()); assertNull(loaded.getCompany()); assertNull(loaded.getEnabled());
+                    var loadedToken = em.find(com.Guimero.GestionTotal.Entities.EmailVerificationToken.class, tokenId);
+                    assertNotSame(token, loadedToken); assertEquals(tokenId, loadedToken.getId()); assertEquals(userId, loadedToken.getUser().getId());
+                    assertEquals(instant, loadedToken.getCreatedAt()); assertEquals(instant.plusSeconds(3600), loadedToken.getExpiresAt()); assertNull(loadedToken.getConsumedAt());
+                    for (var status : com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum.values()) {
+                        loaded.setStatus(status); em.flush(); em.clear();
+                        loaded = em.find(com.Guimero.GestionTotal.Entities.Client.class, clientId); assertEquals(status, loaded.getStatus());
+                        Number ordinal = (Number) em.createNativeQuery("SELECT status FROM clientes WHERE id=:id").setParameter("id", clientId).getSingleResult();
+                        assertEquals(status.ordinal(), ordinal.intValue());
+                    }
+                    loaded.setStatus(null);
+                    loadedToken = em.find(com.Guimero.GestionTotal.Entities.EmailVerificationToken.class, tokenId); loadedToken.setConsumedAt(instant.plusSeconds(60));
+                    em.flush(); em.clear();
+                    assertNull(em.find(com.Guimero.GestionTotal.Entities.Client.class, clientId).getStatus());
+                    assertEquals(instant.plusSeconds(60), em.find(com.Guimero.GestionTotal.Entities.EmailVerificationToken.class, tokenId).getConsumedAt());
+                    transaction.commit(); em.clear();
+                    observation.put("ids", Map.of("client", clientId.toString(), "user", userId.toString(), "token", tokenId.toString()));
+                    try (var connection = pool.getConnection(); var statement = connection.createStatement(); var rs = statement.executeQuery(
+                            "SELECT VERSION(),DATABASE(),@@server_uuid,@@global.time_zone,@@session.time_zone,@@system_time_zone,"
+                                    + "HEX(c.id),DATE_FORMAT(c.dateOfBirth,'%Y-%m-%d %H:%i:%s.%f'),DATE_FORMAT(c.createdAt,'%Y-%m-%d %H:%i:%s.%f'),"
+                                    + "DATE_FORMAT(t.createdAt,'%Y-%m-%d %H:%i:%s.%f'),DATE_FORMAT(t.expiresAt,'%Y-%m-%d %H:%i:%s.%f'),"
+                                    + "DATE_FORMAT(t.consumedAt,'%Y-%m-%d %H:%i:%s.%f'),c.status IS NULL,c.enabled IS NULL,c.company_id IS NULL,c.phone IS NULL "
+                                    + "FROM clientes c JOIN email_verification_tokens t ON t.user_id=c.responsible_user_id")) {
+                        assertTrue(rs.next()); assertEquals("8.0.36", rs.getString(1)); assertEquals(database.getDatabaseName(), rs.getString(2));
+                        assertEquals(clientId.toString().replace("-", "").toUpperCase(Locale.ROOT), rs.getString(7));
+                        assertEquals("2026-02-03 04:05:06.123456", rs.getString(9));
+                        for (int column = 13; column <= 16; column++) assertTrue(rs.getBoolean(column));
+                        var sql = new LinkedHashMap<String, String>();
+                        for (int column = 1; column <= 16; column++) sql.put(rs.getMetaData().getColumnLabel(column), rs.getString(column));
+                        observation.put("sql", sql); assertFalse(rs.next());
+                    }
+                } catch (Throwable error) { if (transaction.isActive()) transaction.rollback(); throw error; }
+            }
+            observation.put("runtime", Map.of("java", Runtime.version().toString(), "jvmZone", java.time.ZoneId.systemDefault().toString(),
+                    "userTimezone", System.getProperty("user.timezone", "unset"), "hibernateJdbcTimezone", String.valueOf(factory.getProperties().get("hibernate.jdbc.time_zone")),
+                    "inputDateEpochMillis", birth.getTime(), "inputInstant", instant.toString(), "inputLocalDateTime", local.toString()));
+            assertEquals(0, pool.getHikariPoolMXBean().getActiveConnections());
+            observation.put("pool", Map.of("name", pool.getPoolName(), "active", pool.getHikariPoolMXBean().getActiveConnections(),
+                    "physical", pool.getHikariPoolMXBean().getTotalConnections(), "maximum", pool.getMaximumPoolSize()));
+            assertTrue(pool.getHikariPoolMXBean().getTotalConnections() > 0);
+        }
+        assertTrue(pool.isClosed()); assertFalse(factory.isOpen()); assertTrue(MigrationFixtureControl.awaitPoolThreads());
+        assertEquals(0, MigrationFixtureControl.state().get("openConnections"));
+        observation.put("closedBeforeDatabase", true);
+        new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(report.resolve("hikari-jpa-roundtrip.json").toFile(), observation);
+        try (var connection = database.connect()) { CheckedMysqlMigration.verify(connection, 2); }
+    }
+    @Test @Order(15) void hikariMysqlStartupFailureClosesPoolAndContextBeforeDatabase() throws Exception {
+        var before = Map.of("schema", capture(), "history", optionalHistory(), "data", data());
+        RuntimeException failure = assertThrows(RuntimeException.class, () -> hikariContext(Map.of("fixture.pool.fail", "true")));
+        assertTrue(hasCause(failure, "CRM051_INDUCED_POOL_STARTUP_FAILURE"));
+        assertNotNull(lastMysqlPool); assertTrue(lastMysqlPool.isClosed()); assertTrue(MigrationFixtureControl.awaitPoolThreads());
+        assertEquals(0, MigrationFixtureControl.state().get("openConnections"));
+        assertEquals(0L, MigrationFixtureControl.state().get("activeContexts"));
+        var after = Map.of("schema", capture(), "history", optionalHistory(), "data", data()); assertEquals(before, after);
+        new ObjectMapper().writerWithDefaultPrettyPrinter().writeValue(report.resolve("hikari-startup-failure.json").toFile(),
+                Map.of("before", before, "after", after, "poolClosed", lastMysqlPool.isClosed(), "databaseStillBound", true));
     }
     static boolean hasCause(Throwable error, String message) {
         for (Throwable t = error; t != null; t = t.getCause()) if (String.valueOf(t.getMessage()).contains(message)) return true;

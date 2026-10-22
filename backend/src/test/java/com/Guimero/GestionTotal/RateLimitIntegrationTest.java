@@ -53,11 +53,20 @@ public class RateLimitIntegrationTest {
         }
         var captor = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mail, times(2)).send(captor.capture());
+        assertEquals(java.util.Set.of(publicEmail, adminEmail), captor.getAllValues().stream()
+                .map(message -> message.getTo()[0]).collect(java.util.stream.Collectors.toSet()));
         for (var message : captor.getAllValues()) {
             String raw = message.getText().split("token=", 2)[1].split("\\s", 2)[0];
             mvc.perform(post("/api/auth/verify-email").contentType("application/json").content("{\"token\":\"" + raw + "\"}"))
                     .andExpect(status().isOk());
             assertTrue(users.findByEmail(message.getTo()[0]).orElseThrow().getEmailVerified());
+            var confirmedVersion = users.findByEmail(message.getTo()[0]).orElseThrow().getUpdatedAt();
+            mvc.perform(post("/api/auth/verify-email").contentType("application/json").content("{\"token\":\"" + raw + "\"}"))
+                    .andExpect(status().isOk());
+            assertEquals(confirmedVersion, users.findByEmail(message.getTo()[0]).orElseThrow().getUpdatedAt());
+            mvc.perform(post("/api/auth/login/").contentType("application/json")
+                            .content("{\"email\":\"" + message.getTo()[0] + "\",\"password\":\"secret123\"}"))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.role").value("USER"));
         }
         mvc.perform(post("/api/users").with(user("user").roles("USER"))
                         .contentType("application/json").content(payload("blocked" + suffix, "blocked" + suffix + "@example.test")))
@@ -86,6 +95,15 @@ public class RateLimitIntegrationTest {
         mvc.perform(get("/actuator/metrics")).andExpect(status().isUnauthorized());
         mvc.perform(get("/actuator/metrics").with(user("user").roles("USER"))).andExpect(status().isForbidden());
         mvc.perform(get("/actuator/metrics").with(user("admin").roles("ADMIN"))).andExpect(status().isOk());
+        String detail = "/actuator/metrics/crm.rate.limit.responses";
+        mvc.perform(get(detail)).andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
+        for (String actor : new String[]{"user-a", "user-b"})
+            mvc.perform(get(detail).with(user(actor).roles("USER"))).andExpect(status().isForbidden())
+                    .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
+        mvc.perform(get(detail).with(user("admin").roles("ADMIN"))).andExpect(status().isOk())
+                .andExpect(jsonPath("$.name").value("crm.rate.limit.responses"));
+        mvc.perform(get("/actuator/metrics/no.such.metric").with(user("admin").roles("ADMIN")))
+                .andExpect(status().isNotFound());
     }
 
     @Test void admittedTransactionRollsBackWhenPersistenceFails() {
@@ -101,6 +119,6 @@ public class RateLimitIntegrationTest {
     }
 
     private String payload(String username, String email) {
-        return "{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"username\":\"" + username + "\",\"email\":\"" + email + "\",\"password\":\"secret123\"}";
+        return "{\"name\":\"Ana\",\"lastname\":\"Gomez\",\"username\":\"" + username + "\",\"email\":\"" + email + "\",\"password\":\"secret123\",\"role\":\"ADMIN\",\"enabled\":false,\"emailVerified\":true}";
     }
 }

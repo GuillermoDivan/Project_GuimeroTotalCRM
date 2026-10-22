@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { options, privacyRuntimeCases, validatePrivacyTranscript, sealPrivacyLayer } from './qa.mjs';
+import { options, privacyDockerConfig, privacyRuntimeCases, validatePrivacyTranscript, sealPrivacyLayer } from './qa.mjs';
+import { validateDockerSelection } from './qa-docker.mjs';
 import { requireRunnerPhase, BROWSER_FIXTURES_PAUSED, FIXTURE_PHASE } from './qa-process-ownership.mjs';
 import { parseIdentity } from './qa-runtime.mjs';
 
@@ -19,6 +20,29 @@ test('privacy selection is explicit and does not unhold mysql/browser/all', () =
   assert.equal(FIXTURE_PHASE, 'backend-default'); assert.equal(BROWSER_FIXTURES_PAUSED, true);
   for (const layer of ['mysql-it', 'e2e-h2', 'frontend', 'all']) assert.throws(() => requireRunnerPhase(layer));
   for (const flag of ['-DskipTests', '--spring-profile', '--downloads', '--selector']) assert.throws(() => options(['privacy-backend', flag]));
+});
+test('privacy selects IPv4 before binding without mutating config or the local daemon endpoint', async () => {
+  for (const dockerHostAlias of [undefined, 'localhost', '127.0.0.1']) {
+    const config = Object.freeze({ command: 'privacy-backend', javaHome: 'fixture-jdk', dockerApi: '1.44', dockerHostAlias });
+    const selectedConfig = privacyDockerConfig(config);
+    assert.notEqual(selectedConfig, config);
+    assert.deepEqual(selectedConfig, { ...config, dockerHostAlias: '127.0.0.1' });
+    assert.equal(config.dockerHostAlias, dockerHostAlias);
+    for (const endpoint of ['npipe:////./pipe/docker_engine', 'tcp://localhost:2375', 'tcp://127.0.0.1:2375']) {
+      const selected = await validateDockerSelection(endpoint, { hostAlias: selectedConfig.dockerHostAlias,
+        gateway: 'unused-fixture-gateway', resolve: () => { throw new Error('DNS must not run'); } });
+      assert.equal(selected.endpoint, endpoint);
+      assert.equal(selected.routeHost, '127.0.0.1');
+    }
+  }
+  const config = Object.freeze({ command: 'privacy-backend', dockerSocket: '/fixture/host-docker.sock' });
+  assert.deepEqual(privacyDockerConfig(config), { ...config, dockerHostAlias: '127.0.0.1' });
+});
+test('privacy route admission rejects IPv6, gateways and non-local aliases rather than replacing them', () => {
+  for (const dockerHostAlias of ['::1', '[::1]', '::ffff:127.0.0.1', '127.0.0.2', '0.0.0.0', '192.168.65.254',
+    'host.docker.internal', 'gateway.docker.internal', 'sentinel.example', 'LOCALHOST', 'localhost.', '127.0.0.1:3306', '', 127, null]) {
+    assert.throws(() => privacyDockerConfig({ dockerHostAlias }), /PRIVACY_LOOPBACK_ROUTE_REQUIRED/);
+  }
 });
 test('REAL manifest is closed ten identities, not the unit regression namespace', () => {
   assert.ok(Object.isFrozen(privacyRuntimeCases) && privacyRuntimeCases.length === 10 && new Set(privacyRuntimeCases).size === 10);
