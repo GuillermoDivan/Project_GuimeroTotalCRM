@@ -563,7 +563,7 @@ public final class DiagnosticPrivacyRuntimeIT {
             require(sql.uniqueFailures() == 1);
         }
         void r09OtherMissingResources(UUID client) throws Exception {
-            // R09-OTHER-404: three missing resources, two rejected task references, one legitimate task creation.
+            // R09-OTHER-404: three missing resources, two rejected creates, one legitimate task, one rejected update.
             UUID missing = UUID.randomUUID(); registry.register(Kind.BODY, missing.toString());
             var tasks = context.getBean(TaskRepository.class);
             require(!context.getBean(UserRepository.class).existsById(missing) && !tasks.existsById(missing)
@@ -598,6 +598,14 @@ public final class DiagnosticPrivacyRuntimeIT {
                     && persisted.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING
                     && persisted.getClient().getId().equals(client) && persisted.getAssignedUser().getId().toString().equals(body.get("assignedUserId"))
                     && smtp.noPendingAttempts());
+
+            // Mapping changes precede assignee lookup; compare fresh scalar projections for net rollback, not this entity.
+            String updatedTitle = "Updated-" + title, updatedDescription = "Updated-" + description;
+            registry.register(Kind.BODY, updatedTitle); registry.register(Kind.BODY, updatedDescription);
+            var update = Map.of("title", updatedTitle, "description", updatedDescription,
+                    "dueDate", LocalDate.parse(body.get("dueDate")).plusDays(1).toString(), "status", "IN_PROGRESS", "enabled", false,
+                    "clientId", client.toString(), "assignedUserId", missing.toString());
+            rejectedWithoutWrites(() -> notFound(http("PUT", "/api/tasks/" + persisted.getId(), update, adminTokens.access(), 404), "Usuario no encontrado"));
         }
         void notFound(JsonNode response, String message) {
             var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);

@@ -111,8 +111,10 @@ test('REAL manifest is closed ten identities, not the unit regression namespace'
   assert.ok(privacyRuntimeCases.every((id, i) => id === `REAL-R${String(i + 1).padStart(2, '0')}`));
 });
 test('pure transcript accepts fixed complete metadata, not a claim of actual runtime execution', () => {
-  const report = validatePrivacyTranscript(transcript(), '', run);
-  assert.ok(report.tests === 10 && report.requests === 29 && report.cases.length === 10);
+  for (const requests of [29, 64]) {
+    const report = validatePrivacyTranscript(transcript().replace('requests=29', `requests=${requests}`), '', run);
+    assert.ok(report.tests === 10 && report.requests === requests && report.cases.length === 10);
+  }
 });
 test('transcript refuses missing duplicate failed cases, stderr, premature close and quota65', () => {
   const valid = transcript();
