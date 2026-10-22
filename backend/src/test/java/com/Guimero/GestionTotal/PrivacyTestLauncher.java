@@ -81,6 +81,11 @@ public final class PrivacyTestLauncher {
             for (int i = 0; i < METHODS.size(); i++) list.add(new Selection("D%02d".formatted(i + 1), PrivacyCanaryTest.class.getName(), METHODS.get(i)));
             return List.copyOf(list);
         }
+        if (mode.equals("not-found")) return List.of(
+                new Selection("A19", "com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest", "a19MissingCompany"),
+                new Selection("A20", "com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest", "a20MissingClient"),
+                new Selection("A21", "com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest", "a21MissingResponsible"),
+                new Selection("A22", "com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest", "a22MissingCompanyReference"));
         boolean perimeter = mode.equals("perimeter-config") || mode.equals("perimeter-mvc") || mode.equals("perimeter-body-unit") || mode.equals("perimeter-policy-mvc") || isWire(mode);
         if (!perimeter && !Set.of("auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics").contains(mode)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
         try (var stream = PrivacyTestLauncher.class.getResourceAsStream("/privacy-selectors.json")) {
@@ -201,7 +206,7 @@ public final class PrivacyTestLauncher {
             capture.installSystemStreams();
             if (args.length > 1) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
             String requested = args.length == 0 ? "detector" : args[0];
-            if (!Set.of("detector", "auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics", "perimeter-config", "perimeter-mvc", "perimeter-body-unit", "perimeter-policy-mvc", "perimeter-body-wire", "perimeter-replay-wire", "perimeter-contract-wire", "perimeter-contract-edge", "perimeter-lifecycle").contains(requested)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
+            if (!Set.of("detector", "auth-mail", "regression", "conflicts", "not-found", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics", "perimeter-config", "perimeter-mvc", "perimeter-body-unit", "perimeter-policy-mvc", "perimeter-body-wire", "perimeter-replay-wire", "perimeter-contract-wire", "perimeter-contract-edge", "perimeter-lifecycle").contains(requested)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
             if (requested.startsWith("perimeter-")) PrivacyCase.require("classpath:/application.properties".equals(System.getProperty("spring.config.location")));
             mode = requested; selections = manifest(mode);
             QaBoundary.requireFixtureLayer("default");

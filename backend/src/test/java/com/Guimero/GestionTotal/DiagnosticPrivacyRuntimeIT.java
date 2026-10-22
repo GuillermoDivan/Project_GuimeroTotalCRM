@@ -444,8 +444,33 @@ public final class DiagnosticPrivacyRuntimeIT {
             http("GET", "/api/users/" + other, null, adminTokens.access(), 200);
             http("POST", "/api/users", registration(person()), publicTokens.access(), 403); require(smtp.noPendingAttempts());
             var company = r09BusinessConflicts(true, null);
-            r09BusinessConflicts(false, company);
+            var client = r09BusinessConflicts(false, company);
+            r09MissingBusinessResources(company, client);
             r09SqlForeignKey();
+        }
+        void notFound(JsonNode response, String message) {
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(response.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                    && response.path("status").isIntegralNumber() && response.path("status").intValue() == 404
+                    && response.path("code").isTextual() && response.path("code").asText().equals("RESOURCE_NOT_FOUND")
+                    && response.path("message").isTextual() && response.path("message").asText().equals(message)
+                    && response.path("errors").isObject() && response.path("errors").isEmpty());
+        }
+        void r09MissingBusinessResources(UUID company, UUID client) throws Exception {
+            // R09-BUSINESS-404: missing identifiers in URL/body are canaries, not diagnostic message content.
+            UUID missing = UUID.randomUUID(); registry.register(Kind.BODY, missing.toString());
+            require(!context.getBean(CompanyRepository.class).existsById(missing)
+                    && !context.getBean(ClientRepository.class).existsById(missing)
+                    && !context.getBean(UserRepository.class).existsById(missing));
+            rejectedWithoutWrites(() -> notFound(http("GET", "/api/companies/" + missing, null, adminTokens.access(), 404), "Empresa no encontrada"));
+            rejectedWithoutWrites(() -> notFound(http("GET", "/api/clients/" + missing, null, adminTokens.access(), 404), "Cliente no encontrado"));
+            for (String reference : List.of("responsibleUserId", "companyId")) {
+                var create = businessData(false, company); var update = businessUpdate(businessData(false, company), false);
+                create.put(reference, missing.toString()); update.put(reference, missing.toString());
+                String message = reference.equals("responsibleUserId") ? "Usuario responsable no encontrado" : "Empresa no encontrada";
+                rejectedWithoutWrites(() -> notFound(http("POST", "/api/clients", create, adminTokens.access(), 404), message));
+                rejectedWithoutWrites(() -> notFound(http("PUT", "/api/clients/" + client, update, adminTokens.access(), 404), message));
+            }
         }
         Map<String, Object> businessData(boolean company, UUID companyId) {
             String digits = Long.toString(10_000_000L + Math.floorMod(UUID.randomUUID().getLeastSignificantBits(), 90_000_000L));

@@ -198,6 +198,60 @@ public class DiagnosticPrivacyTest {
     }
     @Test void a11DuplicateEmail() throws Exception { conflict(true); }
     @Test void a12DuplicateUsername() throws Exception { conflict(false); }
+    @Test void a19MissingCompany() throws Exception { missingBusinessResource(true); }
+    @Test void a20MissingClient() throws Exception { missingBusinessResource(false); }
+    private void missingBusinessResource(boolean company) throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var companies = mock(CompanyRepository.class); var clients = mock(ClientRepository.class); var auth = mock(AuthService.class);
+        if (company) {
+            var mapper = mock(CompanyMapper.class); var service = new CompanyService(companies, clients, mapper, auth);
+            when(companies.findById(missing)).thenReturn(Optional.empty());
+            notFound(() -> service.getById(missing), "Empresa no encontrada");
+            notFound(() -> service.update(missing, new UpdateCompanyDTO("Empresa", "20123456781", c.email, "1234567890", true)), "Empresa no encontrada");
+            notFound(() -> service.delete(missing, false), "Empresa no encontrada");
+            verify(companies, times(3)).findById(missing); verify(companies, never()).save(any()); verify(companies, never()).delete(any());
+            verifyNoInteractions(mapper, clients);
+        } else {
+            var users = mock(UserRepository.class); var tasks = mock(TaskRepository.class); var mapper = mock(ClientMapper.class);
+            var service = new ClientService(clients, companies, users, tasks, mapper, auth);
+            when(clients.findById(missing)).thenReturn(Optional.empty());
+            notFound(() -> service.getById(missing), "Cliente no encontrado");
+            notFound(() -> service.update(missing, new UpdateClientDTO("Persona", "Prueba", c.email, "12345678", new Date(0), "1234567890", null,
+                    com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum.LEAD, true, UUID.randomUUID())), "Cliente no encontrado");
+            notFound(() -> service.delete(missing, false), "Cliente no encontrado");
+            verify(clients, times(3)).findById(missing); verify(clients, never()).save(any()); verify(clients, never()).delete(any());
+            verifyNoInteractions(mapper, companies, users, tasks);
+        }
+    }
+    @Test void a21MissingResponsible() throws Exception { missingBusinessReference(true); }
+    @Test void a22MissingCompanyReference() throws Exception { missingBusinessReference(false); }
+    private void missingBusinessReference(boolean responsible) throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var clients = mock(ClientRepository.class); var companies = mock(CompanyRepository.class); var users = mock(UserRepository.class);
+        var tasks = mock(TaskRepository.class); var mapper = mock(ClientMapper.class); var auth = mock(AuthService.class);
+        var service = new ClientService(clients, companies, users, tasks, mapper, auth);
+        var existing = new Client(); existing.setId(UUID.randomUUID()); existing.setEnabled(true);
+        var create = new CreateClientDTO("Persona", "Prueba", c.email, "12345678", new Date(0), "1234567890",
+                responsible ? null : missing, responsible ? missing : UUID.randomUUID());
+        var update = new UpdateClientDTO(create.name(), create.lastname(), create.email(), create.dni(), create.dateOfBirth(), create.phone(),
+                create.companyId(), com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum.LEAD, true, create.responsibleUserId());
+        when(mapper.toEntity(create)).thenReturn(new Client()); when(clients.findById(existing.getId())).thenReturn(Optional.of(existing));
+        when(mapper.updateEntity(update, existing)).thenReturn(existing);
+        if (responsible) when(users.findById(missing)).thenReturn(Optional.empty());
+        else when(companies.findById(missing)).thenReturn(Optional.empty());
+        String message = responsible ? "Usuario responsable no encontrado" : "Empresa no encontrada";
+        notFound(() -> service.create(create), message); notFound(() -> service.update(existing.getId(), update), message);
+        verify(clients, never()).save(any()); verify(clients, never()).delete(any()); verify(mapper, never()).toResponseDTO(any());
+        verifyNoInteractions(tasks);
+        if (responsible) { verify(users, times(2)).findById(missing); verifyNoInteractions(companies); }
+        else { verify(companies, times(2)).findById(missing); verifyNoInteractions(users); }
+    }
+    private void notFound(org.junit.jupiter.api.function.Executable action, String expected) throws Exception {
+        var exception = expect(jakarta.persistence.EntityNotFoundException.class, action);
+        var error = advice.handleNotFound(exception); c.diagnostic(error);
+        require(error.status() == 404 && error.code().equals("RESOURCE_NOT_FOUND") && error.errors().isEmpty()
+                && error.message().startsWith(expected)); // Original canary capture rejects an appended identifier.
+    }
     @Test void a13Malformed() throws Exception {
         var request = new MockHttpServletRequest(); request.setContent((c.body + c.password).getBytes(StandardCharsets.UTF_8));
         var malformed = new org.springframework.http.converter.HttpMessageNotReadableException(c.body, new IllegalArgumentException(c.password), new org.springframework.http.server.ServletServerHttpRequest(request));

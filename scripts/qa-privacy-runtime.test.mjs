@@ -4,6 +4,8 @@ import { options, privacyDockerConfig, privacyRuntimeCases, validatePrivacyTrans
 import { validateDockerSelection } from './qa-docker.mjs';
 import { requireRunnerPhase, BROWSER_FIXTURES_PAUSED, FIXTURE_PHASE } from './qa-process-ownership.mjs';
 import { parseIdentity } from './qa-runtime.mjs';
+import { detector, notFoundEntries } from './qa-privacy.mjs';
+import { readFile } from 'node:fs/promises';
 
 const run = 'pure-preview';
 const control = phase => `CRM_QA_CONTROL run=${run} resource=pure-capability controlHash=${'a'.repeat(64)} receiver=1 phase=${phase}`;
@@ -15,6 +17,16 @@ const transcript = () => [control('BOUND'),
   ...privacyRuntimeCases.map(id => `CRM_QA_PRIVACY_CASE run=${run} id=${id} result=PASS`), control('CLOSED'),
   `CRM_QA_PRIVACY_END run=${run} tests=10 passed=10 requests=29 capture=SAFE closed=true result=PASS`].join('\n');
 
+test('not-found selects four fixed methods and preserves existing inventories', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../backend/src/test/resources/privacy-selectors.json', import.meta.url), 'utf8'));
+  const entries = notFoundEntries();
+  assert.deepEqual(entries.map(entry => entry.id), ['A19', 'A20', 'A21', 'A22']);
+  assert.deepEqual(entries.map(entry => entry.method), ['a19MissingCompany', 'a20MissingClient', 'a21MissingResponsible', 'a22MissingCompanyReference']);
+  assert.ok(entries.every(entry => entry.className === 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest'));
+  assert.deepEqual(manifest['not-found'], entries);
+  assert.equal(manifest['auth-mail'].length, 24); assert.equal(manifest['runtime-admission'].length, 8);
+  await assert.rejects(detector('unused-fixture-jdk', 'not-found-extra'), /CLOSED_SELECTOR_ONLY/);
+});
 test('privacy selection is explicit and does not unhold mysql/browser/all', () => {
   assert.equal(options(['privacy-backend']).command, 'privacy-backend'); requireRunnerPhase('privacy-backend');
   assert.equal(FIXTURE_PHASE, 'backend-default'); assert.equal(BROWSER_FIXTURES_PAUSED, true);

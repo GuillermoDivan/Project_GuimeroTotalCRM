@@ -108,14 +108,14 @@ public class ClientService implements IClientService {
         return clientRepository.findById(id)
                 .filter(client -> authService.isCurrentUserAdmin() || Boolean.TRUE.equals(client.getEnabled()))
                 .orElseThrow(() ->
-                new EntityNotFoundException("Cliente no encontrado con id: " + id));
+                new EntityNotFoundException("Cliente no encontrado"));
     }
 
     private User getResponsibleUser(UUID id) {
         return userRepository.findById(id)
                 .filter(user -> Boolean.TRUE.equals(user.getEnabled()))
                 .orElseThrow(() ->
-                new EntityNotFoundException("Usuario responsable no encontrado con id: " + id));
+                new EntityNotFoundException("Usuario responsable no encontrado"));
     }
 
     private Company getCompany(UUID id) {
@@ -126,7 +126,7 @@ public class ClientService implements IClientService {
         return companyRepository.findById(id)
                 .filter(company -> Boolean.TRUE.equals(company.getEnabled()))
                 .orElseThrow(() ->
-                new EntityNotFoundException("Empresa no encontrada con id: " + id));
+                new EntityNotFoundException("Empresa no encontrada"));
     }
 
     private void validateUniqueFields(

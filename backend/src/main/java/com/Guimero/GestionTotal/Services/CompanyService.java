@@ -101,7 +101,7 @@ public class CompanyService implements ICompanyService {
         return companyRepository.findById(id)
                 .filter(company -> authService.isCurrentUserAdmin() || Boolean.TRUE.equals(company.getEnabled()))
                 .orElseThrow(() ->
-                new EntityNotFoundException("Empresa no encontrada con id: " + id));
+                new EntityNotFoundException("Empresa no encontrada"));
     }
 
     private void validateUniqueFields(String email, String cuit, UUID currentId) {

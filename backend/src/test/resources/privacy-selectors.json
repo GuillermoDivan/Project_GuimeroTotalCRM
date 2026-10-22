@@ -67,6 +67,12 @@
     {"id":"P23","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p23MetricsOptionsPrecedence"},
     {"id":"P24","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p24SecureHeaderFlag"}
   ],
+  "not-found": [
+    {"id":"A19","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a19MissingCompany"},
+    {"id":"A20","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a20MissingClient"},
+    {"id":"A21","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a21MissingResponsible"},
+    {"id":"A22","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a22MissingCompanyReference"}
+  ],
   "auth-mail": [
     {"id":"A01","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a01LoginValid"},
     {"id":"A02","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a02CredentialsFailure"},
