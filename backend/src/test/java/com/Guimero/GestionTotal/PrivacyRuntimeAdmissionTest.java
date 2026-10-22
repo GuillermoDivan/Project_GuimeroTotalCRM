@@ -175,12 +175,12 @@ public class PrivacyRuntimeAdmissionTest {
         String source = "org.hibernate.engine.jdbc.spi.SqlExceptionHelper", metadata = "SQL Error: 1451, SQLState: 23000";
         counter.observe("unrelated", metadata); counter.observe(source, "SQL Error: 1062, SQLState: 23000");
         counter.observe(source, "SQL Error: 1451, SQLState: 99999"); counter.observe(source, metadata + " extra");
-        counter.observe(null, null); require(counter.foreignKeyFailures() == 0);
+        counter.observe(null, null); require(counter.foreignKeyFailures() == 0 && counter.uniqueFailures() == 1);
         // Pure control through the original Logback capture, not evidence of a real SQL failure.
         var capture = new PrivacyLogCapture((name, event) -> counter.observe(name, event.getFormattedMessage()));
         try {
             require(capture.installed()); org.slf4j.LoggerFactory.getLogger(source).warn(metadata);
-            require(counter.foreignKeyFailures() == 1);
+            require(counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1);
         } finally { capture.close(); }
         require(capture.evaluate(c.registry).state() == PrivacyCanaries.State.CLEAN);
     }

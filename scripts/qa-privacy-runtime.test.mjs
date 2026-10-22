@@ -4,7 +4,7 @@ import { options, privacyDockerConfig, privacyRuntimeCases, validatePrivacyTrans
 import { validateDockerSelection } from './qa-docker.mjs';
 import { requireRunnerPhase, BROWSER_FIXTURES_PAUSED, FIXTURE_PHASE } from './qa-process-ownership.mjs';
 import { parseIdentity } from './qa-runtime.mjs';
-import { detector, notFoundEntries, otherNotFoundEntries } from './qa-privacy.mjs';
+import { detector, notFoundEntries, otherNotFoundEntries, sqlErrorEntries } from './qa-privacy.mjs';
 import { readFile } from 'node:fs/promises';
 
 const run = 'pure-preview';
@@ -36,6 +36,16 @@ test('other-not-found fixes five methods without expanding prior selections', as
   assert.deepEqual(manifest['other-not-found'], entries); assert.deepEqual(manifest['not-found'], notFoundEntries());
   assert.equal(manifest['auth-mail'].length, 24); assert.equal(manifest['runtime-admission'].length, 8);
   await assert.rejects(detector('unused-fixture-jdk', 'other-not-found-extra'), /CLOSED_SELECTOR_ONLY/);
+});
+test('SQL diagnostics selects three fixed component methods without expanding runtime cases', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../backend/src/test/resources/privacy-selectors.json', import.meta.url), 'utf8'));
+  const entries = sqlErrorEntries();
+  assert.deepEqual(entries.map(entry => entry.id), ['S01', 'S02', 'S03']);
+  assert.deepEqual(entries.map(entry => entry.method), ['s01SqlExceptionOriginals', 's02SqlConversionAndWarnings', 's03SqlMetadataAndWarningBoundaries']);
+  assert.ok(entries.every(entry => entry.className === 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest'));
+  assert.deepEqual(manifest['sql-errors'], entries); assert.deepEqual(manifest['not-found'], notFoundEntries());
+  assert.deepEqual(manifest['other-not-found'], otherNotFoundEntries()); assert.equal(privacyRuntimeCases.length, 10);
+  await assert.rejects(detector('unused-fixture-jdk', 'sql-errors-extra'), /CLOSED_SELECTOR_ONLY/);
 });
 test('privacy selection is explicit and does not unhold mysql/browser/all', () => {
   assert.equal(options(['privacy-backend']).command, 'privacy-backend'); requireRunnerPhase('privacy-backend');

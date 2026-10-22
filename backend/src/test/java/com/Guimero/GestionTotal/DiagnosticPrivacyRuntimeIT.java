@@ -448,7 +448,36 @@ public final class DiagnosticPrivacyRuntimeIT {
             var client = r09BusinessConflicts(false, company);
             r09MissingBusinessResources(company, client);
             r09OtherMissingResources(client);
+            r09SqlUnique();
             r09SqlForeignKey();
+        }
+        void r09SqlUnique() throws Exception {
+            // R09-SQL-1062: real repository/JPA/MySQL, deliberately below the service precheck; no HTTP race claim.
+            var helper = context.getBean(jakarta.persistence.EntityManagerFactory.class)
+                    .unwrap(org.hibernate.engine.spi.SessionFactoryImplementor.class).getJdbcServices().getSqlExceptionHelper();
+            require(helper.getClass().getName().equals("com.Guimero.GestionTotal.Observability.SqlDiagnosticPrivacyContributor$PrivacySqlExceptionHelper")
+                    && sql.uniqueFailures() == 0);
+            var candidate = person();
+            rejectedWithoutWrites(() -> {
+                org.springframework.dao.DataIntegrityViolationException failure = null;
+                try { seed(new Person(candidate.username(), publicUser.email(), candidate.password()), RoleEnum.USER, true, true); }
+                catch (org.springframework.dao.DataIntegrityViolationException rejected) { failure = rejected; }
+                require(failure != null);
+                java.sql.SQLException databaseFailure = null;
+                var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+                for (Throwable cause = failure; cause != null && seen.size() < 16 && seen.add(cause); cause = cause.getCause()) {
+                    if (cause instanceof java.sql.SQLException error && error.getErrorCode() == 1062 && "23000".equals(error.getSQLState())) {
+                        databaseFailure = error; break;
+                    }
+                }
+                require(databaseFailure != null && databaseFailure.getMessage() != null && databaseFailure.getMessage().contains(publicUser.email()));
+                // Real exception -> direct advice -> original JSON capture. This is not an HTTP 409 assertion.
+                var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleIntegrityConflict(failure);
+                require(response.getStatusCode().value() == 409 && response.getBody() != null);
+                byte[] original = JSON.writeValueAsBytes(response.getBody()); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                businessConflict(JSON.readTree(original), "La operación entra en conflicto con datos relacionados o duplicados");
+            });
+            require(sql.uniqueFailures() == 1);
         }
         void r09OtherMissingResources(UUID client) throws Exception {
             // R09-OTHER-404: three missing resources, two rejected task references, one legitimate task creation.
@@ -654,11 +683,15 @@ public final class DiagnosticPrivacyRuntimeIT {
     /** Observes metadata after bounded original capture. Never stores a SQL statement, exception or free-text diagnostic. */
     static final class SqlDiagnostics {
         private final java.util.concurrent.atomic.AtomicInteger foreignKeys = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger unique = new java.util.concurrent.atomic.AtomicInteger();
         void observe(String source, String message) {
             if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
                     && "SQL Error: 1451, SQLState: 23000".equals(message)) foreignKeys.incrementAndGet();
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && "SQL Error: 1062, SQLState: 23000".equals(message)) unique.incrementAndGet();
         }
         int foreignKeyFailures() { return foreignKeys.get(); }
+        int uniqueFailures() { return unique.get(); }
     }
     static final class BoundedBody implements HttpResponse.BodySubscriber<String> {
         final CompletableFuture<String> result = new CompletableFuture<>(); final ByteArrayOutputStream bytes = new ByteArrayOutputStream(); Flow.Subscription subscription;
