@@ -67,6 +67,10 @@
     {"id":"P23","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p23MetricsOptionsPrecedence"},
     {"id":"P24","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p24SecureHeaderFlag"}
   ],
+  "sql-warnings": [
+    {"id":"S04","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s04DefaultSqlWarnings"},
+    {"id":"S05","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s05WarningPoliciesAndCustomHandlers"}
+  ],
   "sql-errors": [
     {"id":"S01","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s01SqlExceptionOriginals"},
     {"id":"S02","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s02SqlConversionAndWarnings"},

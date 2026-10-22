@@ -121,6 +121,7 @@ public final class DiagnosticPrivacyRuntimeIT {
             properties.put("spring.datasource.url", jdbc); properties.put("spring.datasource.username", capability.dbUser); properties.put("spring.datasource.password", capability.dbPassword);
             properties.put("spring.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver"); properties.put("spring.jpa.hibernate.ddl-auto", "create-drop");
             properties.put("spring.flyway.enabled", "false"); properties.put("spring.jpa.show-sql", "true");
+            properties.put("spring.jpa.properties.hibernate.jdbc.log.warnings", "true"); // Fixture-only: exercise the default warning producer.
             properties.put("spring.sql.init.mode", "never");
             properties.put("spring.datasource.hikari.connection-timeout", "5000"); properties.put("spring.datasource.hikari.initialization-fail-timeout", "5000");
             properties.put("spring.datasource.hikari.data-source-properties.connectTimeout", "5000"); properties.put("spring.datasource.hikari.data-source-properties.socketTimeout", "5000");
@@ -450,6 +451,29 @@ public final class DiagnosticPrivacyRuntimeIT {
             r09OtherMissingResources(client);
             r09SqlUnique();
             r09SqlForeignKey();
+            r09JdbcWarning();
+        }
+        void r09JdbcWarning() throws Exception {
+            // R09-SQL-WARNING: real JDBC/MySQL warning + direct default helper, not an HTTP/automatic-ORM warning claim.
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            var helper = factory.unwrap(org.hibernate.engine.spi.SessionFactoryImplementor.class).getJdbcServices().getSqlExceptionHelper();
+            require("true".equals(String.valueOf(factory.getProperties().get("hibernate.jdbc.log.warnings"))) && sql.warningEvents() == 0);
+            rejectedWithoutWrites(() -> {
+                active();
+                try (var connection = context.getBean(javax.sql.DataSource.class).getConnection();
+                     var statement = connection.prepareStatement("SELECT CAST(? AS UNSIGNED)")) {
+                    statement.setQueryTimeout(5); statement.setString(1, publicUser.email());
+                    try (var result = statement.executeQuery()) { require(result.next() && result.getLong(1) == 0 && !result.next()); }
+                    var original = statement.getWarnings();
+                    require(original != null && original.getErrorCode() == 1292 && original.getNextWarning() == null
+                            && original.getMessage() != null && original.getMessage().contains(publicUser.email()));
+                    sql.expectWarningState(original.getSQLState());
+                    helper.logAndClearWarnings(statement);
+                    require(statement.getWarnings() == null && sql.warningEvents() == 1
+                            && original.getMessage().contains(publicUser.email())); // Original remains in RAM, not mutated to pass capture.
+                }
+            });
+            require(sql.warningEvents() == 1);
         }
         void r09SqlUnique() throws Exception {
             // R09-SQL-1062: real repository/JPA/MySQL, deliberately below the service precheck; no HTTP race claim.
@@ -684,14 +708,23 @@ public final class DiagnosticPrivacyRuntimeIT {
     static final class SqlDiagnostics {
         private final java.util.concurrent.atomic.AtomicInteger foreignKeys = new java.util.concurrent.atomic.AtomicInteger();
         private final java.util.concurrent.atomic.AtomicInteger unique = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger warnings = new java.util.concurrent.atomic.AtomicInteger();
+        private volatile String expectedWarning;
+        void expectWarningState(String state) {
+            require(expectedWarning == null && state != null && state.matches("[A-Z0-9]{5}") && warnings.get() == 0);
+            expectedWarning = "SQL Warning Code: 1292, SQLState: " + state;
+        }
         void observe(String source, String message) {
             if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
                     && "SQL Error: 1451, SQLState: 23000".equals(message)) foreignKeys.incrementAndGet();
             if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
                     && "SQL Error: 1062, SQLState: 23000".equals(message)) unique.incrementAndGet();
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && expectedWarning != null && expectedWarning.equals(message)) warnings.incrementAndGet();
         }
         int foreignKeyFailures() { return foreignKeys.get(); }
         int uniqueFailures() { return unique.get(); }
+        int warningEvents() { return warnings.get(); }
     }
     static final class BoundedBody implements HttpResponse.BodySubscriber<String> {
         final CompletableFuture<String> result = new CompletableFuture<>(); final ByteArrayOutputStream bytes = new ByteArrayOutputStream(); Flow.Subscription subscription;

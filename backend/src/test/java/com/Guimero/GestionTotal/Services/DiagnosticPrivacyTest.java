@@ -384,6 +384,45 @@ public class DiagnosticPrivacyTest {
             verify(handler, times(2)).prepare(warning); verify(handler, times(2)).handleWarning(warning);
         });
     }
+    @Test void s04DefaultSqlWarnings() throws Exception {
+        withSqlHelper(new SqlExceptionHelper(true), helper -> {
+            var warning = new java.sql.SQLWarning(c.email, "01000", 1292);
+            warning.initCause(new java.sql.SQLException(c.password));
+            var next = new java.sql.SQLWarning(c.body, c.password, Integer.MAX_VALUE); warning.setNextWarning(next);
+            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            when(connection.getWarnings()).thenReturn(warning); when(statement.getWarnings()).thenReturn(warning);
+            var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class);
+            var level = logger.getLevel();
+            try {
+                logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+                helper.logAndClearWarnings(connection); helper.logAndClearWarnings(statement);
+                helper.handleAndClearWarnings(connection, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+                helper.handleAndClearWarnings(statement, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+            } finally { logger.setLevel(level); }
+            verify(connection, times(2)).getWarnings(); verify(statement, times(2)).getWarnings();
+            verify(connection, times(2)).clearWarnings(); verify(statement, times(2)).clearWarnings();
+            require(warning.getMessage().equals(c.email) && warning.getCause().getMessage().equals(c.password)
+                    && warning.getNextWarning() == next && next.getMessage().equals(c.body)
+                    && next.getSQLState().equals(c.password) && next.getErrorCode() == Integer.MAX_VALUE);
+        });
+    }
+    @Test void s05WarningPoliciesAndCustomHandlers() throws Exception {
+        withSqlHelper(new SqlExceptionHelper(false), helper -> {
+            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            helper.logAndClearWarnings(connection); helper.logAndClearWarnings(statement);
+            helper.handleAndClearWarnings(connection, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+            helper.handleAndClearWarnings(statement, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+            verify(connection, never()).getWarnings(); verify(statement, never()).getWarnings();
+            verify(connection, times(2)).clearWarnings(); verify(statement, times(2)).clearWarnings();
+            var warning = new java.sql.SQLWarning(c.body, "01000", 1292);
+            var custom = mock(SqlExceptionHelper.WarningHandler.class); when(custom.doProcess()).thenReturn(true);
+            helper.walkWarnings(warning, custom);
+            verify(custom).prepare(warning); verify(custom).handleWarning(warning);
+            // An explicit walk is requested regardless of the automatic logWarnings flag.
+            helper.walkWarnings(warning, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+            require(warning.getMessage().equals(c.body));
+        });
+    }
     @Test void a13Malformed() throws Exception {
         var request = new MockHttpServletRequest(); request.setContent((c.body + c.password).getBytes(StandardCharsets.UTF_8));
         var malformed = new org.springframework.http.converter.HttpMessageNotReadableException(c.body, new IllegalArgumentException(c.password), new org.springframework.http.server.ServletServerHttpRequest(request));

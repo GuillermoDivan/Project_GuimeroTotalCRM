@@ -39,6 +39,11 @@ public final class SqlDiagnosticPrivacyContributor implements ServiceContributor
     }
 
     private static final class PrivacySqlExceptionHelper extends SqlExceptionHelper {
+        private static final WarningHandler DEFAULT_DIAGNOSTICS = new WarningHandler() {
+            @Override public boolean doProcess() { return STANDARD_WARNING_HANDLER.doProcess(); }
+            @Override public void prepare(SQLWarning warning) { STANDARD_WARNING_HANDLER.prepare(projectWarning(warning)); }
+            @Override public void handleWarning(SQLWarning warning) { STANDARD_WARNING_HANDLER.handleWarning(projectWarning(warning)); }
+        };
         private final SqlExceptionHelper delegate;
         PrivacySqlExceptionHelper(SqlExceptionHelper delegate) {
             // The inherited convert methods still receive the original exception/message/SQL in RAM.
@@ -49,14 +54,24 @@ public final class SqlDiagnosticPrivacyContributor implements ServiceContributor
         @Override public SQLExceptionConverter getSqlExceptionConverter() { return delegate.getSqlExceptionConverter(); }
         @Override public void setSqlExceptionConverter(SQLExceptionConverter converter) { delegate.setSqlExceptionConverter(converter); }
 
+        private static String diagnosticState(String state) {
+            return state != null && state.length() == 5 && state.matches("[A-Z0-9]{5}") ? state : null;
+        }
+        private static int diagnosticCode(int code) { return code >= 0 && code <= 65535 ? code : 0; }
+        private static SQLWarning projectWarning(SQLWarning warning) {
+            var safe = new SQLWarning("Aviso SQL (sin diagnóstico individual)", diagnosticState(warning.getSQLState()), diagnosticCode(warning.getErrorCode()));
+            safe.setStackTrace(new StackTraceElement[0]); return safe;
+        }
+        private static WarningHandler diagnosticHandler(WarningHandler handler) {
+            return handler == STANDARD_WARNING_HANDLER ? DEFAULT_DIAGNOSTICS : handler;
+        }
+
         @Override public void logExceptions(SQLException exception, String message) {
             SQLException first = null, last = null, current = exception;
             var seen = Collections.newSetFromMap(new IdentityHashMap<SQLException, Boolean>());
             while (current != null && seen.size() < 16 && seen.add(current)) {
                 String state = current.getSQLState(); int code = current.getErrorCode();
-                var safe = new SQLException("Error SQL (sin diagnóstico individual)",
-                        state != null && state.length() == 5 && state.matches("[A-Z0-9]{5}") ? state : null,
-                        code >= 0 && code <= 65535 ? code : 0);
+                var safe = new SQLException("Error SQL (sin diagnóstico individual)", diagnosticState(state), diagnosticCode(code));
                 safe.setStackTrace(new StackTraceElement[0]);
                 if (first == null) first = safe; else last.setNextException(safe);
                 last = safe; current = current.getNextException();
@@ -67,11 +82,11 @@ public final class SqlDiagnosticPrivacyContributor implements ServiceContributor
                     .warn("Cadena SQL incompleta (sin diagnóstico individual)");
         }
 
-        // Warning handling and its original enabled/disabled policy are not changed by this exception fix.
-        @Override public void walkWarnings(SQLWarning warning, WarningHandler handler) { delegate.walkWarnings(warning, handler); }
-        @Override public void logAndClearWarnings(Connection connection) { delegate.logAndClearWarnings(connection); }
-        @Override public void logAndClearWarnings(Statement statement) { delegate.logAndClearWarnings(statement); }
-        @Override public void handleAndClearWarnings(Connection connection, WarningHandler handler) { delegate.handleAndClearWarnings(connection, handler); }
-        @Override public void handleAndClearWarnings(Statement statement, WarningHandler handler) { delegate.handleAndClearWarnings(statement, handler); }
+        // The delegate retains the logWarnings flag and JDBC cleanup. Custom handlers retain original warning objects.
+        @Override public void walkWarnings(SQLWarning warning, WarningHandler handler) { delegate.walkWarnings(warning, diagnosticHandler(handler)); }
+        @Override public void logAndClearWarnings(Connection connection) { delegate.handleAndClearWarnings(connection, DEFAULT_DIAGNOSTICS); }
+        @Override public void logAndClearWarnings(Statement statement) { delegate.handleAndClearWarnings(statement, DEFAULT_DIAGNOSTICS); }
+        @Override public void handleAndClearWarnings(Connection connection, WarningHandler handler) { delegate.handleAndClearWarnings(connection, diagnosticHandler(handler)); }
+        @Override public void handleAndClearWarnings(Statement statement, WarningHandler handler) { delegate.handleAndClearWarnings(statement, diagnosticHandler(handler)); }
     }
 }

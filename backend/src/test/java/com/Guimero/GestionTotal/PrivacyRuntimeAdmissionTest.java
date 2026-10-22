@@ -85,6 +85,7 @@ public class PrivacyRuntimeAdmissionTest {
         map.put("spring.mail.test-connection", "false"); map.put("management.health.mail.enabled", "false"); map.put("spring.autoconfigure.exclude", "org.springframework.boot.autoconfigure.mail.MailSenderAutoConfiguration");
         map.put("security.rate-limit.policies.auth-logout-token.capacity", "1");
         map.put("security.rate-limit.policies.auth-logout-token.window", "5m");
+        map.put("spring.jpa.properties.hibernate.jdbc.log.warnings", "true");
         for (String key : List.of("mail.debug", "mail.debug.auth", "mail.smtp.auth", "mail.smtp.starttls.enable", "mail.smtp.starttls.required", "mail.smtp.ssl.enable")) map.put("spring.mail.properties." + key, "false");
         return map;
     }
@@ -95,7 +96,8 @@ public class PrivacyRuntimeAdmissionTest {
         var env = new MockEnvironment(); env.setActiveProfiles(PrivacyRuntimePolicy.PROFILE); PrivacyRuntimePolicy.overlay(env, values); return env;
     }
     @Test void n05HighestPrecedenceBeatsStoredDefaults() {
-        var env = new MockEnvironment().withProperty("spring.datasource.url", "jdbc:h2:mem:foreign").withProperty("spring.mail.host", "smtp.gmail.com");
+        var env = new MockEnvironment().withProperty("spring.datasource.url", "jdbc:h2:mem:foreign").withProperty("spring.mail.host", "smtp.gmail.com")
+                .withProperty("spring.jpa.properties.hibernate.jdbc.log.warnings", "false");
         env.setActiveProfiles(PrivacyRuntimePolicy.PROFILE); PrivacyRuntimePolicy.overlay(env, properties()); validate(env);
         require(PrivacyRuntimePolicy.SCOPE.equals(env.getPropertySources().iterator().next().getName()));
     }
@@ -108,7 +110,8 @@ public class PrivacyRuntimeAdmissionTest {
         }
     }
     @Test void n07WrongDdlH2AndSqlSuppressionRejected() {
-        for (var entry : Map.of("spring.datasource.url", "jdbc:h2:mem:foreign", "spring.jpa.hibernate.ddl-auto", "update", "spring.jpa.show-sql", "false", "spring.flyway.enabled", "true").entrySet()) {
+        for (var entry : Map.of("spring.datasource.url", "jdbc:h2:mem:foreign", "spring.jpa.hibernate.ddl-auto", "update", "spring.jpa.show-sql", "false",
+                "spring.flyway.enabled", "true", "spring.jpa.properties.hibernate.jdbc.log.warnings", "false").entrySet()) {
             var map = properties(); map.put(entry.getKey(), entry.getValue()); expect(IllegalStateException.class, () -> validate(environment(map)));
         }
         var profile = environment(properties()); profile.setActiveProfiles("default"); expect(IllegalStateException.class, () -> validate(profile));
@@ -124,6 +127,8 @@ public class PrivacyRuntimeAdmissionTest {
         }
         var missingWindow = properties(); missingWindow.remove("security.rate-limit.policies.auth-logout-token.window");
         expect(IllegalStateException.class, () -> validate(environment(missingWindow)));
+        var missingWarnings = properties(); missingWarnings.remove("spring.jpa.properties.hibernate.jdbc.log.warnings");
+        expect(IllegalStateException.class, () -> validate(environment(missingWarnings)));
         rateLimitBindingRegression();
     }
     private RateLimitProperties bindRateLimits(Map<String, Object> values) {
@@ -176,11 +181,16 @@ public class PrivacyRuntimeAdmissionTest {
         counter.observe("unrelated", metadata); counter.observe(source, "SQL Error: 1062, SQLState: 23000");
         counter.observe(source, "SQL Error: 1451, SQLState: 99999"); counter.observe(source, metadata + " extra");
         counter.observe(null, null); require(counter.foreignKeyFailures() == 0 && counter.uniqueFailures() == 1);
+        expect(IllegalStateException.class, () -> counter.expectWarningState("private-state"));
+        counter.expectWarningState("01000"); expect(IllegalStateException.class, () -> counter.expectWarningState("01000"));
+        counter.observe("unrelated", "SQL Warning Code: 1292, SQLState: 01000");
+        counter.observe(source, "SQL Warning Code: 1292, SQLState: 22007"); require(counter.warningEvents() == 0);
         // Pure control through the original Logback capture, not evidence of a real SQL failure.
         var capture = new PrivacyLogCapture((name, event) -> counter.observe(name, event.getFormattedMessage()));
         try {
             require(capture.installed()); org.slf4j.LoggerFactory.getLogger(source).warn(metadata);
-            require(counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1);
+            org.slf4j.LoggerFactory.getLogger(source).warn("SQL Warning Code: 1292, SQLState: 01000");
+            require(counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1 && counter.warningEvents() == 1);
         } finally { capture.close(); }
         require(capture.evaluate(c.registry).state() == PrivacyCanaries.State.CLEAN);
     }
