@@ -422,9 +422,84 @@ public final class DiagnosticPrivacyRuntimeIT {
                     && decisions("application", "concurrency", "reject") == concurrency);
         }
         void r06() throws Exception {
-            smtp.nextMode(LoopbackSmtpFixture.Mode.REJECT_DATA); var person = person();
-            http("POST", "/api/auth/register", registration(person), null, 201);
-            require(!find(person).getEmailVerified()); mail(person, LoopbackSmtpFixture.Status.REJECTED, true); smtp.nextMode(LoopbackSmtpFixture.Mode.ACCEPT);
+            try {
+                smtp.nextMode(LoopbackSmtpFixture.Mode.REJECT_DATA); var person = person();
+                http("POST", "/api/auth/register", registration(person), null, 201);
+                require(!find(person).getEmailVerified()); mail(person, LoopbackSmtpFixture.Status.REJECTED, true); smtp.nextMode(LoopbackSmtpFixture.Mode.ACCEPT);
+                r06VerificationFailure(LoopbackSmtpFixture.Mode.TIMEOUT_DATA, LoopbackSmtpFixture.Status.TIMED_OUT);
+                r06VerificationFailure(LoopbackSmtpFixture.Mode.CLOSE_DATA, LoopbackSmtpFixture.Status.CONNECTION_CLOSED);
+            } finally { smtp.nextMode(LoopbackSmtpFixture.Mode.ACCEPT); }
+        }
+        void r06VerificationFailure(LoopbackSmtpFixture.Mode mode, LoopbackSmtpFixture.Status expected) throws Exception {
+            // Direct PUBLIC service creation; no extra HTTP, authentication or delivery/acceptance claim.
+            var person = person(); var before = rejectionSnapshot();
+            require(before.getFirst().stream().noneMatch(row -> person.username().equals(row.get(3)) || person.email().equals(row.get(4))));
+            int attempts = smtp.attemptCount(); require(smtp.noPendingAttempts());
+            smtp.requirePrivacySender(sender); smtp.nextMode(mode);
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var service = context.getBean(com.Guimero.GestionTotal.Services.Interfaces.IUserService.class);
+            require(org.springframework.aop.support.AopUtils.isAopProxy(service)
+                    && org.springframework.aop.support.AopUtils.getTargetClass(service) == com.Guimero.GestionTotal.Services.UserService.class);
+            int[] degraded = {0}, completion = {-1}; var manager = new jakarta.persistence.EntityManager[1];
+            com.Guimero.GestionTotal.Dtos.User.UserResponseDTO response;
+            String token; Instant started, committed; LocalDateTime userStarted;
+            // The child temporarily replaces the parent's hooks; only the child captures these service events.
+            // Observe only after original bounded event capture, then restore the parent before snapshots.
+            var logs = new PrivacyLogCapture((source, event) -> {
+                if (!"com.Guimero.GestionTotal.Services.EmailVerificationService".equals(source)) return;
+                String message = "No se pudo enviar la confirmación de email; envío degradado (sin diagnóstico individual)";
+                require(event.getLevel() == ch.qos.logback.classic.Level.ERROR && message.equals(event.getMessage())
+                        && message.equals(event.getFormattedMessage()) && event.getThrowableProxy() == null
+                        && (event.getArgumentArray() == null || event.getArgumentArray().length == 0));
+                require(++degraded[0] == 1 && TransactionSynchronizationManager.isActualTransactionActive());
+                var resource = TransactionSynchronizationManager.getResource(factory); require(resource instanceof EntityManagerHolder);
+                manager[0] = ((EntityManagerHolder) resource).getEntityManager();
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override public void afterCompletion(int outcome) { completion[0] = outcome; }
+                });
+            });
+            try {
+                require(logs.installed()); started = Instant.now(); userStarted = LocalDateTime.now();
+                response = service.create(new com.Guimero.GestionTotal.Dtos.User.CreateUserDTO("Real", "Fixture", person.username(), person.email(), person.password()),
+                        com.Guimero.GestionTotal.Services.Interfaces.IUserService.CreationOrigin.PUBLIC);
+                committed = Instant.now();
+                require(degraded[0] == 1 && completion[0] == TransactionSynchronization.STATUS_COMMITTED
+                        && manager[0] != null && !manager[0].isOpen() && !TransactionSynchronizationManager.hasResource(factory)
+                        && !TransactionSynchronizationManager.isActualTransactionActive());
+                require(response.id() != null && response.role() == RoleEnum.USER && Boolean.TRUE.equals(response.enabled())
+                        && response.name().equals("Real") && response.lastname().equals("Fixture")
+                        && response.username().equals(person.username()) && response.email().equals(person.email())
+                        && response.createdAt() != null && response.updatedAt() != null && !response.updatedAt().isBefore(response.createdAt()));
+                token = mail(person, expected, true); // Complete failed DATA attempt; registers raw MIME token before retrospective evaluation.
+                require(smtp.attemptCount() == attempts + 1 && smtp.noPendingAttempts()); smtp.requirePrivacySender(sender);
+            } finally {
+                logs.close(); require(logs.evaluateOperation(registry).state() == State.CLEAN);
+            }
+            active(); // Parent hooks must be installed again before any fresh query/delta oracle.
+            var after = rejectionSnapshot(); var added = new ArrayList<List<Object>>();
+            for (int table = 0; table < 2; table++) {
+                int ownerColumn = table == 0 ? 0 : 1;
+                var newRows = after.get(table).stream().filter(row -> response.id().equals(row.get(ownerColumn))).toList();
+                require(newRows.size() == 1 && after.get(table).size() == before.get(table).size() + 1);
+                require(before.get(table).equals(after.get(table).stream().filter(row -> !response.id().equals(row.get(ownerColumn))).toList()));
+                added.add(newRows.getFirst());
+            }
+            for (int table = 2; table < 6; table++) require(before.get(table).equals(after.get(table)));
+            var user = added.getFirst(); var stored = added.get(1);
+            require(user.get(1).equals("Real") && user.get(2).equals("Fixture") && user.get(3).equals(person.username())
+                    && user.get(4).equals(person.email()) && user.get(6) == RoleEnum.USER
+                    && Boolean.TRUE.equals(user.get(7)) && Boolean.FALSE.equals(user.get(8))
+                    && !person.password().equals(user.get(5)) && context.getBean(PasswordEncoder.class).matches(person.password(), (String) user.get(5)));
+            var createdAt = (LocalDateTime) user.get(9); var updatedAt = (LocalDateTime) user.get(10);
+            require(createdAt != null && updatedAt != null && !createdAt.isBefore(userStarted.minusNanos(1_000_000))
+                    && !updatedAt.isBefore(createdAt) && !updatedAt.isAfter(LocalDateTime.now().plusSeconds(1)));
+            String expectedHash = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+            var tokenCreated = (Instant) stored.get(3); var tokenExpires = (Instant) stored.get(4);
+            long expiration = context.getEnvironment().getRequiredProperty("security.email-verification.expiration", Long.class);
+            require(stored.get(0) != null && expectedHash.equals(stored.get(2)) && !token.equals(stored.get(2)) && stored.get(5) == null
+                    && tokenCreated != null && tokenExpires != null && !tokenCreated.isBefore(started.minusMillis(1))
+                    && !tokenCreated.isAfter(committed.plusMillis(1)) && tokenExpires.equals(tokenCreated.plusMillis(expiration)) && tokenExpires.isAfter(committed));
         }
         Map<String, Object> contact(Person person) {
             String body = "contact-" + UUID.randomUUID(); registry.register(Kind.BODY, body);
