@@ -1,7 +1,10 @@
 // Import-safe N0 guard only. No CLI entry, launcher, Playwright import, filesystem owner or process creation here.
 import { syncBuiltinESMExports } from 'node:module';
 import { Buffer } from 'node:buffer';
-import { OriginalOutputCapture } from './qa-runtime.mjs';
+import { OriginalOutputCapture, owned, root } from './qa-runtime.mjs';
+import path from 'node:path';
+import { mkdir, lstat, realpath, opendir } from 'node:fs/promises';
+import { samePhysicalPath } from './qa-path-identity.mjs';
 
 const activeGuards = new WeakSet();
 export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, runtimeProcess, capture, executable, syncExports = syncBuiltinESMExports }) {
@@ -122,4 +125,82 @@ export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, 
     for (const { emitter, event, callback } of readers) { try { emitter.off(event, callback); } catch { fail('RESTORE_READER'); restored = false; } }
     return summary(); // Global capture.end belongs to the owner after BOTH wrapper and browser EOF.
   } });
+}
+
+/** Exclusive creation + current physical identities, NOT a Windows directory-FD/OS containment capability.
+ * enumerate() is readonly, one cached observation. Future browser owner must await REAL closers before its FIRST call.
+ */
+export async function preparePrivacyBrowserFiles(actorDir) {
+  const base = path.join(root, 'reports', 'privacy-browser'), anchors = [], prefix = [], uncertainDirs = [], scopes = [0, 0];
+  let code = 'OK', ready = false, enumeration, enumFinished = false, entries = 0, links = 0, identityChanges = 0, opened = 0, closed = 0, held = 0, peak = 0;
+  const fail = value => { if (code === 'OK') code = value; };
+  const stop = value => { fail(value); throw new Error('PRIVACY_BROWSER_FILES_INCOMPLETE'); };
+  const locations = { actorDir, artifactsDir: null, tmpDir: null };
+  const stamp = async (location, directory = false) => {
+    const stat = await lstat(location, { bigint: true });
+    if (stat.isSymbolicLink() || stat.isFile() && stat.nlink !== 1n) { links++; stop('LINK'); }
+    if (stat.ino === 0n || directory && !stat.isDirectory() || !stat.isDirectory() && !stat.isFile()) stop('IDENTITY');
+    const physical = await realpath(location);
+    if (!samePhysicalPath(location, physical)) { identityChanges++; stop('IDENTITY'); }
+    return { location, physical, stat };
+  };
+  const check = async (before, contents = false) => {
+    const after = await stamp(before.location, before.stat.isDirectory());
+    if (before.stat.dev !== after.stat.dev || before.stat.ino !== after.stat.ino || !samePhysicalPath(before.physical, after.physical)
+        || contents && (before.stat.mtimeNs !== after.stat.mtimeNs || before.stat.ctimeNs !== after.stat.ctimeNs)) { identityChanges++; stop('IDENTITY'); }
+  };
+  const verify = async () => { for (const anchor of anchors) await check(anchor); for (const item of prefix) if (item.identity) await check(item.identity); };
+  const walk = async (location, depth, artifactScope) => {
+    const before = await stamp(location, true); let directory;
+    try {
+      directory = await opendir(location, { bufferSize: 32 }); opened++; held++; peak = Math.max(peak, held);
+      await check(before);
+      for (let entry; (entry = await directory.read()) !== null;) {
+        if (++entries > 10000) stop('ENTRY_LIMIT');
+        if (depth + 1 > 8) stop('DEPTH_LIMIT');
+        const name = entry.name;
+        if (typeof name !== 'string' || !name.isWellFormed() || name === '.' || name === '..' || path.basename(name) !== name || path.isAbsolute(name)) stop('ENTRY');
+        await check(before); const child = path.join(location, name), identity = await stamp(child);
+        if (identity.stat.isDirectory()) await walk(child, depth + 1, artifactScope || samePhysicalPath(child, locations.artifactsDir));
+        else { scopes[artifactScope ? 0 : 1]++; await check(identity); }
+        await check(before);
+      }
+    } finally {
+      let closeFailed = false;
+      if (directory) { try { await directory.close(); closed++; held--; } catch { uncertainDirs.push(directory); closeFailed = true; fail('DIR_CLOSE'); } }
+      await check(before, true); // Compare directory content timestamps only within this enumeration, not against creation.
+      if (closeFailed) stop('DIR_CLOSE'); // Keep uncertain references; do not open more siblings beyond the live-handle bound.
+    }
+  };
+  try {
+    if (typeof actorDir !== 'string' || actorDir.length > base.length + 130 || !actorDir.isWellFormed() || !path.isAbsolute(actorDir) || actorDir !== path.resolve(actorDir)) stop('PATH');
+    const components = path.relative(base, actorDir).split(path.sep);
+    const name = /^(?:(?:qa-fs|actor)-|\d{17}-)?[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+    if (components.length < 1 || components.length > 2 || components.some(component => !name.test(component))) stop('PATH');
+    await owned(actorDir); // Existing project's physical-root/ADS/ancestor guard, before any write.
+    for (const location of [root, path.join(root, 'reports'), base]) anchors.push(await stamp(location, true));
+    if (components.length === 2) anchors.push(await stamp(path.dirname(actorDir), true)); // Parent must already exist; never recursive/adopt actor.
+    locations.artifactsDir = path.join(actorDir, 'artifacts'); locations.tmpDir = path.join(actorDir, 'tmp');
+    for (const location of [actorDir, locations.artifactsDir, locations.tmpDir]) {
+      await verify(); const item = { location, created: false, identity: null }; prefix.push(item); // Keep uncertain prefix before mkdir.
+      await mkdir(location); item.created = true; item.identity = await stamp(location, true); await verify();
+    }
+    ready = true;
+  } catch { fail('PREPARE'); } // Never delete/adopt a partial prefix or export the native error/path.
+  const summary = () => Object.freeze({ schema: 1, state: code !== 'OK' ? 'INCOMPLETE' : enumeration ? enumFinished ? 'ENUMERATED' : 'ENUMERATING' : 'READY', code,
+    creationAttempts: prefix.length, createdDirs: prefix.filter(item => item.created).length, confirmedDirs: prefix.filter(item => item.identity !== null).length,
+    entries, openedDirs: opened, closedDirs: closed, openDirs: held, uncertainDirs: uncertainDirs.length, peakOpenDirs: peak });
+  const enumerate = () => enumeration ??= (async () => {
+    if (ready && code === 'OK') {
+      try { await verify(); await walk(actorDir, 0, false); } catch { fail('ENUMERATION'); }
+      try { await verify(); } catch { fail('IDENTITY'); }
+    }
+    enumFinished = true;
+    return Object.freeze({ schema: 1, scopes: Object.freeze([...scopes]), unexpectedFiles: scopes[1], links, identityChanges,
+      complete: ready && code === 'OK' && held === 0 });
+  })();
+  return Object.freeze({ paths: () => {
+    if (!ready || code !== 'OK') throw new Error('PRIVACY_BROWSER_FILES_NOT_READY');
+    return Object.freeze({ ...locations }); // Internal RAW parameters only, never evidence or authority reconstructed from JSON.
+  }, enumerate, summary });
 }

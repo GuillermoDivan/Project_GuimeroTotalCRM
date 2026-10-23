@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { OriginalOutputCapture } from './qa-runtime.mjs';
-import { installPrivacyBrowserNativeGuard } from './qa-privacy-browser-child.mjs';
+import { OriginalOutputCapture, owned, root } from './qa-runtime.mjs';
+import { installPrivacyBrowserNativeGuard, preparePrivacyBrowserFiles } from './qa-privacy-browser-child.mjs';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { mkdir, lstat, realpath, open, rename, symlink, link, rm } from 'node:fs/promises';
+import { samePhysicalPath } from './qa-path-identity.mjs';
 
 // Native modules/process/streams below are explicit Node fakes. No real spawn, Worker, signal or browser.
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -175,4 +179,120 @@ test('error and premature stream close never imply settlement, and foreign descr
   assert.ok(!owner.restore().restored && changed.childProcess.exec === foreign && owner.summary().code === 'GUARD_CHANGED', 'NATIVE_FOREIGN_DESCRIPTOR_OVERWRITTEN');
   Object.defineProperty(changed.childProcess, 'exec', { ...Object.getOwnPropertyDescriptor(changed.childProcess, 'exec'), value: wrapper });
   assert.ok(owner.restore().restored && owner.restore().restored && originalDescriptors(changed) && owner.summary().code === 'GUARD_CHANGED', 'NATIVE_RESTORE_IDEMPOTENCE_OR_STICKY');
+});
+
+// Node-FS REAL fixtures when QA executes these tests. Preparation/parse does NOT execute any filesystem fixture.
+async function withBrowserFiles(action) {
+  let fixtureDir, identity;
+  try {
+    const base = path.join(root, 'reports', 'privacy-browser'); await owned(base);
+    for (const location of [path.join(root, 'reports'), base]) {
+      try { await mkdir(location); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      const stat = await lstat(location); assert.ok(stat.isDirectory() && !stat.isSymbolicLink() && samePhysicalPath(location, await realpath(location)), 'FILES_TEST_NAMESPACE');
+    }
+    fixtureDir = path.join(base, 'qa-fs-' + randomUUID()); await mkdir(fixtureDir);
+    identity = await lstat(fixtureDir, { bigint: true });
+    assert.ok(!identity.isSymbolicLink() && identity.isDirectory() && samePhysicalPath(fixtureDir, await realpath(fixtureDir)), 'FILES_TEST_CREATION_IDENTITY');
+    await action({ fixtureDir, actorDir: path.join(fixtureDir, 'actor-' + randomUUID()) });
+  } catch (error) {
+    if (error.code === 'ERR_ASSERTION') throw error; throw new Error('PRIVACY_BROWSER_FILES_TEST_IO'); // No native error/path in TAP.
+  } finally {
+    if (identity) {
+      try {
+        const current = await lstat(fixtureDir, { bigint: true });
+        if (current.isSymbolicLink() || !current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino
+            || !samePhysicalPath(fixtureDir, await realpath(fixtureDir))) throw new Error();
+        await rm(fixtureDir, { recursive: true, force: false }); // TEST-only cleanup by fixture identity; helper has no delete API.
+      } catch { throw new Error('PRIVACY_BROWSER_FILES_TEST_CLEANUP_UNVERIFIED'); }
+    }
+  }
+}
+async function emptyFile(location) { const handle = await open(location, 'wx'); await handle.close(); }
+
+test('Node-FS exclusive actor creation returns a private live capability and an exact empty C4 observation', async () => {
+  await withBrowserFiles(async ({ actorDir }) => {
+    const files = await preparePrivacyBrowserFiles(actorDir), state = files.summary(), paths = files.paths();
+    assert.ok(state.state === 'READY' && state.createdDirs === 3 && state.confirmedDirs === 3 && Object.isFrozen(files)
+      && Object.isFrozen(paths) && JSON.stringify(files) === '{}', 'FILES_CREATION_CAPABILITY');
+    assert.ok(paths.actorDir === actorDir && paths.artifactsDir === path.join(actorDir, 'artifacts') && paths.tmpDir === path.join(actorDir, 'tmp'), 'FILES_INTERNAL_PARAMETERS');
+    const first = files.enumerate(), second = files.enumerate(), frame = await first;
+    assert.ok(first === second && frame.schema === 1 && frame.complete && frame.scopes[0] === 0 && frame.scopes[1] === 0
+      && frame.unexpectedFiles === 0 && frame.links === 0 && frame.identityChanges === 0, 'FILES_EMPTY_FRAME');
+    assert.ok(Object.keys(frame).sort().join() === 'complete,identityChanges,links,schema,scopes,unexpectedFiles'
+      && Object.isFrozen(frame) && Object.isFrozen(frame.scopes), 'FILES_OPEN_FRAME_SHAPE');
+    const ended = files.summary();
+    assert.ok(ended.openDirs === 0 && ended.openedDirs === ended.closedDirs && ended.peakOpenDirs <= 9
+      && !('artifactSafe' in ended) && !('resourcesClosed' in ended) && !JSON.stringify(ended).includes(actorDir), 'FILES_DIR_CLOSE_OR_RAW_SUMMARY');
+  });
+});
+
+test('Node-FS existing actors and outside or missing parents reject without adoption or recursive creation', async () => {
+  await withBrowserFiles(async ({ actorDir, fixtureDir }) => {
+    await mkdir(actorDir); const original = await lstat(actorDir, { bigint: true });
+    const existing = await preparePrivacyBrowserFiles(actorDir), rejectedFrame = await existing.enumerate();
+    const current = await lstat(actorDir, { bigint: true }); let pathsRejected = false;
+    try { existing.paths(); } catch (error) { pathsRejected = error.message === 'PRIVACY_BROWSER_FILES_NOT_READY'; }
+    assert.ok(!rejectedFrame.complete && existing.summary().createdDirs === 0 && pathsRejected
+      && current.dev === original.dev && current.ino === original.ino, 'FILES_EXISTING_ACTOR_ADOPTED');
+    const outside = path.join(root, 'reports', 'qa-outside-' + randomUUID());
+    const denied = await preparePrivacyBrowserFiles(outside); let absent = false;
+    try { await lstat(outside); } catch (error) { absent = error.code === 'ENOENT'; }
+    assert.ok(absent && denied.summary().creationAttempts === 0 && !(await denied.enumerate()).complete, 'FILES_OUTSIDE_EFFECT');
+    const missing = path.join(path.dirname(fixtureDir), randomUUID(), 'actor-' + randomUUID());
+    const noParent = await preparePrivacyBrowserFiles(missing);
+    assert.ok(noParent.summary().createdDirs === 0 && !(await noParent.enumerate()).complete, 'FILES_PARENT_MAGIC');
+  });
+});
+
+test('Node-FS counts every arbitrary file in artifacts or other actor outputs without reading contents or clearing evidence', async () => {
+  await withBrowserFiles(async ({ actorDir, fixtureDir }) => {
+    const files = await preparePrivacyBrowserFiles(actorDir), paths = files.paths();
+    const nested = path.join(paths.artifactsDir, 'nested'); await mkdir(nested);
+    const arbitrary = path.join(nested, 'arbitrary.not-media'); await emptyFile(arbitrary);
+    await emptyFile(path.join(paths.tmpDir, 'profile-residue')); await emptyFile(path.join(actorDir, 'unknown-output.bin'));
+    const frame = await files.enumerate();
+    assert.ok(frame.complete && frame.scopes[0] === 1 && frame.scopes[1] === 2 && frame.unexpectedFiles === 2, 'FILES_EXTENSION_OR_OUTPUT_ALLOWLIST');
+    await rename(arbitrary, path.join(fixtureDir, 'moved-evidence'));
+    assert.ok(await files.enumerate() === frame && frame.scopes[0] === 1 && !JSON.stringify(frame).includes('arbitrary.not-media'), 'FILES_CACHE_ERASED_FOUND');
+    assert.ok((await lstat(path.join(fixtureDir, 'moved-evidence'))).isFile() && files.summary().openDirs === 0, 'FILES_HELPER_DELETED_EVIDENCE');
+  });
+});
+
+test('Node-FS never follows a symlink or Windows junction and rejects a hardlinked regular file', async () => {
+  await withBrowserFiles(async ({ actorDir }) => {
+    const files = await preparePrivacyBrowserFiles(actorDir), paths = files.paths();
+    await symlink(paths.artifactsDir, path.join(paths.tmpDir, 'redirect'), process.platform === 'win32' ? 'junction' : 'dir');
+    const frame = await files.enumerate();
+    assert.ok(!frame.complete && frame.links > 0 && files.summary().openDirs === 0 && files.summary().openedDirs === files.summary().closedDirs, 'FILES_LINK_FOLLOWED_OR_HANDLE_LEAK');
+  });
+  await withBrowserFiles(async ({ actorDir }) => {
+    const files = await preparePrivacyBrowserFiles(actorDir), paths = files.paths(), source = path.join(paths.tmpDir, 'source');
+    await emptyFile(source); await link(source, path.join(paths.artifactsDir, 'hardlink'));
+    const frame = await files.enumerate();
+    assert.ok(!frame.complete && frame.links > 0 && (await lstat(source, { bigint: true })).nlink > 1n, 'FILES_HARDLINK_ACCEPTED');
+  });
+});
+
+test('Node-FS directory identity swap or missing creation prefix yields incomplete without adopting the replacement', async () => {
+  await withBrowserFiles(async ({ actorDir }) => {
+    const files = await preparePrivacyBrowserFiles(actorDir), paths = files.paths();
+    const before = await lstat(paths.artifactsDir, { bigint: true }); await rename(paths.artifactsDir, paths.artifactsDir + '-original'); await mkdir(paths.artifactsDir);
+    const replacement = await lstat(paths.artifactsDir, { bigint: true }), frame = await files.enumerate();
+    assert.ok((replacement.dev !== before.dev || replacement.ino !== before.ino) && !frame.complete && frame.identityChanges > 0
+      && files.summary().state === 'INCOMPLETE', 'FILES_REPLACEMENT_ADOPTED');
+  });
+  await withBrowserFiles(async ({ actorDir }) => {
+    const files = await preparePrivacyBrowserFiles(actorDir), paths = files.paths(); await rename(paths.tmpDir, paths.tmpDir + '-missing');
+    assert.ok(!(await files.enumerate()).complete && files.summary().code !== 'OK', 'FILES_MISSING_PREFIX_ACCEPTED');
+  });
+});
+
+test('Node-FS depth excess unwinds every real Dir handle within the nine-handle bound', async () => {
+  await withBrowserFiles(async ({ actorDir }) => {
+    const files = await preparePrivacyBrowserFiles(actorDir), paths = files.paths(); let directory = paths.tmpDir;
+    for (let depth = 0; depth < 8; depth++) { directory = path.join(directory, 'level'); await mkdir(directory); }
+    const frame = await files.enumerate(), state = files.summary();
+    assert.ok(!frame.complete && state.code === 'DEPTH_LIMIT' && state.peakOpenDirs === 9 && state.openDirs === 0
+      && state.openedDirs === state.closedDirs && state.uncertainDirs === 0, 'FILES_DEPTH_OR_DIR_CLOSE_BOUND');
+  });
 });
