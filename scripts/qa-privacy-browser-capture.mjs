@@ -40,25 +40,34 @@ export function knownSecretVariants(value) {
  */
 export function snapshotDiagnosticValue(value, byteLimit = 65536) {
   const parts = [], active = new WeakSet();
-  let bytes = 0, nodes = 0, code = 'OK';
+  let bytes = 0, nodes = 0, code = 'OK', nodeLimit = 1024, metadata = false;
   const fail = reason => { if (code === 'OK') code = reason; return false; };
   const result = () => Object.freeze({ parts: Object.freeze(parts), complete: code === 'OK', code, bytes, nodes });
+  if (byteLimit !== null && typeof byteLimit === 'object') {
+    try {
+      const fields = Object.getOwnPropertyDescriptors(byteLimit);
+      if (Reflect.ownKeys(fields).sort().join() !== 'bytes,nodes' || !('value' in fields.bytes) || !('value' in fields.nodes)) throw new Error();
+      nodeLimit = fields.nodes.value; byteLimit = fields.bytes.value; metadata = true;
+    } catch { fail('INVALID_LIMIT'); return result(); }
+  }
+  if (!Number.isSafeInteger(nodeLimit) || nodeLimit < 0 || nodeLimit > 1024) { fail('INVALID_LIMIT'); return result(); }
   if (!Number.isSafeInteger(byteLimit) || byteLimit < 0 || byteLimit > 65536) {
     fail('INVALID_LIMIT'); return result();
   }
   const text = original => {
-    const remaining = byteLimit - bytes;
+    const remaining = byteLimit - bytes - (metadata ? 8 : 0);
     // Before encoding/copying: at most remaining/2 UTF16 units, scratch <= 3*floor(remaining/2).
     if (original.length > Math.floor(remaining / 2)) return fail('BYTE_LIMIT');
     if (!original.isWellFormed()) return fail('ENCODING');
     const cost = Math.max(new TextEncoder().encode(original).length, 2 * original.length);
     if (cost > remaining) return fail('BYTE_LIMIT');
-    bytes += cost; parts.push(original); return true;
+    bytes += cost + (metadata ? 8 : 0); parts.push(original); return true;
   };
-  const room = depth => depth > 8 ? fail('DEPTH_LIMIT') : nodes >= 1024 ? fail('NODE_LIMIT') : true;
+  const room = depth => depth > 8 ? fail('DEPTH_LIMIT') : nodes >= nodeLimit ? fail('NODE_LIMIT')
+    : metadata && byteLimit - bytes < 16 ? fail('BYTE_LIMIT') : true;
   const visit = (item, depth) => {
     if (!room(depth)) return false;
-    nodes++;
+    nodes++; if (metadata) bytes += 16;
     if (typeof item === 'string') return text(item);
     // Closed primitives only: String cannot invoke an object's coercion hooks here.
     if (item === null || item === undefined || typeof item === 'boolean' || typeof item === 'number') {
@@ -82,6 +91,7 @@ export function snapshotDiagnosticValue(value, byteLimit = 65536) {
       }
       for (const name of names) {
         if (!room(depth + 1) || !text(name)) return false;
+        if (!room(depth + 1)) return false;
         const original = item[name]; // Exactly one read for each own/inherited Error key in the union.
         if (!visit(original, depth + 1)) return false;
       }
@@ -97,10 +107,15 @@ export function snapshotDiagnosticValue(value, byteLimit = 65536) {
 const SECRET_KINDS = Object.freeze(['email', 'password', 'body', 'access', 'refresh', 'verification']);
 const CAPTURE_LOGICAL_BYTES = 4 * 1024 * 1024;
 const SECRET_ENTRY_BYTES = 256; // Logical metadata allowance: map entry, up to 8 references and 6-kind mask.
+const ATTACHED_CONTEXTS = new WeakSet();
+const SINK_NAMES = Object.freeze(['console', 'weberror', 'requestfailed']);
+// One event reservation covers retention, transport/JSON expansion/copies, metadata and UTF8 scratch.
+const EVENT_RESERVATION = 8 * 65536 + 98304 + 4096;
+const CONSOLE_TYPES = Object.freeze('log debug info error warning dir dirxml table trace clear startGroup startGroupCollapsed endGroup assert profile profileEnd count time timeEnd'.split(' '));
 
-/** Registry subset only: append-only originals/variants remain private RAM, never diagnostics.
+/** Append-only originals/variants remain private RAM, never diagnostics.
  * One owner ledger (512 base metadata bytes), ready to share with later event admission.
- * Logical text/metadata accounting, NOT a V8/RSS guarantee. No event/capture verdict yet.
+ * Logical text/metadata accounting, NOT a V8/RSS guarantee. No privacy verdict yet.
  */
 export class PrivacyBrowserCapture {
   #secrets = new Map();
@@ -110,6 +125,14 @@ export class PrivacyBrowserCapture {
   #variants = 0;
   #sealed = false;
   #code = 'OK';
+  #sourceState = 'NEW';
+  #captureCode = 'OK';
+  #attempted = false;
+  #pending = new Set();
+  #sinks = Object.fromEntries(SINK_NAMES.map(name => [name, { events: 0, bytes: 0, held: 0, originals: [] }]));
+  #closing;
+  #closePromise;
+  #deadlineMs = 15000;
 
   #fail(code) { if (this.#code === 'OK') this.#code = code; return this.secretSummary(); }
   #reserve(bytes) {
@@ -161,5 +184,163 @@ export class PrivacyBrowserCapture {
       sealed: this.#sealed, complete: this.#sealed && this.#code === 'OK', values: this.#secrets.size, variants: this.#variants,
       counts: Object.freeze(Object.fromEntries(SECRET_KINDS.map((kind, index) => [kind, this.#counts[index]]))),
       retainedBytes: this.#retainedBytes, reservedBytes: this.#reservedBytes, budgetBytes: CAPTURE_LOGICAL_BYTES });
+  }
+
+  #invalid(code) { if (this.#captureCode === 'OK') this.#captureCode = code; }
+  captureSummary() {
+    return Object.freeze({ schema: 1, state: this.#sourceState, code: this.#captureCode !== 'OK' ? this.#captureCode : this.#code,
+      sourceComplete: this.#sourceState === 'FROZEN' && this.#captureCode === 'OK' && this.#code === 'OK' && this.#pending.size === 0,
+      pending: this.#pending.size, events: Object.freeze(Object.fromEntries(SINK_NAMES.map(name => [name,
+        Object.freeze({ count: this.#sinks[name].events, bytes: this.#sinks[name].bytes })]))), secrets: this.secretSummary() });
+  }
+  // deadlineMs is a technical test seam: integers 1..15000 can only shorten the default observation window.
+  attach(context, deadlineMs = 15000) {
+    if (this.#attempted) { this.#invalid('ATTACH_DUPLICATE'); return null; }
+    this.#attempted = true;
+    let binding;
+    try {
+      if (!context || typeof context !== 'object' || ATTACHED_CONTEXTS.has(context) || this.#code !== 'OK'
+          || !Number.isSafeInteger(deadlineMs) || deadlineMs < 1 || deadlineMs > 15000) throw new Error();
+      const { on, off, close, pages } = context;
+      if (![on, off, close, pages].every(method => typeof method === 'function')) throw new Error();
+      const existing = pages.call(context); if (!Array.isArray(existing) || existing.length) throw new Error();
+      if (!this.#reserve(1024)) { this.#invalid('BUDGET'); return null; }
+      this.#reservedBytes -= 1024; this.#retainedBytes += 1024;
+      binding = { context, off, close, callbacks: [], seen: false, settled: false, ok: false, finalize: false, cleaned: false };
+      this.#closing = binding; this.#deadlineMs = deadlineMs; ATTACHED_CONTEXTS.add(context); this.#sourceState = 'LISTENING';
+      for (const name of [...SINK_NAMES, 'close']) {
+        const callback = name === 'close' ? () => {
+          if (this.#sourceState !== 'CLOSING' || binding.seen) this.#invalid('UNEXPECTED_CLOSE'); binding.seen = true;
+        } : event => this.#record(name, event);
+        binding.callbacks.push([name, callback]); on.call(context, name, callback);
+      }
+      return Object.freeze({ drain: () => this.#drain(performance.now() + this.#deadlineMs).then(() => this.captureSummary()),
+        close: () => this.#closePromise ??= this.#closeSource(binding) });
+    } catch {
+      this.#invalid('ATTACH');
+      if (binding) for (const [name, callback] of binding.callbacks) { try { binding.off.call(context, name, callback); } catch { this.#invalid('OFF'); } }
+      return null; // No capability minted. Caller still owns cleanup of a rejected fresh context.
+    }
+  }
+  #snapshot(record, value) {
+    const budget = { bytes: 65536 - record.bytes, nodes: 1024 - record.nodes };
+    return this.#accept(record, snapshotDiagnosticValue(value, budget), budget);
+  }
+  #accept(record, snapshot, budget) {
+    // Decode the bounded return from the remote realm; never trust an asserted byte/node count alone.
+    const fields = Object.getOwnPropertyDescriptors(snapshot);
+    if (Reflect.ownKeys(fields).sort().join() !== 'bytes,code,complete,nodes,parts' || Object.values(fields).some(field => !('value' in field))) throw new Error();
+    const { parts, nodes, bytes, complete, code } = snapshot;
+    if (!Array.isArray(parts) || parts.length > 2047 || !Number.isSafeInteger(nodes) || nodes < 0 || nodes > budget.nodes
+        || typeof complete !== 'boolean' || typeof code !== 'string' || !Number.isSafeInteger(bytes) || bytes < 0 || bytes > budget.bytes) throw new Error();
+    let actual = 16 * nodes;
+    for (const part of parts) {
+      if (typeof part !== 'string' || part.length > Math.floor((budget.bytes - actual - 8) / 2) || !part.isWellFormed()) throw new Error();
+      actual += 8 + Math.max(Buffer.byteLength(part, 'utf8'), 2 * part.length);
+    }
+    if (actual !== bytes || complete && (code !== 'OK' || nodes < 1)) throw new Error();
+    record.bytes += bytes; record.nodes += nodes; record.parts.push(...parts);
+    if (!complete) this.#invalid('SNAPSHOT_INCOMPLETE');
+    return complete;
+  }
+  #location(value) {
+    const fields = Object.getOwnPropertyDescriptors(value);
+    if (!['url', 'line', 'column'].every(key => fields[key] && 'value' in fields[key]) || typeof fields.url.value !== 'string'
+        || ![fields.line.value, fields.column.value].every(number => Number.isSafeInteger(number) && number >= 0)) throw new Error();
+    return value;
+  }
+  #record(name, event) {
+    if (!['LISTENING', 'CLOSING'].includes(this.#sourceState) || this.#closing?.cleaned) { this.#invalid('LATE_EVENT'); return; }
+    const sink = this.#sinks[name];
+    if (sink.events >= 256) { this.#invalid('EVENT_LIMIT'); return; }
+    if (this.#pending.size >= 16) { this.#invalid('PENDING_LIMIT'); return; }
+    if (sink.held + 65536 > 1048576) { this.#invalid('SINK_LIMIT'); return; }
+    if (!this.#reserve(EVENT_RESERVATION)) { this.#invalid('BUDGET'); return; }
+    sink.events++; sink.held += 65536;
+    let settle;
+    const record = { parts: [], bytes: 256, nodes: 0, done: new Promise(resolve => { settle = resolve; }) };
+    this.#pending.add(record); // BEFORE callbacks/evaluate or any async work; unadmitted events acquire no handles.
+    void this.#collect(name, event, record).catch(() => this.#invalid('EVENT')).then(() => {
+      sink.originals.push(record.parts); sink.bytes += record.bytes; sink.held -= 65536 - record.bytes;
+      this.#reservedBytes -= EVENT_RESERVATION; this.#retainedBytes += record.bytes; this.#pending.delete(record);
+      this.#finalizeSource(); return true;
+    }).then(settle, () => { this.#invalid('TASK'); settle(false); }); // Every derivative rejection is observed.
+  }
+  async #collect(name, event, record) {
+    const ownedHandles = []; // Only independently created references, never ConsoleMessage's shared arguments.
+    try {
+      if (name === 'console') {
+        const args = event.args(), count = Array.isArray(args) ? args.length : -1;
+        if (!Number.isSafeInteger(count) || count < 0 || count > 16) throw new Error();
+        const borrowed = []; // Bounded indexed copy: no input iterator/Set or work proportional to rejected N.
+        for (let index = 0; index < count; index++) borrowed.push(args[index]);
+        const text = event.text(), type = event.type(), location = this.#location(event.location());
+        if (typeof text !== 'string' || !CONSOLE_TYPES.includes(type)) throw new Error();
+        let intact = this.#snapshot(record, { text, type, location });
+        for (const original of borrowed) {
+          if (!intact) break;
+          if (!record.nodes || record.nodes >= 1024 || record.bytes >= 65536) throw new Error();
+          const acquire = original?.evaluateHandle;
+          if (typeof acquire !== 'function') throw new Error();
+          const handle = await acquire.call(original, value => {
+            const envelope = Object.create(null); envelope.value = value; return envelope;
+          }); // No inherited then: API awaitPromise must not assimilate the diagnostic value.
+          if (!handle || typeof handle !== 'object' || borrowed.includes(handle) || ownedHandles.includes(handle)) throw new Error();
+          ownedHandles.push(handle); // Register the returned own reference BEFORE any further await or inspection.
+          const evaluate = handle?.evaluate;
+          if (typeof evaluate !== 'function') throw new Error();
+          const budget = { bytes: 65536 - record.bytes, nodes: 1024 - record.nodes };
+          // Snapshot the envelope too: one extra node/depth and its 'value' key consume the SAME event budget.
+          intact = this.#accept(record, await evaluate.call(handle, snapshotDiagnosticValue, budget), budget);
+        }
+      } else if (name === 'weberror') {
+        const error = event.error(), location = this.#location(event.location());
+        if (!(error instanceof Error)) throw new Error();
+        this.#snapshot(record, { error, location }); // Only the Error delivered by Playwright, not unseen remote properties.
+      } else {
+        const failure = event.failure(), url = event.url();
+        const field = failure && Object.getOwnPropertyDescriptor(failure, 'errorText');
+        if (!field || !('value' in field) || typeof field.value !== 'string' || typeof url !== 'string') throw new Error();
+        this.#snapshot(record, { failure, url }); // Includes cancellation during context.close.
+      }
+    } finally {
+      await Promise.all(ownedHandles.map(async handle => {
+        try { const dispose = handle?.dispose; if (typeof dispose !== 'function') throw new Error(); await dispose.call(handle); }
+        catch { this.#invalid('DISPOSE'); }
+      })); // <=16 bounded cleanup operations, independently attempted even if evaluation/another dispose fails.
+    }
+  }
+  async #until(promise, deadline) {
+    let timer;
+    const observed = promise.then(value => value, () => { this.#invalid('WAIT'); return false; });
+    try {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) { this.#invalid('TIMEOUT'); return false; }
+      return await Promise.race([observed, new Promise(resolve => { timer = setTimeout(() => { this.#invalid('TIMEOUT'); resolve(false); }, remaining); })]);
+    } finally { clearTimeout(timer); } // Timeout never releases a pending record's reservation or asserts completion.
+  }
+  async #drain(deadline) {
+    while (this.#pending.size) if (!await this.#until(this.#pending.values().next().value.done, deadline)) return false;
+    return true; // Re-read the live set, including work added during each wait, not one Set snapshot.
+  }
+  async #closeSource(binding) {
+    this.#sourceState = 'CLOSING'; const deadline = performance.now() + this.#deadlineMs;
+    try {
+      await this.#drain(deadline);
+      const closing = Promise.resolve().then(() => binding.close.call(binding.context)).then(() => {
+        binding.settled = true; binding.ok = true; if (!binding.seen) this.#invalid('MISSING_CLOSE'); this.#finalizeSource(); return true;
+      }, () => { binding.settled = true; this.#invalid('CLOSE'); this.#finalizeSource(); return false; });
+      await this.#until(closing, deadline); await this.#drain(deadline);
+    } catch { this.#invalid('CLOSE'); }
+    finally { binding.finalize = true; this.#finalizeSource(); }
+    return this.captureSummary();
+  }
+  #finalizeSource() {
+    const binding = this.#closing;
+    if (!binding?.finalize || !binding.settled || this.#pending.size || binding.cleaned) return;
+    binding.cleaned = true;
+    for (const [name, callback] of binding.callbacks) { try { binding.off.call(binding.context, name, callback); } catch { this.#invalid('OFF'); } }
+    if (binding.ok && binding.seen) this.#sourceState = 'FROZEN';
+    // Unfinished close/tasks retain listeners/reservations. Late settlement can clean up, never erase a timeout.
   }
 }

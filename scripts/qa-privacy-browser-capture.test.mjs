@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
 import { knownSecretVariants, snapshotDiagnosticValue, PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 import { runInNewContext } from 'node:vm';
+import { EventEmitter } from 'node:events';
 
 // Synthetic values stay in RAM. Assertions expose only booleans and fixed codes, never actual/expected material.
 const textCost = value => Math.max(Buffer.byteLength(value, 'utf8'), 2 * value.length);
@@ -281,4 +282,305 @@ test('missing kinds, invalid values and post-seal registration invalidate sticky
   const sealed = registeredFixture(); const before = sealed.sealSecrets();
   const after = sealed.registerSecret('email', registryFixtures.email);
   assert.ok(after.code === 'SEALED' && after.state === 'INVALID' && !after.complete && after.sealed && after.retainedBytes === before.retainedBytes, 'REGISTRY_POST_SEAL_ACCEPTED');
+});
+
+// Explicit Node fakes only: no Playwright import, browser, application or native resource claim.
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+class FakeBrowserContext extends EventEmitter {
+  closeCalls = 0;
+  activePages = [];
+  constructor(action = async () => {}) { super(); this.action = action; }
+  pages() { return this.activePages; }
+  async close() { this.closeCalls++; await this.action(this); this.emit('close'); }
+}
+function fakeHandle(value, hooks = {}) {
+  const reference = (material, actions = {}) => ({ evaluations: 0, disposals: 0, budgets: [], snapshots: [], disposed: false,
+    async evaluate(fn, budget) { this.evaluations++; this.budgets.push(budget); if (this.disposed) throw new Error('FAKE_DISPOSED_REFERENCE');
+      await actions.evaluate?.(); if (this.disposed) throw new Error('FAKE_DISPOSED_REFERENCE'); const result = fn(material, budget);
+      if (fn === snapshotDiagnosticValue) this.snapshots.push({ complete: result.complete, code: result.code, bytes: result.bytes, nodes: result.nodes }); return result; },
+    async dispose() { this.disposals++; this.disposed = true; await actions.dispose?.(); } });
+  const borrowed = reference(value); borrowed.acquisitions = 0; borrowed.owned = [];
+  borrowed.evaluateHandle = async function(fn) {
+    this.acquisitions++; await hooks.acquire?.(); if (this.disposed) throw new Error('FAKE_DISPOSED_REFERENCE');
+    const returned = fn(value); hooks.returned?.(returned);
+    const material = await returned; // Explicit API awaitPromise semantics, not a direct handle of fn(value).
+    const owned = reference(material, hooks); this.owned.push(owned); return owned;
+  };
+  return borrowed;
+}
+const ownDisposedOnce = handle => handle.disposals === 0 && handle.owned.length === 1 && handle.owned[0].disposals === 1;
+const fakeConsole = (handles = [], text = 'synthetic-console', url = 'http://127.0.0.1/synthetic-location') => ({
+  args: () => handles, text: () => text, type: () => 'error', location: () => ({ url, line: 0, column: 0, lineNumber: 0, columnNumber: 0 }),
+});
+const fakeFailure = () => ({ failure: () => ({ errorText: 'synthetic-cancelled' }), url: () => 'http://127.0.0.1/?token=synthetic-failed' });
+
+test('attachment binds all context callbacks before actions and mints only a live reference capability', async () => {
+  const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture();
+  const attachment = capture.attach(context);
+  assert.ok(attachment && Object.isFrozen(attachment) && ['console', 'weberror', 'requestfailed', 'close'].every(name => context.listenerCount(name) === 1), 'ATTACH_BEFORE_ACTIONS');
+  assert.ok(context.listenerCount('pageerror') === 0, 'ATTACH_DUPLICATE_ERROR_SOURCE');
+  assert.ok(typeof JSON.parse(JSON.stringify(attachment)).close === 'undefined' && JSON.stringify(capture) === '{}', 'ATTACH_JSON_CAPABILITY');
+  assert.ok(new PrivacyBrowserCapture().attach(context) === null, 'ATTACH_CONTEXT_ALREADY_CLAIMED');
+  await attachment.close();
+  assert.ok(capture.attach(new FakeBrowserContext()) === null && capture.captureSummary().code === 'ATTACH_DUPLICATE', 'ATTACH_OWNER_REUSED');
+  for (const candidate of [null, {}, { pages: [], close: true }, Object.assign(new FakeBrowserContext(), { activePages: [{}] })]) {
+    const rejected = new PrivacyBrowserCapture();
+    assert.ok(rejected.attach(candidate) === null && rejected.captureSummary().code === 'ATTACH', 'ATTACH_NOT_FRESH_OR_LIVE');
+  }
+  for (const deadline of [0, -1, 15001, '1', NaN]) assert.ok(new PrivacyBrowserCapture().attach(new FakeBrowserContext(), deadline) === null, 'ATTACH_DEADLINE_BYPASS');
+  const broken = new FakeBrowserContext(), foreign = () => {}; broken.on('console', foreign);
+  broken.on = function(name, callback) { EventEmitter.prototype.on.call(this, name, callback); if (name === 'weberror') throw new Error('synthetic-on-private'); return this; };
+  const partial = new PrivacyBrowserCapture();
+  assert.ok(partial.attach(broken) === null && partial.captureSummary().code === 'ATTACH' && broken.listenerCount('console') === 1
+    && broken.listeners('console')[0] === foreign && broken.listenerCount('weberror') === 0, 'ATTACH_PARTIAL_ROLLBACK');
+});
+
+test('structured snapshot budget shares nodes and charges text metadata without changing numeric calls', () => {
+  const exact = snapshotDiagnosticValue('ñ', { bytes: 26, nodes: 1 });
+  assert.ok(exact.complete && exact.bytes === 26 && exact.nodes === 1 && snapshotDiagnosticValue('ñ', 4).bytes === 2, 'CAPTURE_STRUCTURED_BUDGET');
+  assert.ok(!snapshotDiagnosticValue('ñ', { bytes: 25, nodes: 1 }).complete && snapshotDiagnosticValue({ n: 1 }, { bytes: 65536, nodes: 1 }).code === 'NODE_LIMIT', 'CAPTURE_STRUCTURED_EXCESS');
+  let read = false;
+  const getter = Object.defineProperty({ nodes: 1 }, 'bytes', { get() { read = true; return 28; } });
+  for (const budget of [getter, { bytes: 28, nodes: 1025 }, { bytes: 28, nodes: -1 }, { bytes: 28, nodes: 1, extra: true }]) {
+    assert.ok(snapshotDiagnosticValue('synthetic', budget).code === 'INVALID_LIMIT', 'CAPTURE_STRUCTURED_OPEN_LIMIT');
+  }
+  assert.ok(!read, 'CAPTURE_STRUCTURED_LIMIT_GETTER');
+});
+
+test('three sinks retain original field metadata and allow retrospective secret registration after source close', async () => {
+  let foreign = 0;
+  const context = new FakeBrowserContext(async own => { own.emit('requestfailed', fakeFailure()); });
+  const foreignListener = () => { foreign++; }; context.on('console', foreignListener);
+  const capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+  const error = new Error('synthetic-error', { cause: new Error('synthetic-cause') });
+  Object.defineProperty(error, 'privateDetail', { value: 'synthetic-hidden' });
+  const handle = fakeHandle(error);
+  context.emit('console', fakeConsole([handle]));
+  context.emit('weberror', { error: () => error, location: () => ({ url: 'http://127.0.0.1/synthetic-error', line: 1, column: 2 }) });
+  context.emit('requestfailed', fakeFailure());
+  await attachment.drain(); const before = capture.captureSummary();
+  assert.ok(before.events.console.bytes > 256 && before.events.weberror.bytes > 256 && before.events.requestfailed.bytes > 256, 'CAPTURE_EMPTY_ORIGINAL_FIELDS');
+  assert.ok(handle.evaluations === 0 && handle.owned[0].evaluations === 1 && ownDisposedOnce(handle) && before.pending === 0, 'CAPTURE_HANDLE_NOT_OBSERVED');
+  const closed = await attachment.close();
+  assert.ok(closed.sourceComplete && closed.state === 'FROZEN' && closed.events.requestfailed.count === 2 && context.closeCalls === 1, 'CAPTURE_SOURCE_CLOSE_EVENTS');
+  assert.ok(context.listeners('console').length === 1 && context.listeners('console')[0] === foreignListener && foreign === 1, 'CAPTURE_FOREIGN_LISTENER_REMOVED');
+  for (const [kind, value] of Object.entries(registryFixtures)) capture.registerSecret(kind, value);
+  assert.ok(capture.sealSecrets().complete && capture.captureSummary().secrets.complete, 'CAPTURE_RETROSPECTIVE_REGISTRY');
+  const projection = capture.captureSummary();
+  assert.ok(!('captureSafe' in projection) && !('passed' in projection) && !('resourcesClosed' in projection) && JSON.stringify(capture) === '{}', 'CAPTURE_GLOBAL_OR_RAW_CLAIM');
+});
+
+test('owned dispose failure still attempts every acquired reference independently and drains asynchronous disposal', async () => {
+  const gate = deferred(), started = deferred(), context = new FakeBrowserContext();
+  const capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+  const first = fakeHandle('synthetic', { dispose: async () => { throw new Error('synthetic-private-dispose'); } });
+  const second = fakeHandle('synthetic');
+  const third = fakeHandle('synthetic', { dispose: async () => { started.resolve(); await gate.promise; } });
+  const foreign = fakeHandle('synthetic-foreign');
+  context.emit('console', fakeConsole([first, second, third]));
+  let drained = false; const draining = attachment.drain().then(() => { drained = true; });
+  await started.promise;
+  assert.ok(!drained && [first, second, third].every(ownDisposedOnce) && foreign.disposals === 0 && foreign.acquisitions === 0, 'CAPTURE_DISPOSE_INDEPENDENCE');
+  gate.resolve(); await draining;
+  assert.ok(second.owned[0].evaluations === 1 && capture.captureSummary().code !== 'OK' && capture.captureSummary().pending === 0, 'CAPTURE_FAILURE_NOT_STICKY');
+  assert.ok(!(await attachment.close()).sourceComplete && context.closeCalls === 1, 'CAPTURE_FAILURE_SKIPPED_CLOSE');
+});
+
+test('the same borrowed console argument remains usable by a foreign asynchronous listener after own disposal', async () => {
+  const context = new FakeBrowserContext(), gate = deferred(), handle = fakeHandle('synthetic-shared');
+  let saved, consumption;
+  const foreign = message => { saved = message.args()[0]; consumption = gate.promise.then(() => saved.evaluate(value => value === 'synthetic-shared')); };
+  context.on('console', foreign);
+  const capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+  context.emit('console', fakeConsole([handle])); await attachment.drain();
+  assert.ok(saved === handle && ownDisposedOnce(handle) && !handle.disposed && handle.owned[0] !== handle, 'CAPTURE_BORROWED_HANDLE_DISPOSED');
+  gate.resolve(); assert.ok(await consumption, 'CAPTURE_FOREIGN_ASYNC_ARGUMENT_INVALIDATED');
+  assert.ok(handle.evaluations === 1 && handle.disposals === 0 && handle.acquisitions === 1, 'CAPTURE_FOREIGN_ARGUMENT_OWNERSHIP');
+  await attachment.close();
+  assert.ok(context.listeners('console').includes(foreign), 'CAPTURE_FOREIGN_LISTENER_LOST');
+});
+
+test('acquisition, evaluation and alias failures dispose only references already independently acquired', async () => {
+  for (const mode of ['acquire', 'evaluate', 'borrowed-alias', 'owned-alias']) {
+    const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+    const first = fakeHandle('synthetic-first');
+    const second = fakeHandle('synthetic-second', { [mode]: async () => { throw new Error('synthetic-private-failure'); } });
+    if (mode.endsWith('alias')) second.evaluateHandle = async function() { this.acquisitions++; return mode === 'borrowed-alias' ? this : first.owned[0]; };
+    const third = fakeHandle('synthetic-unreached');
+    context.emit('console', fakeConsole([first, second, third])); await attachment.drain();
+    assert.ok(ownDisposedOnce(first) && first.acquisitions === 1 && second.acquisitions === 1 && third.acquisitions === 0, 'CAPTURE_ACQUIRED_PREFIX_CLEANUP');
+    assert.ok(second.disposals === 0 && third.disposals === 0 && second.owned.length === (mode === 'evaluate' ? 1 : 0)
+      && second.owned.every(owned => owned.disposals === 1) && third.owned.length === 0, 'CAPTURE_FAILURE_TOUCHES_BORROWED');
+    assert.ok(capture.captureSummary().code !== 'OK' && capture.captureSummary().pending === 0 && !(await attachment.close()).sourceComplete, 'CAPTURE_FAILURE_NOT_INVALID');
+  }
+});
+
+test('fake evaluateHandle assimilates callback promises while a null-prototype envelope preserves original type and costs', async () => {
+  const original = Promise.resolve({ marker: 'synthetic-fulfilled' }), borrowed = fakeHandle(original);
+  let identity, wrapped;
+  try {
+    identity = await borrowed.evaluateHandle(value => value);
+    assert.ok(await identity.evaluate(value => value.marker === 'synthetic-fulfilled'), 'FAKE_API_DID_NOT_AWAIT_RESULT');
+    wrapped = await borrowed.evaluateHandle(value => { const box = Object.create(null); box.value = value; return box; });
+    const budget = { bytes: 65536, nodes: 1024 }, base = snapshotDiagnosticValue(original, budget);
+    const result = await wrapped.evaluate(snapshotDiagnosticValue, budget);
+    assert.ok(!result.complete && result.code === 'UNSUPPORTED' && result.nodes === base.nodes + 1 && result.bytes === base.bytes + 34, 'CAPTURE_ENVELOPE_NOT_CHARGED');
+  } finally { if (wrapped) await wrapped.dispose(); if (identity) await identity.dispose(); }
+  assert.ok(borrowed.disposals === 0 && borrowed.owned.every(handle => handle.disposals === 1), 'FAKE_API_OWNERSHIP');
+});
+
+test('pending and differently fulfilled original promises stay unsupported without awaiting or substituting the original', async () => {
+  for (const pending of [true, false]) {
+    const original = deferred(), value = pending ? original.promise : Promise.resolve({ marker: 'synthetic-different-result' });
+    let safeEnvelope = false;
+    const borrowed = fakeHandle(value, { returned: box => { safeEnvelope = Object.getPrototypeOf(box) === null
+      && !('then' in box) && Object.getOwnPropertyDescriptor(box, 'value')?.value === value; } });
+    const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context, 100);
+    try {
+      context.emit('console', fakeConsole([borrowed])); await attachment.drain();
+      const snapshot = borrowed.owned[0]?.snapshots[0];
+      assert.ok(safeEnvelope && snapshot?.code === 'UNSUPPORTED' && !snapshot.complete && ownDisposedOnce(borrowed), 'CAPTURE_PROMISE_ORIGINAL_SUBSTITUTED');
+      assert.ok(capture.captureSummary().code === 'SNAPSHOT_INCOMPLETE' && capture.captureSummary().pending === 0, 'CAPTURE_PROMISE_ACQUISITION_WAITED');
+    } finally { original.resolve({ marker: 'synthetic-cleanup-only' }); await attachment.close(); }
+  }
+});
+
+test('thenable callbacks are never invoked and then getters are observed only inside the snapshot', async () => {
+  let capturing = false, calls = 0, reads = 0, earlyReads = 0, releaseAssimilated;
+  const original = Object.create(null);
+  Object.defineProperty(original, 'then', { get() { reads++; if (!capturing) earlyReads++;
+    return resolve => { calls++; releaseAssimilated = resolve; }; } });
+  let safeEnvelope = false;
+  const borrowed = fakeHandle(original, { returned: box => { safeEnvelope = Object.getPrototypeOf(box) === null && !('then' in box); },
+    evaluate: async () => { capturing = true; } });
+  const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context, 100);
+  try {
+    context.emit('console', fakeConsole([borrowed])); await attachment.drain();
+    const snapshot = borrowed.owned[0]?.snapshots[0];
+    assert.ok(safeEnvelope && calls === 0 && earlyReads === 0 && reads === 1 && snapshot?.code === 'UNSUPPORTED'
+      && !snapshot.complete && ownDisposedOnce(borrowed), 'CAPTURE_THENABLE_ASSIMILATED');
+    assert.ok(capture.captureSummary().code === 'SNAPSHOT_INCOMPLETE', 'CAPTURE_THENABLE_NOT_INVALID');
+  } finally { releaseAssimilated?.({ marker: 'synthetic-cleanup-only' }); await attachment.close(); }
+});
+
+test('drain follows tasks added during an earlier disposal instead of taking one pending snapshot', async () => {
+  const firstGate = deferred(), secondGate = deferred(), secondStarted = deferred();
+  const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+  const second = fakeHandle('second-synthetic', { evaluate: async () => { secondStarted.resolve(); await secondGate.promise; } });
+  const first = fakeHandle('first-synthetic', { evaluate: () => firstGate.promise, dispose: async () => { context.emit('console', fakeConsole([second])); } });
+  context.emit('console', fakeConsole([first]));
+  let drained = false; const draining = attachment.drain().then(() => { drained = true; });
+  firstGate.resolve(); await secondStarted.promise;
+  assert.ok(!drained && capture.captureSummary().pending > 0, 'CAPTURE_DRAIN_IGNORES_ADDED_TASK');
+  secondGate.resolve(); await draining;
+  assert.ok(ownDisposedOnce(first) && ownDisposedOnce(second) && capture.captureSummary().pending === 0, 'CAPTURE_LIVE_DRAIN_INCOMPLETE');
+  await attachment.close();
+});
+
+test('close is the same promise once and keeps listeners until closing callbacks and disposals finish', async () => {
+  const gate = deferred(), disposalStarted = deferred();
+  const handle = fakeHandle('closing-synthetic', { dispose: async () => { disposalStarted.resolve(); await gate.promise; } });
+  const context = new FakeBrowserContext(async own => { own.emit('console', fakeConsole([handle])); });
+  const capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+  const first = attachment.close(), second = attachment.close();
+  await disposalStarted.promise;
+  assert.ok(first === second && context.closeCalls === 1 && context.listenerCount('console') === 1 && capture.captureSummary().state === 'CLOSING', 'CAPTURE_CLOSE_PREMATURE');
+  gate.resolve(); const result = await first;
+  assert.ok(result.sourceComplete && ownDisposedOnce(handle) && context.listenerCount('console') === 0 && context.listenerCount('close') === 0, 'CAPTURE_CLOSE_NOT_FROZEN');
+});
+
+test('event arguments share decreasing byte and node budgets and oversized events never become complete', async () => {
+  const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+  const handles = Array.from({ length: 3 }, () => fakeHandle('a'.repeat(15000)));
+  context.emit('console', fakeConsole(handles)); await attachment.drain();
+  assert.ok(handles.every(ownDisposedOnce) && handles[1].owned[0].budgets[0].bytes < handles[0].owned[0].budgets[0].bytes
+    && handles[2].owned[0].budgets[0].bytes < handles[1].owned[0].budgets[0].bytes, 'CAPTURE_RENEWED_ARG_BYTES');
+  assert.ok(capture.captureSummary().code === 'SNAPSHOT_INCOMPLETE' && capture.captureSummary().events.console.bytes <= 65536, 'CAPTURE_EVENT_BYTE_EXCESS');
+  assert.ok(!(await attachment.close()).sourceComplete, 'CAPTURE_TRUNCATED_PREFIX_COMPLETE');
+  const next = new FakeBrowserContext(), nodeCapture = new PrivacyBrowserCapture(), nodeAttachment = nodeCapture.attach(next);
+  const wide = Object.fromEntries(Array.from({ length: 120 }, (_, index) => ['p' + index, 1]));
+  const many = Array.from({ length: 9 }, () => fakeHandle(wide));
+  next.emit('console', fakeConsole(many)); await nodeAttachment.drain();
+  assert.ok(many.every(ownDisposedOnce) && many[8].owned[0].budgets[0].nodes < 121 && nodeCapture.captureSummary().code === 'SNAPSHOT_INCOMPLETE', 'CAPTURE_RENEWED_ARG_NODES');
+  await nodeAttachment.close();
+  const extra = new FakeBrowserContext(), extraCapture = new PrivacyBrowserCapture(), extraAttachment = extraCapture.attach(extra);
+  const excessive = Array.from({ length: 17 }, () => fakeHandle('synthetic'));
+  extra.emit('console', fakeConsole(excessive)); await extraAttachment.drain();
+  assert.ok(excessive.every(handle => handle.acquisitions === 0 && handle.evaluations === 0 && handle.disposals === 0 && handle.owned.length === 0)
+    && extraCapture.captureSummary().code !== 'OK', 'CAPTURE_ARG_LIMIT_OR_CLEANUP');
+  await extraAttachment.close();
+  const hugeContext = new FakeBrowserContext(), hugeCapture = new PrivacyBrowserCapture(), hugeAttachment = hugeCapture.attach(hugeContext);
+  let indexed = false, iterated = false; const borrowed = fakeHandle('synthetic-large-list'), huge = new Array(1000000);
+  Object.defineProperty(huge, '0', { get() { indexed = true; return borrowed; } });
+  huge[Symbol.iterator] = function() { iterated = true; throw new Error('SYNTHETIC_UNBOUNDED_ITERATOR'); };
+  hugeContext.emit('console', fakeConsole(huge)); await hugeAttachment.drain();
+  assert.ok(!indexed && !iterated && borrowed.acquisitions === 0 && borrowed.disposals === 0 && borrowed.owned.length === 0
+    && hugeCapture.captureSummary().code !== 'OK' && hugeCapture.captureSummary().pending === 0, 'CAPTURE_UNBOUNDED_REJECTED_INPUT_WORK');
+  await hugeAttachment.close();
+});
+
+test('one shared ledger reserves pending work before acquisition and does not create per-event secret budgets', async () => {
+  const gate = deferred(), context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+  const handles = Array.from({ length: 6 }, () => fakeHandle('synthetic', { evaluate: () => gate.promise }));
+  for (const handle of handles) context.emit('console', fakeConsole([handle]));
+  let acquired = false; const rejected = fakeConsole(); rejected.args = () => { acquired = true; return []; };
+  context.emit('console', rejected);
+  const pending = capture.captureSummary();
+  assert.ok(!acquired && pending.pending <= 16 && pending.code === 'BUDGET' && pending.secrets.reservedBytes > 0, 'CAPTURE_PENDING_NOT_PRE_RESERVED');
+  assert.ok(capture.registerSecret('body', 'a'.repeat(65536)).code === 'BUDGET', 'CAPTURE_MINTED_ANOTHER_LEDGER');
+  gate.resolve(); await attachment.drain();
+  assert.ok(handles.every(ownDisposedOnce) && capture.secretSummary().reservedBytes === 0 && capture.captureSummary().code === 'BUDGET', 'CAPTURE_PENDING_CREDITS_OR_STICKY');
+  await attachment.close();
+});
+
+test('per-sink count and retained bytes are cumulative across drains and bounded independently', async () => {
+  const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+  for (let index = 0; index < 257; index++) { context.emit('requestfailed', fakeFailure()); await attachment.drain(); }
+  assert.ok(capture.captureSummary().code === 'EVENT_LIMIT' && capture.captureSummary().events.requestfailed.count === 256, 'CAPTURE_EVENT_COUNT_RESET');
+  await attachment.close();
+  const second = new FakeBrowserContext(), large = new PrivacyBrowserCapture(), owner = large.attach(second);
+  for (let index = 0; index < 32 && large.captureSummary().code === 'OK'; index++) { second.emit('console', fakeConsole([], 'a'.repeat(30000))); await owner.drain(); }
+  assert.ok(large.captureSummary().code === 'SINK_LIMIT' && large.captureSummary().events.console.bytes <= 1048576, 'CAPTURE_SINK_BYTES_RESET');
+  await owner.close();
+});
+
+test('unexpected close, missing close event, close rejection and off failures remain invalid while cleanup is attempted', async () => {
+  const unexpected = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(unexpected);
+  unexpected.emit('close'); await attachment.close();
+  assert.ok(capture.captureSummary().code === 'UNEXPECTED_CLOSE' && !capture.captureSummary().sourceComplete, 'CAPTURE_UNEXPECTED_CLOSE_ACCEPTED');
+  const missing = new FakeBrowserContext(); missing.close = async () => { missing.closeCalls++; };
+  const missingCapture = new PrivacyBrowserCapture(), missingOwner = missingCapture.attach(missing); await missingOwner.close();
+  assert.ok(missingCapture.captureSummary().code === 'MISSING_CLOSE' && !missingCapture.captureSummary().sourceComplete, 'CAPTURE_CLOSE_EVENT_NOT_REQUIRED');
+  const failing = new FakeBrowserContext(async () => { throw new Error('synthetic-close-private'); });
+  const failedCapture = new PrivacyBrowserCapture(), failedOwner = failedCapture.attach(failing); await failedOwner.close();
+  assert.ok(failedCapture.captureSummary().code === 'CLOSE' && failing.listenerCount('requestfailed') === 0, 'CAPTURE_CLOSE_REJECTION_OR_OFF_SKIPPED');
+  const off = new FakeBrowserContext(); let attempts = 0;
+  off.off = function(name, callback) { attempts++; if (name === 'console') throw new Error('synthetic-off-private'); return EventEmitter.prototype.off.call(this, name, callback); };
+  const offCapture = new PrivacyBrowserCapture(), offOwner = offCapture.attach(off); await offOwner.close();
+  assert.ok(attempts === 4 && offCapture.captureSummary().code === 'OFF' && !offCapture.captureSummary().sourceComplete, 'CAPTURE_OFF_CLEANUP_NOT_INDEPENDENT');
+});
+
+test('shortened observation deadline never frees unfinished credits or confuses later cleanup with success', async () => {
+  const gate = deferred(), context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context, 1);
+  const handle = fakeHandle('synthetic-pending', { evaluate: () => gate.promise });
+  context.emit('console', fakeConsole([handle]));
+  const result = await attachment.close();
+  assert.ok(result.code === 'TIMEOUT' && !result.sourceComplete && result.pending === 1 && result.secrets.reservedBytes > 0 && context.listenerCount('console') === 1, 'CAPTURE_TIMEOUT_FAKE_CLOSURE');
+  gate.resolve(); await new Promise(resolve => setImmediate(resolve));
+  const later = capture.captureSummary();
+  assert.ok(later.code === 'TIMEOUT' && !later.sourceComplete && later.pending === 0 && later.secrets.reservedBytes === 0 && ownDisposedOnce(handle) && context.closeCalls === 1, 'CAPTURE_TIMEOUT_RETAGGED_OR_LEAKED');
+});
+
+test('late owned callback and unexpected event shapes never produce a conforming source', async () => {
+  const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+  const late = context.listeners('requestfailed')[0]; await attachment.close(); late(fakeFailure());
+  assert.ok(capture.captureSummary().code === 'LATE_EVENT' && !capture.captureSummary().sourceComplete, 'CAPTURE_LATE_EVENT_IGNORED');
+  const cases = [ ['console', { ...fakeConsole(), text: () => ({}) }], ['weberror', { error: () => ({}), location: () => ({ url: '', line: 0, column: 0 }) }],
+    ['weberror', { error: () => { throw new Error('synthetic-event-private'); } }], ['requestfailed', { failure: () => null, url: () => 'synthetic' }],
+    ['requestfailed', { failure: () => ({ errorText: '\ud800' }), url: () => 'synthetic' }] ];
+  for (const [name, event] of cases) {
+    const own = new FakeBrowserContext(), observed = new PrivacyBrowserCapture(), live = observed.attach(own);
+    own.emit(name, event); await live.drain(); const summary = await live.close();
+    assert.ok(summary.code !== 'OK' && !summary.sourceComplete && summary.pending === 0, 'CAPTURE_EVENT_INVALIDITY_LOST');
+  }
 });
