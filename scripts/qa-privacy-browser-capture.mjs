@@ -115,7 +115,7 @@ const CONSOLE_TYPES = Object.freeze('log debug info error warning dir dirxml tab
 
 /** Append-only originals/variants remain private RAM, never diagnostics.
  * One owner ledger (512 base metadata bytes), ready to share with later event admission.
- * Logical text/metadata accounting, NOT a V8/RSS guarantee. No privacy verdict yet.
+ * Logical text/metadata accounting, NOT a V8/RSS guarantee or browser/global acceptance.
  */
 export class PrivacyBrowserCapture {
   #secrets = new Map();
@@ -133,6 +133,7 @@ export class PrivacyBrowserCapture {
   #closing;
   #closePromise;
   #deadlineMs = 15000;
+  #evaluationMetadata = false;
 
   #fail(code) { if (this.#code === 'OK') this.#code = code; return this.secretSummary(); }
   #reserve(bytes) {
@@ -192,6 +193,42 @@ export class PrivacyBrowserCapture {
       sourceComplete: this.#sourceState === 'FROZEN' && this.#captureCode === 'OK' && this.#code === 'OK' && this.#pending.size === 0,
       pending: this.#pending.size, events: Object.freeze(Object.fromEntries(SINK_NAMES.map(name => [name,
         Object.freeze({ count: this.#sinks[name].events, bytes: this.#sinks[name].bytes })]))), secrets: this.secretSummary() });
+  }
+  evaluate() {
+    if (!this.#evaluationMetadata) {
+      // Fixed three-sink projection allowance in the SAME ledger, once; no retained verdict cache.
+      if (!this.#reserve(1024)) this.#invalid('EVALUATE_BUDGET');
+      else { this.#reservedBytes -= 1024; this.#retainedBytes += 1024; this.#evaluationMetadata = true; }
+    }
+    // Premature evaluation is sticky. It cannot later bless a prefix once its source finishes.
+    if (this.#captureCode === 'OK' && this.#code === 'OK') {
+      if (this.#sourceState !== 'FROZEN' || this.#pending.size) this.#invalid('EVALUATE_PREMATURE');
+      else if (!this.#sealed) this.#invalid('EVALUATE_UNSEALED');
+    }
+    const source = this.captureSummary(), secrets = source.secrets;
+    const ready = source.sourceComplete && secrets.complete;
+    const sinks = {};
+    let state = ready ? 'EMPTY' : 'INCOMPLETE', events = 0, bytes = 0;
+    for (const name of SINK_NAMES) {
+      const sink = this.#sinks[name]; let leak = false;
+      if (ready) {
+        // Visit EVERY retained original, including events predating registration. No concatenation/copies/regex.
+        for (const original of sink.originals) for (const part of original) {
+          for (const secret of this.#secrets.values()) for (const variant of secret.variants) {
+            if (variant.length <= part.length && part.includes(variant)) leak = true;
+          }
+        }
+      }
+      const sinkState = !ready ? 'INCOMPLETE' : !sink.events ? 'EMPTY' : leak ? 'LEAK' : 'CLEAN';
+      sinks[name] = Object.freeze({ state: sinkState, count: sink.events, bytes: sink.bytes });
+      events += sink.events; bytes += sink.bytes;
+      if (ready && sink.events) { if (leak) state = 'LEAK'; else if (state === 'EMPTY') state = 'CLEAN'; }
+    }
+    return Object.freeze({ schema: 1, state,
+      code: !ready ? source.code : state === 'LEAK' ? 'SECRET_LEAK' : state === 'EMPTY' ? 'CAPTURE_EMPTY' : 'OK',
+      captureSafe: state === 'CLEAN', sourceComplete: source.sourceComplete, events, bytes,
+      secrets: Object.freeze({ complete: secrets.complete, sealed: secrets.sealed, values: secrets.values,
+        variants: secrets.variants, counts: secrets.counts }), sinks: Object.freeze(sinks) });
   }
   // deadlineMs is a technical test seam: integers 1..15000 can only shorten the default observation window.
   attach(context, deadlineMs = 15000) {

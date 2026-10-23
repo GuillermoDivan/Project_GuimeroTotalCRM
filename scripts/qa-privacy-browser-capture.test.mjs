@@ -584,3 +584,112 @@ test('late owned callback and unexpected event shapes never produce a conforming
     assert.ok(summary.code !== 'OK' && !summary.sourceComplete && summary.pending === 0, 'CAPTURE_EVENT_INVALIDITY_LOST');
   }
 });
+
+// C3 tests remain synthetic Node observations, NOT browser listener/transport or global acceptance.
+function emitPrivacySink(context, sink, value) {
+  if (sink === 'console') context.emit(sink, fakeConsole([], value));
+  else if (sink === 'weberror') context.emit(sink, { error: () => new Error(value), location: () => ({ url: 'http://127.0.0.1/diagnostic', line: 0, column: 0 }) });
+  else context.emit(sink, { failure: () => ({ errorText: value }), url: () => 'http://127.0.0.1/diagnostic' });
+}
+
+test('each observed sink has positive and nonempty negative original controls without granting native coverage', async () => {
+  for (const sink of ['console', 'weberror', 'requestfailed']) for (const leak of [false, true]) {
+    const context = new FakeBrowserContext(), capture = registeredFixture(), attachment = capture.attach(context);
+    emitPrivacySink(context, sink, leak ? registryFixtures.body : 'ordinary-diagnostic');
+    await attachment.close(); capture.sealSecrets(); const result = capture.evaluate();
+    assert.ok(result.state === (leak ? 'LEAK' : 'CLEAN') && result.captureSafe === !leak && result.sourceComplete && result.events === 1, 'PRIVACY_SINK_CONTROL');
+    assert.ok(result.sinks[sink].state === result.state && Object.entries(result.sinks).every(([name, row]) => name === sink || row.state === 'EMPTY'), 'PRIVACY_EMPTY_SINK_IS_NOT_PASSED');
+  }
+});
+
+test('secondary console locations, non-enumerables, Error causes and failed-request URLs are checked as originals', async () => {
+  const privateError = value => Object.defineProperty(new Error('ordinary-error'), 'privateDetail', { value });
+  const causeError = value => new Error('ordinary-error', { cause: new Error(value) });
+  const location = value => ({ url: 'http://127.0.0.1/?token=' + value, line: 0, column: 0 });
+  const cases = [ ['console', () => fakeConsole([], 'ordinary-diagnostic', location(registryFixtures.verification).url)],
+    ['console', () => fakeConsole([fakeHandle(privateError(registryFixtures.body))])],
+    ['console', () => fakeConsole([fakeHandle(causeError(registryFixtures.password))])],
+    ['weberror', () => ({ error: () => new Error('ordinary-error'), location: () => location(registryFixtures.verification) })],
+    ['weberror', () => ({ error: () => privateError(registryFixtures.email), location: () => location('ordinary-token') })],
+    ['weberror', () => ({ error: () => causeError(registryFixtures.refresh), location: () => location('ordinary-token') })],
+    ['requestfailed', () => ({ failure: () => ({ errorText: 'ordinary-failure' }), url: () => location(registryFixtures.access).url })] ];
+  for (const [sink, event] of cases) {
+    const context = new FakeBrowserContext(), capture = registeredFixture(), attachment = capture.attach(context);
+    context.emit(sink, event()); await attachment.close(); capture.sealSecrets(); const result = capture.evaluate();
+    assert.ok(result.state === 'LEAK' && !result.captureSafe && result.sinks[sink].state === 'LEAK', 'PRIVACY_SECONDARY_ORIGINAL_MISSED');
+  }
+});
+
+test('all six known classes and finite codifications are detected across registration before and after retained events', async () => {
+  const extra = '\u083e?\n"x', entries = [...Object.entries(registryFixtures), ['body', extra]];
+  assert.ok(knownSecretVariants(extra).length === 8, 'PRIVACY_VARIANT_CONTROL_INCOMPLETE');
+  for (const [, value] of entries) for (const variant of knownSecretVariants(value)) for (const late of [false, true]) {
+    const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+    if (!late) for (const [kind, secret] of entries) capture.registerSecret(kind, secret);
+    context.emit('console', fakeConsole([], 'ordinary-prefix')); context.emit('console', fakeConsole([], variant));
+    context.emit('console', fakeConsole([], 'ordinary-suffix')); await attachment.close();
+    if (late) for (const [kind, secret] of entries) capture.registerSecret(kind, secret);
+    capture.sealSecrets(); const result = capture.evaluate();
+    assert.ok(result.state === 'LEAK' && !result.captureSafe && result.events === 3 && result.secrets.complete
+      && result.secrets.values === 7 && result.secrets.counts.body === 2, 'PRIVACY_RETROSPECTIVE_VARIANT_MISSED');
+  }
+});
+
+test('premature, pending, unsealed and missing-class evaluation never blesses a later completed prefix', async () => {
+  const premature = registeredFixture(); premature.sealSecrets();
+  assert.ok(premature.evaluate().state === 'INCOMPLETE', 'PRIVACY_PREMATURE_CLEAN');
+  const laterContext = new FakeBrowserContext(), later = premature.attach(laterContext);
+  emitPrivacySink(laterContext, 'console', 'ordinary-diagnostic'); await later.close();
+  assert.ok(premature.evaluate().code === 'EVALUATE_PREMATURE' && !premature.evaluate().captureSafe, 'PRIVACY_PREMATURE_NOT_STICKY');
+  for (const missing of [false, true]) {
+    const context = new FakeBrowserContext(), capture = missing ? new PrivacyBrowserCapture() : registeredFixture(), attachment = capture.attach(context);
+    if (missing) capture.registerSecret('email', registryFixtures.email);
+    emitPrivacySink(context, 'console', 'ordinary-diagnostic'); await attachment.close();
+    if (missing) capture.sealSecrets(); const result = capture.evaluate();
+    assert.ok(result.state === 'INCOMPLETE' && !result.captureSafe && Object.values(result.sinks).every(row => row.state === 'INCOMPLETE'), 'PRIVACY_MISSING_OR_UNSEALED_CLEAN');
+    capture.sealSecrets(); assert.ok(capture.evaluate().state === 'INCOMPLETE', 'PRIVACY_LATE_SEAL_REPAIRS_FAILED_EVALUATION');
+  }
+  const gate = deferred(), context = new FakeBrowserContext(), capture = registeredFixture(), attachment = capture.attach(context);
+  capture.sealSecrets(); context.emit('console', fakeConsole([fakeHandle('ordinary', { evaluate: () => gate.promise })]));
+  try { assert.ok(capture.evaluate().state === 'INCOMPLETE' && capture.captureSummary().pending > 0, 'PRIVACY_PENDING_CLEAN'); }
+  finally { gate.resolve(); await attachment.close(); }
+  assert.ok(!capture.evaluate().captureSafe, 'PRIVACY_PENDING_PREFIX_RETAGGED');
+});
+
+test('empty capture differs from empty individual sinks and current reevaluation revokes historical CLEAN after invalidation', async () => {
+  const empty = registeredFixture(), emptyContext = new FakeBrowserContext();
+  await empty.attach(emptyContext).close(); empty.sealSecrets(); const absent = empty.evaluate();
+  assert.ok(absent.state === 'EMPTY' && !absent.captureSafe && absent.events === 0 && Object.values(absent.sinks).every(row => row.state === 'EMPTY'), 'PRIVACY_EMPTY_VACUOUS_CLEAN');
+  for (const late of ['event', 'registration']) {
+    const context = new FakeBrowserContext(), capture = registeredFixture(), attachment = capture.attach(context);
+    const callback = context.listeners('requestfailed')[0]; emitPrivacySink(context, 'console', 'ordinary-diagnostic');
+    await attachment.close(); capture.sealSecrets(); const before = capture.secretSummary().retainedBytes, clean = capture.evaluate();
+    const charged = capture.secretSummary().retainedBytes, repeated = capture.evaluate();
+    assert.ok(clean.state === 'CLEAN' && repeated.state === 'CLEAN' && repeated !== clean && charged === before + 1024
+      && capture.secretSummary().retainedBytes === charged, 'PRIVACY_METADATA_OR_CACHED_VERDICT');
+    assert.ok(Object.isFrozen(clean) && Object.isFrozen(clean.sinks) && Object.values(clean.sinks).every(Object.isFrozen)
+      && Object.isFrozen(clean.secrets.counts), 'PRIVACY_MUTABLE_PROJECTION');
+    assert.ok(Object.keys(clean).sort().join() === 'bytes,captureSafe,code,events,schema,secrets,sinks,sourceComplete,state'
+      && !('resourcesClosed' in clean) && !('passed' in clean) && JSON.stringify(capture) === '{}', 'PRIVACY_OPEN_OR_GLOBAL_PROJECTION');
+    const text = JSON.stringify(clean);
+    assert.ok(Object.values(registryFixtures).every(value => knownSecretVariants(value).every(variant => !text.includes(variant))), 'PRIVACY_PROJECTION_EXPOSES_MATERIAL');
+    if (late === 'event') callback(fakeFailure()); else capture.registerSecret('body', 'post-seal-known-value');
+    const current = capture.evaluate();
+    assert.ok(current.state === 'INCOMPLETE' && !current.captureSafe && current !== clean && clean.state === 'CLEAN', 'PRIVACY_STALE_CLEAN_REUSED');
+  }
+});
+
+test('failed original capture, oversize and timed-out work remain incomplete after prefix retention or later settlement', async () => {
+  const invalid = [fakeConsole([], 'a'.repeat(32768)), { ...fakeConsole(), text: () => { throw new Error('synthetic-original-private'); } }];
+  for (const event of invalid) {
+    const context = new FakeBrowserContext(), capture = registeredFixture(), attachment = capture.attach(context);
+    emitPrivacySink(context, 'requestfailed', 'ordinary-prefix'); context.emit('console', event);
+    await attachment.close(); capture.sealSecrets(); const result = capture.evaluate();
+    assert.ok(result.state === 'INCOMPLETE' && !result.captureSafe && result.sinks.requestfailed.state === 'INCOMPLETE', 'PRIVACY_FAILED_PREFIX_CLEAN');
+  }
+  const gate = deferred(), context = new FakeBrowserContext(), capture = registeredFixture(), attachment = capture.attach(context, 1);
+  capture.sealSecrets(); context.emit('console', fakeConsole([fakeHandle('ordinary', { evaluate: () => gate.promise })]));
+  await attachment.close(); assert.ok(capture.evaluate().state === 'INCOMPLETE', 'PRIVACY_TIMEOUT_CLEAN');
+  gate.resolve(); await new Promise(resolve => setImmediate(resolve));
+  assert.ok(capture.evaluate().state === 'INCOMPLETE' && capture.evaluate().code === 'TIMEOUT' && !capture.evaluate().captureSafe, 'PRIVACY_TIMEOUT_SETTLEMENT_RETAGGED');
+});
