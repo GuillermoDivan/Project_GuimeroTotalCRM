@@ -8,6 +8,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdir, lstat, realpath, open, rename, symlink, link, rm } from 'node:fs/promises';
 import { samePhysicalPath } from './qa-path-identity.mjs';
+import { privacyBrowserControlScope, privacyBrowserControls, projectPrivacyBrowserBootstrap, privacyBrowserCanaries } from './qa-privacy-browser.mjs';
 
 // Native modules/process/streams below are explicit Node fakes. No real spawn, Worker, signal or browser.
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -503,4 +504,69 @@ test('N2 actual executable fence rejects browsers dotdot escape before hash/impo
       }
     }
   });
+});
+
+// N3a pure data oracles, no FD/receipt/native ownership is created by valid JSON.
+const bootstrapData = () => ({ schema: 1, runId: '20261023123456789-12345678-1234-1234-1234-123456789abc',
+  actorId: 'abcdefab-1234-1234-1234-abcdefabcdef', scenario: 'console-negative', nonce: 'ab'.repeat(16),
+  sourceSha256: '01'.repeat(32), receiptSha256: '23'.repeat(32) });
+function rejectedBootstrap(value) {
+  let error; try { projectPrivacyBrowserBootstrap(value); } catch (failure) { error = failure; }
+  assert.ok(error instanceof Error && error.message === 'PRIVACY_BROWSER_BOOTSTRAP_INVALID' && error.cause === undefined, 'BOOTSTRAP_UNSAFE_REJECTION');
+}
+
+test('N3a controls are exactly ten immutable identities and scope is not E2-B or a runtime result', () => {
+  assert.ok(privacyBrowserControls.length === 10 && new Set(privacyBrowserControls).size === 10 && Object.isFrozen(privacyBrowserControls), 'BOOTSTRAP_CONTROL_INVENTORY');
+  assert.ok(privacyBrowserControls.join(',') === 'prebound-stop,invalid-config,console-negative,console-positive,weberror-negative,weberror-positive,requestfailed-negative,requestfailed-positive,failure,cancel'
+    && privacyBrowserControlScope === 'NATIVE_BROWSER_CONTROL_NOT_E2B' && !privacyBrowserControls.includes('console') && !privacyBrowserControls.includes('CONSOLE-NEGATIVE'), 'BOOTSTRAP_CONTROL_ALIAS_OR_SCOPE');
+});
+
+test('N3a projects only seven bounded primitive fields, frozen and roundtrippable as data but never a capability', () => {
+  for (const scenario of privacyBrowserControls) {
+    const input = Object.assign(Object.create(null), bootstrapData(), { scenario }), result = projectPrivacyBrowserBootstrap(input);
+    assert.ok(Object.isFrozen(result) && Object.getPrototypeOf(result) === null && Object.keys(result).length === 7
+      && Object.keys(input).every(key => result[key] === input[key]) && Buffer.byteLength(JSON.stringify(result), 'utf8') <= 4096, 'BOOTSTRAP_VALID_DATA');
+    const json = JSON.parse(JSON.stringify(result)), again = projectPrivacyBrowserBootstrap(json);
+    assert.ok(again.actorId === result.actorId && !('launch' in json) && !('close' in json) && !('actorDir' in json) && !('fd' in json), 'BOOTSTRAP_JSON_MINTED_AUTHORITY');
+  }
+});
+
+test('N3a rejects shapes, accessors, proxies and serialization hooks without invoking input code', () => {
+  let touched = false;
+  const getter = Object.defineProperty(bootstrapData(), 'scenario', { get() { touched = true; throw new Error('synthetic-private-getter'); } });
+  const hook = { ...bootstrapData(), toJSON() { touched = true; return bootstrapData(); } };
+  const proxy = new Proxy(bootstrapData(), { get() { touched = true; throw new Error('synthetic-private-get'); },
+    ownKeys() { touched = true; throw new Error('synthetic-private-keys'); }, getPrototypeOf() { touched = true; throw new Error('synthetic-private-prototype'); } });
+  const missing = bootstrapData(); delete missing.nonce;
+  const revocable = Proxy.revocable(bootstrapData(), {}); revocable.revoke();
+  for (const input of [null, [], 'synthetic-json', missing, getter, hook, proxy, revocable.proxy,
+    Object.assign(Object.create({ inherited: true }), bootstrapData()), { ...bootstrapData(), [Symbol('synthetic')]: 1 },
+    { ...bootstrapData(), sourceSha256: { toString() { touched = true; return '0'.repeat(64); } } }]) rejectedBootstrap(input);
+  assert.ok(!touched, 'BOOTSTRAP_INPUT_HOOK_EXECUTED');
+});
+
+test('N3a rejects nonfinite/schema/grammar/large fields and free routes before any fake launch effect', () => {
+  const good = bootstrapData(); let launches = 0;
+  const bad = [{ ...good, schema: NaN }, { ...good, schema: Infinity }, { ...good, schema: '1' }, { ...good, actorId: good.actorId.toUpperCase() },
+    { ...good, runId: '\u0017' + good.runId }, { ...good, runId: good.runId.slice(1) }, { ...good, actorId: 'synthetic-invalid' },
+    { ...good, nonce: 'prefix-' + good.nonce }, { ...good, nonce: 'A'.repeat(32) }, { ...good, sourceSha256: 'g'.repeat(64) },
+    { ...good, receiptSha256: 'A'.repeat(64) }, { ...good, sourceSha256: 'x'.repeat(10000) }, { ...good, scenario: 'console-negative ' },
+    ...['path', 'executable', 'env', 'script', 'selector', 'port'].map(key => ({ ...good, [key]: 'synthetic-free-route' }))];
+  for (const input of bad) {
+    rejectedBootstrap(input);
+    try { projectPrivacyBrowserBootstrap(input); launches++; } catch { /* admission precedes a fake effect; no raw assertion data */ }
+  }
+  assert.ok(launches === 0, 'BOOTSTRAP_EFFECT_BEFORE_VALIDATION');
+});
+
+test('N3a canaries have exactly six finite fictitious RAM-only classes and invalid nonce never coerces or exports detail', () => {
+  const values = privacyBrowserCanaries('ab'.repeat(16));
+  assert.ok(Object.isFrozen(values) && Object.getPrototypeOf(values) === null && Object.keys(values).sort().join() === 'access,body,email,password,refresh,verification'
+    && new Set(Object.values(values)).size === 6 && Object.values(values).every(value => typeof value === 'string' && value.length > 0 && value.length <= 128 && value.isWellFormed()), 'BOOTSTRAP_CANARY_SHAPE');
+  let touched = false;
+  for (const nonce of [null, undefined, 0, '', 'ab', 'A'.repeat(32), 'x'.repeat(10000), { toString() { touched = true; return 'ab'.repeat(16); } }]) {
+    let error; try { privacyBrowserCanaries(nonce); } catch (failure) { error = failure; }
+    assert.ok(error instanceof Error && error.message === 'PRIVACY_BROWSER_CANARIES_INVALID' && error.cause === undefined, 'BOOTSTRAP_CANARY_REJECTION');
+  }
+  assert.ok(!touched, 'BOOTSTRAP_CANARY_COERCED');
 });
