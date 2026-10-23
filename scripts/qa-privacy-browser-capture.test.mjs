@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { knownSecretVariants, snapshotDiagnosticValue, PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
+import { knownSecretVariants, snapshotDiagnosticValue, PrivacyBrowserCapture, assertPrivacyArtifactOptions } from './qa-privacy-browser-capture.mjs';
 import { runInNewContext } from 'node:vm';
 import { EventEmitter } from 'node:events';
 
@@ -692,4 +692,150 @@ test('failed original capture, oversize and timed-out work remain incomplete aft
   await attachment.close(); assert.ok(capture.evaluate().state === 'INCOMPLETE', 'PRIVACY_TIMEOUT_CLEAN');
   gate.resolve(); await new Promise(resolve => setImmediate(resolve));
   assert.ok(capture.evaluate().state === 'INCOMPLETE' && capture.evaluate().code === 'TIMEOUT' && !capture.evaluate().captureSafe, 'PRIVACY_TIMEOUT_SETTLEMENT_RETAGGED');
+});
+
+// C4 options and enumeration closures are Node fakes only. No filesystem/native ownership is tested here.
+const artifactOptions = () => ({ launch: { executablePath: 'own-chromium', headless: true, artifactsDir: 'own-artifacts',
+  host: '127.0.0.1', port: 0, args: [], env: { PATH: 'own-tools', TEMP: 'own-temp' } },
+  context: { baseURL: 'http://127.0.0.1:12345', acceptDownloads: false, serviceWorkers: 'block' } });
+function rejectsArtifactOptions(launch, context) {
+  let failure; try { assertPrivacyArtifactOptions(launch, context); } catch (error) { failure = error; }
+  assert.ok(failure instanceof Error && failure.message === 'PRIVACY_BROWSER_ARTIFACT_OPTIONS' && failure.cause === undefined, 'ARTIFACT_OPTIONS_NOT_CLOSED');
+}
+const artifactFrame = (overrides = {}) => ({ schema: 1, scopes: [0, 3], unexpectedFiles: 0, links: 0, identityChanges: 0, complete: true, ...overrides });
+async function artifactCapture(deadlineMs = 15000) {
+  const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context, deadlineMs);
+  await attachment.close(); return { context, capture, attachment };
+}
+
+test('programmatic artifact options use a minimal non-recording whitelist and reject even falsy recording keys before effects', () => {
+  const valid = artifactOptions(); let effects = 0;
+  assert.ok(assertPrivacyArtifactOptions(valid.launch, valid.context) === true && !Object.isFrozen(valid.launch), 'ARTIFACT_OPTIONS_VALID');
+  const ambient = { ...valid.launch }; delete ambient.env; rejectsArtifactOptions(ambient, valid.context);
+  const forbidden = ['recordVideo', 'recordHar', 'tracing', 'trace', 'screenshot', 'screenshots', 'video', 'outputDir', 'outputPath', 'tracesDir', 'downloadsPath', 'logger'];
+  for (const key of forbidden) for (const value of [undefined, null, false, 0, '', 'off']) {
+    rejectsArtifactOptions({ ...valid.launch, [key]: value }, valid.context);
+    rejectsArtifactOptions(valid.launch, { ...valid.context, [key]: value });
+  }
+  try { assertPrivacyArtifactOptions({ ...valid.launch, args: ['--log-net-log=synthetic-private'] }, valid.context); effects++; } catch { /* fixed failure, no raw diagnostic */ }
+  assert.ok(effects === 0, 'ARTIFACT_OPTIONS_EFFECT_BEFORE_GUARD');
+  for (const launch of [{ ...valid.launch, ignoreDefaultArgs: false }, { ...valid.launch, headless: false },
+    { ...valid.launch, env: { DEBUG: 'synthetic' } }, { ...valid.launch, env: { NODE_OPTIONS: 'synthetic' } },
+    { ...valid.launch, env: { CHROME_LOG_FILE: 'synthetic-private' } }, { ...valid.launch, executablePath: 'a'.repeat(32769) },
+    { ...valid.launch, artifactsDir: '\ud800' }, { ...valid.launch, artifactsDir: '' }, Object.assign(Object.create({ inherited: true }), valid.launch)]) rejectsArtifactOptions(launch, valid.context);
+  for (const context of [{ baseURL: valid.context.baseURL }, { ...valid.context, acceptDownloads: true }, { ...valid.context, serviceWorkers: 'allow' },
+    { ...valid.context, baseURL: 'http://example.invalid' }, { ...valid.context, baseURL: 'http://127.0.0.1:0/' },
+    { ...valid.context, baseURL: 'http://user@127.0.0.1:12345/' }]) rejectsArtifactOptions(valid.launch, context);
+  let read = false;
+  const getter = Object.defineProperty({ ...valid.launch }, 'executablePath', { get() { read = true; throw new Error('synthetic-private'); } });
+  rejectsArtifactOptions(getter, valid.context);
+  rejectsArtifactOptions(Object.defineProperty({ ...valid.launch }, 'constructor', { get() { read = true; return Object; } }), valid.context);
+  rejectsArtifactOptions({ ...valid.launch, env: Object.defineProperty({}, 'PATH', { get() { read = true; return 'synthetic'; } }) }, valid.context);
+  assert.ok(!read, 'ARTIFACT_OPTIONS_GETTER_READ');
+});
+
+test('artifact callback starts after source close and its owner closure awaits all other fake closers before enumeration', async () => {
+  const { context, capture } = await artifactCapture(100), started = deferred(), browser = deferred(), server = deferred(), disposed = deferred();
+  let calls = 0, enumerations = 0, sourceClosed = false;
+  const enumerateOwn = async () => { calls++; sourceClosed = context.closeCalls === 1 && capture.captureSummary().state === 'FROZEN';
+    started.resolve(); await browser.promise; await server.promise; await disposed.promise; enumerations++; return artifactFrame(); };
+  const before = capture.secretSummary().retainedBytes, first = capture.checkPrivacyArtifacts(enumerateOwn), second = capture.checkPrivacyArtifacts(enumerateOwn);
+  try {
+    await Promise.race([started.promise, first]);
+    assert.ok(sourceClosed && calls === 1 && enumerations === 0 && capture.secretSummary().reservedBytes === 2048, 'ARTIFACT_ENUMERATION_ORDER');
+    browser.resolve(); server.resolve(); await new Promise(resolve => setImmediate(resolve));
+    assert.ok(enumerations === 0 && capture.secretSummary().reservedBytes === 2048, 'ARTIFACT_ENUMERATED_BEFORE_OWNER_DISPOSE');
+  } finally { browser.resolve(); server.resolve(); disposed.resolve(); }
+  const [a, b] = await Promise.all([first, second]);
+  assert.ok(a.state === 'EMPTY' && a.artifactSafe && b.artifactSafe && a.observed && a.scopes[0] === 0 && a.scopes[1] === 3
+    && calls === 1 && enumerations === 1 && capture.secretSummary().retainedBytes === before + 1024 && capture.secretSummary().reservedBytes === 0, 'ARTIFACT_OBSERVATION_OR_SETTLEMENT');
+  assert.ok(Object.isFrozen(a) && Object.isFrozen(a.scopes) && a.scope === 'OWN' && !('resourcesClosed' in a) && !('passed' in a)
+    && !('captureSafe' in a) && JSON.stringify(capture) === '{}', 'ARTIFACT_GLOBAL_OR_RAW_CLAIM');
+});
+
+test('any artifact file or unexpected output is FOUND regardless of extension and cannot be cleared by retries', async () => {
+  for (const file of ['arbitrary.bin', 'no-extension', 'capture.zip']) {
+    const { capture } = await artifactCapture(); let calls = 0;
+    const enumerateOwn = async () => { calls++; return artifactFrame({ scopes: [file.length > 0 ? 1 : 0, 0] }); };
+    const result = await capture.checkPrivacyArtifacts(enumerateOwn), again = await capture.checkPrivacyArtifacts(enumerateOwn);
+    assert.ok(result.state === 'FOUND' && !result.artifactSafe && again.state === 'FOUND' && calls === 1 && !JSON.stringify(result).includes(file), 'ARTIFACT_EXTENSION_ALLOWLIST_OR_RETRY');
+    let replacement = false;
+    const refused = await capture.checkPrivacyArtifacts(async () => { replacement = true; return artifactFrame(); });
+    assert.ok(refused.state === 'INCOMPLETE' && !refused.artifactSafe && !replacement, 'ARTIFACT_REPLACEMENT_CALLBACK_ACCEPTED');
+  }
+  const { capture } = await artifactCapture();
+  assert.ok((await capture.checkPrivacyArtifacts(async () => artifactFrame({ unexpectedFiles: 1 }))).state === 'FOUND', 'ARTIFACT_UNEXPECTED_OUTPUT_IGNORED');
+});
+
+test('incomplete, drift, links, malformed counts, unknown keys and thrown metadata never imply an empty directory', async () => {
+  let read = false;
+  const getter = Object.defineProperty(artifactFrame(), 'complete', { get() { read = true; throw new Error('synthetic-private'); } });
+  const arrayGetter = Object.defineProperty([0, 3], '0', { get() { read = true; return 0; } });
+  const missing = artifactFrame(); delete missing.complete;
+  const cases = [artifactFrame({ complete: false }), artifactFrame({ links: 1 }), artifactFrame({ identityChanges: 1 }), missing, getter,
+    artifactFrame({ scopes: arrayGetter }), artifactFrame({ scopes: [0, '3'] }), artifactFrame({ scopes: [0, -1] }), artifactFrame({ scopes: [0, NaN] }),
+    artifactFrame({ scopes: [0, 1.5] }), artifactFrame({ scopes: [0, 10001] }), artifactFrame({ scopes: [0, 3, 0] }), artifactFrame({ unexpectedFiles: 4 }),
+    artifactFrame({ schema: 2 }), artifactFrame({ path: 'synthetic-private-name', ownerClosed: true }), new Error('synthetic-private-error'),
+    Object.assign(Object.create({ inherited: true }), artifactFrame())];
+  for (const frame of cases) {
+    const { capture } = await artifactCapture(), enumerateOwn = async () => frame;
+    const result = await capture.checkPrivacyArtifacts(enumerateOwn);
+    assert.ok(result.state === 'INCOMPLETE' && !result.artifactSafe && !JSON.stringify(result).includes('synthetic-private'), 'ARTIFACT_INVALID_METADATA_SAFE');
+  }
+  assert.ok(!read, 'ARTIFACT_METADATA_GETTER_READ');
+  const { capture } = await artifactCapture();
+  const result = await capture.checkPrivacyArtifacts(async () => { throw new Error('synthetic-private-path'); });
+  assert.ok(result.code === 'ARTIFACT_ENUMERATION' && result.state === 'INCOMPLETE' && !result.observed && result.scopes.length === 0, 'ARTIFACT_THROWN_PAYLOAD_OR_EMPTY_INFERENCE');
+});
+
+test('artifact checks require a live callback and frozen source, and current invalidation revokes a historical EMPTY', async () => {
+  let called = false; const premature = new PrivacyBrowserCapture();
+  const rejected = await premature.checkPrivacyArtifacts(async () => { called = true; return artifactFrame(); });
+  assert.ok(!called && rejected.state === 'INCOMPLETE' && !rejected.artifactSafe && premature.captureSummary().code === 'OK', 'ARTIFACT_PREMATURE_FALLBACK');
+  for (const input of [null, {}, artifactFrame(), JSON.parse(JSON.stringify(artifactFrame()))]) {
+    const { capture } = await artifactCapture();
+    assert.ok(!(await capture.checkPrivacyArtifacts(input)).artifactSafe, 'ARTIFACT_JSON_IS_CAPABILITY');
+  }
+  const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), attachment = capture.attach(context);
+  const late = context.listeners('requestfailed')[0]; await attachment.close();
+  let calls = 0; const enumerateOwn = async () => { calls++; return artifactFrame(); };
+  const old = await capture.checkPrivacyArtifacts(enumerateOwn); late(fakeFailure());
+  const current = await capture.checkPrivacyArtifacts(enumerateOwn);
+  assert.ok(old.artifactSafe && !current.artifactSafe && current.state === 'INCOMPLETE' && calls === 1, 'ARTIFACT_STALE_EMPTY_REUSED');
+});
+
+test('artifact EMPTY is independent of secret LEAK or capture EMPTY and grants no global acceptance', async () => {
+  for (const leak of [false, true]) {
+    const context = new FakeBrowserContext(), capture = registeredFixture(), attachment = capture.attach(context);
+    if (leak) context.emit('console', fakeConsole([], registryFixtures.body));
+    await attachment.close(); capture.sealSecrets(); const privacy = capture.evaluate();
+    const artifacts = await capture.checkPrivacyArtifacts(async () => artifactFrame({ scopes: [0, 0] }));
+    assert.ok(privacy.state === (leak ? 'LEAK' : 'EMPTY') && !privacy.captureSafe && artifacts.state === 'EMPTY' && artifacts.artifactSafe
+      && artifacts.observed && !('resourcesClosed' in artifacts), 'ARTIFACT_AND_CAPTURE_EMPTY_CONFLATED');
+  }
+});
+
+test('artifact timeout retains credits until real callback settlement and never declares late cleanup or safe observation', async () => {
+  const { capture } = await artifactCapture(25), gate = deferred(); let calls = 0;
+  const enumerateOwn = async () => { calls++; return gate.promise; };
+  const before = capture.secretSummary().retainedBytes, result = await capture.checkPrivacyArtifacts(enumerateOwn);
+  assert.ok(result.state === 'INCOMPLETE' && result.code === 'ARTIFACT_TIMEOUT' && !result.artifactSafe && !result.observed
+    && capture.secretSummary().reservedBytes === 2048 && capture.secretSummary().retainedBytes === before, 'ARTIFACT_TIMEOUT_FAKE_SETTLEMENT');
+  gate.resolve(artifactFrame()); await new Promise(resolve => setImmediate(resolve));
+  const later = await capture.checkPrivacyArtifacts(enumerateOwn);
+  assert.ok(!later.artifactSafe && later.state === 'INCOMPLETE' && calls === 1 && capture.secretSummary().reservedBytes === 0
+    && capture.secretSummary().retainedBytes === before + 1024 && !('cleanupVerified' in later), 'ARTIFACT_TIMEOUT_RETAGGED');
+});
+
+test('artifact reservation uses the same private ledger and refuses enumeration without metadata headroom', async () => {
+  const { capture } = await artifactCapture(); let rounds = 0;
+  while (4194304 - capture.secretSummary().retainedBytes >= 2048 && rounds < 128) {
+    const available = 4194304 - capture.secretSummary().retainedBytes;
+    const n = Math.min(65536, Math.floor((available - 300) / 56));
+    const result = capture.registerSecret('body', 'a'.repeat(n - 6) + String(rounds++).padStart(6, '0'));
+    assert.ok(result.code === 'OK', 'ARTIFACT_HEADROOM_PREPARATION_REJECTED');
+  }
+  assert.ok(rounds < 128 && 4194304 - capture.secretSummary().retainedBytes < 2048 && capture.captureSummary().sourceComplete, 'ARTIFACT_HEADROOM_NOT_EXERCISED');
+  let called = false; const result = await capture.checkPrivacyArtifacts(async () => { called = true; return artifactFrame(); });
+  assert.ok(!called && result.code === 'ARTIFACT_BUDGET' && !result.artifactSafe && result.state === 'INCOMPLETE', 'ARTIFACT_MINTED_ANOTHER_BUDGET');
 });

@@ -113,6 +113,51 @@ const SINK_NAMES = Object.freeze(['console', 'weberror', 'requestfailed']);
 const EVENT_RESERVATION = 8 * 65536 + 98304 + 4096;
 const CONSOLE_TYPES = Object.freeze('log debug info error warning dir dirxml table trace clear startGroup startGroupCollapsed endGroup assert profile profileEnd count time timeEnd'.split(' '));
 
+// Closed data only. Native own-key enumeration is not a heap/deadline guarantee; never read accessors.
+function artifactData(value, allowed, required = allowed) {
+  if (!value || typeof value !== 'object' || ![null, Object.prototype].includes(Object.getPrototypeOf(value))) throw new Error('ARTIFACT_INPUT');
+  const keys = Reflect.ownKeys(value), data = Object.create(null);
+  if (keys.length > allowed.length || keys.some(key => typeof key !== 'string' || !allowed.includes(key))) throw new Error('ARTIFACT_INPUT');
+  for (const key of keys) { const field = Object.getOwnPropertyDescriptor(value, key); if (!field || !('value' in field)) throw new Error('ARTIFACT_INPUT'); data[key] = field.value; }
+  if (required.some(key => !Object.hasOwn(data, key))) throw new Error('ARTIFACT_INPUT');
+  return data;
+}
+function artifactArray(value, size) {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype || Object.getOwnPropertyDescriptor(value, 'length')?.value !== size
+      || Reflect.ownKeys(value).length !== size + 1) throw new Error('ARTIFACT_INPUT');
+  return Array.from({ length: size }, (_, index) => { const field = Object.getOwnPropertyDescriptor(value, String(index));
+    if (!field || !('value' in field)) throw new Error('ARTIFACT_INPUT'); return field.value; });
+}
+
+/** Validate the EXACT future launchServer/newContext objects before effects; no ownership from a path.
+ * Caller must not add/spread options afterwards. Empty args only; recording keys reject even false/'off'.
+ */
+export function assertPrivacyArtifactOptions(launchOptions, contextOptions) {
+  try {
+    const launch = artifactData(launchOptions, ['executablePath', 'headless', 'artifactsDir', 'host', 'port', 'env', 'args'], ['executablePath', 'headless', 'artifactsDir', 'env']);
+    const context = artifactData(contextOptions, ['baseURL', 'acceptDownloads', 'serviceWorkers'], ['acceptDownloads', 'serviceWorkers']);
+    let remaining = 65536;
+    const text = (value, nonempty = true) => {
+      if (typeof value !== 'string' || value.length > Math.floor(remaining / 2) || !value.isWellFormed() || nonempty && !value.trim()) throw new Error();
+      remaining -= Math.max(2 * value.length, new TextEncoder().encode(value).length); if (remaining < 0) throw new Error();
+    };
+    text(launch.executablePath); text(launch.artifactsDir);
+    if (launch.headless !== true || context.acceptDownloads !== false || context.serviceWorkers !== 'block'
+        || Object.hasOwn(launch, 'host') && launch.host !== '127.0.0.1' || Object.hasOwn(launch, 'port') && launch.port !== 0) throw new Error();
+    if (Object.hasOwn(launch, 'args')) artifactArray(launch.args, 0);
+    if (Object.hasOwn(launch, 'env')) {
+      // Caller filters browser env, separate from builder/JVM env. No DEBUG/PWDEBUG/NODE_OPTIONS/recording switches.
+      const env = artifactData(launch.env, 'PATH Path SystemRoot SYSTEMROOT WINDIR windir SystemDrive ComSpec COMSPEC TEMP TMP TMPDIR HOME USERPROFILE APPDATA LOCALAPPDATA LANG LC_ALL PLAYWRIGHT_BROWSERS_PATH'.split(' '), []);
+      for (const value of Object.values(env)) text(value, false);
+    }
+    if (Object.hasOwn(context, 'baseURL')) {
+      text(context.baseURL); const url = new URL(context.baseURL);
+      if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !url.port || Number(url.port) < 1 || url.username || url.password || url.pathname !== '/' || url.search || url.hash) throw new Error();
+    }
+    return true; // Type/construction guard only; not a launch capability or physical artifact observation.
+  } catch { throw new Error('PRIVACY_BROWSER_ARTIFACT_OPTIONS'); }
+}
+
 /** Append-only originals/variants remain private RAM, never diagnostics.
  * One owner ledger (512 base metadata bytes), ready to share with later event admission.
  * Logical text/metadata accounting, NOT a V8/RSS guarantee or browser/global acceptance.
@@ -134,6 +179,7 @@ export class PrivacyBrowserCapture {
   #closePromise;
   #deadlineMs = 15000;
   #evaluationMetadata = false;
+  #artifacts = { enumerator: null, wait: null, observation: null, code: 'OK' };
 
   #fail(code) { if (this.#code === 'OK') this.#code = code; return this.secretSummary(); }
   #reserve(bytes) {
@@ -229,6 +275,42 @@ export class PrivacyBrowserCapture {
       captureSafe: state === 'CLEAN', sourceComplete: source.sourceComplete, events, bytes,
       secrets: Object.freeze({ complete: secrets.complete, sealed: secrets.sealed, values: secrets.values,
         variants: secrets.variants, counts: secrets.counts }), sinks: Object.freeze(sinks) });
+  }
+  async checkPrivacyArtifacts(enumerateOwn) {
+    const artifacts = this.#artifacts;
+    const fail = code => { if (artifacts.code === 'OK') artifacts.code = code; };
+    const project = () => {
+      if (!this.captureSummary().sourceComplete) fail('ARTIFACT_SOURCE');
+      const data = artifacts.observation, found = data && (data.scopes[0] > 0 || data.unexpectedFiles > 0);
+      const state = artifacts.code !== 'OK' || !data ? 'INCOMPLETE' : found ? 'FOUND' : 'EMPTY';
+      return Object.freeze({ schema: 1, scope: 'OWN', state, code: artifacts.code !== 'OK' ? artifacts.code : found ? 'ARTIFACT_FOUND' : 'OK',
+        artifactSafe: state === 'EMPTY', observed: data !== null, scopes: data?.scopes ?? Object.freeze([]),
+        unexpectedFiles: data?.unexpectedFiles ?? 0, links: data?.links ?? 0, identityChanges: data?.identityChanges ?? 0 });
+    };
+    if (!this.captureSummary().sourceComplete || this.#sourceState !== 'FROZEN' || this.#pending.size) fail('ARTIFACT_PREMATURE');
+    if (typeof enumerateOwn !== 'function') fail('ARTIFACT_CALLBACK');
+    if (artifacts.enumerator && artifacts.enumerator !== enumerateOwn) fail('ARTIFACT_BINDING');
+    if (artifacts.code !== 'OK') return project();
+    if (!artifacts.wait) {
+      if (!this.#reserve(2048)) { fail('ARTIFACT_BUDGET'); return project(); }
+      artifacts.enumerator = enumerateOwn; // One live reference, one invocation/window; never a JSON/path authority.
+      const deadline = performance.now() + this.#deadlineMs;
+      const enumeration = Promise.resolve().then(() => enumerateOwn()).then(value => {
+        const data = artifactData(value, ['schema', 'scopes', 'unexpectedFiles', 'links', 'identityChanges', 'complete']);
+        const scopes = artifactArray(data.scopes, 2), counts = [...scopes, data.unexpectedFiles, data.links, data.identityChanges];
+        if (data.schema !== 1 || typeof data.complete !== 'boolean' || counts.some(count => !Number.isSafeInteger(count) || count < 0 || count > 10000)
+            || scopes[0] + scopes[1] > 10000 || data.unexpectedFiles > scopes[1]) throw new Error();
+        artifacts.observation = Object.freeze({ scopes: Object.freeze(scopes), unexpectedFiles: data.unexpectedFiles, links: data.links, identityChanges: data.identityChanges });
+        if (!data.complete || data.links || data.identityChanges) fail('ARTIFACT_INCOMPLETE');
+        return true;
+      }, () => { fail('ARTIFACT_ENUMERATION'); return false; }).catch(() => { fail('ARTIFACT_METADATA'); return false; }).then(value => {
+        if (performance.now() > deadline) fail('ARTIFACT_TIMEOUT'); // A blocked event loop must not win the timer race late.
+        this.#reservedBytes -= 2048; this.#retainedBytes += 1024; return value; // Settle only when enumeration REALLY finishes.
+      });
+      artifacts.wait = this.#until(enumeration, deadline).then(ok => { if (!ok) fail('ARTIFACT_TIMEOUT'); }, () => fail('ARTIFACT_WAIT'));
+    }
+    await artifacts.wait;
+    return project(); // Fresh state check revokes a former EMPTY after late source/registry invalidation.
   }
   // deadlineMs is a technical test seam: integers 1..15000 can only shorten the default observation window.
   attach(context, deadlineMs = 15000) {
