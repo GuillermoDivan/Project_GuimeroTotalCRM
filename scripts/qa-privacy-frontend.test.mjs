@@ -9,14 +9,15 @@ import { BROWSER_FIXTURES_PAUSED, FIXTURE_PHASE, requireRunnerPhase } from './qa
 import { browserProbe } from './qa-browser-probe.mjs';
 import { OriginalOutputCapture } from './qa-runtime.mjs';
 import { projectVitestCases } from './vitest-reporter.mjs';
+import { projectPrivacyFrontendCases } from './qa-privacy-frontend-reporter.mjs';
 import { installFrontendNativeGuard } from './qa-privacy-frontend-native.mjs';
-import { FrontendDiagnosticCapture, frontendCanaries, privacyFrontendCases, privacyFrontendSuite, validateFrontendReport, validateFrontendChild, projectFrontendChild, closeFrontendBuilder } from './qa-privacy-frontend-contract.mjs';
+import { FrontendDiagnosticCapture, frontendCanaries, privacyFrontendCases, privacyFrontendSuite, frontendCaseFullName, validateFrontendReport, validateFrontendChild, projectFrontendChild, closeFrontendBuilder } from './qa-privacy-frontend-contract.mjs';
 import { FrontendBuilderLifetime, FrontendFailureInjection, FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
 
 const nonce = 'a'.repeat(32), values = Object.values(frontendCanaries(nonce));
 const digest = value => createHash('sha256').update(value).digest('hex');
 const report = () => ({ schema: 1, layer: 'CRM052_FRONTEND_MOCK_JSDOM', runId: 'fixture-run', reason: 'passed', errors: 0, captureSafe: true,
-  cases: privacyFrontendCases.map(id => ({ id, identity: digest(`${privacyFrontendSuite} ${id}`), result: 'passed', durationMs: 1 })) });
+  cases: privacyFrontendCases.map(id => ({ id, identity: digest(frontendCaseFullName(id)), result: 'passed', durationMs: 1 })) });
 test('native-only source is an explicit include, not a legacy implicit spec or a skipped test', async () => {
   const config = JSON.parse(await readFile(new URL('../frontend/tsconfig.privacy.json', import.meta.url), 'utf8'));
   assert.deepEqual(config.include, ['src/**/*.d.ts', 'src/app/diagnostic-privacy.native.ts']);
@@ -68,6 +69,26 @@ test('existing safe reporter projection contains no assertion errors, titles or 
   const modules = [{ children: { allTests: () => [{ fullName: `${privacyFrontendSuite} F01`, result: () => ({ state: 'failed', errors: [{ message: values[0] }] }), diagnostic: () => ({ duration: 1 }) }] } }];
   const projected = projectVitestCases(modules); assert.deepEqual(Object.keys(projected[0]).sort(), ['durationMs', 'identity', 'result']);
   assert.equal(JSON.stringify(projected).includes(values[0]), false);
+});
+test('QA54-F2: reporter matches exact native full names and parent identities for all 25 cases, rejecting foreign or incomplete inventories', () => {
+  const tests = privacyFrontendCases.map(id => ({ name: id, fullName: `${privacyFrontendSuite} > ${id}`,
+    result: () => ({ state: 'passed' }), diagnostic: () => ({ duration: 1 }) }));
+  const project = rows => projectPrivacyFrontendCases([{ children: { allTests: () => rows } }]);
+  const cases = project(tests);
+  assert.deepEqual(cases.map(row => row.id), [...privacyFrontendCases]);
+  assert.equal(cases.every(row => row.identity === digest(frontendCaseFullName(row.id))), true);
+  assert.equal(cases[5].identity, '23129c7d8a96fe82203f19bc284e156bb6e23b687c21c69ba90cfca8bb64071f');
+  assert.equal(cases[6].identity, 'dade57896166a497430ae75d5e1b6103ecacef7f167bd824fcdd886e708768d8');
+  validateFrontendReport({ ...report(), cases }, 'fixture-run');
+  for (const mutate of [rows => rows.pop(), rows => rows.push({ ...rows[0] }), rows => { rows[1] = { ...rows[0] }; },
+    rows => { rows[0].fullName = `Foreign > F01`; }, rows => { rows[0].fullName = `${privacyFrontendSuite} F01`; },
+    rows => { rows[0].fullName = `${privacyFrontendSuite} > nested > F01`; }, rows => { rows[0].name = 'F26'; },
+    rows => { rows[0].result = () => ({ state: 'failed', errors: [{ message: values[0] }] }); }]) {
+    const changed = tests.map(row => ({ ...row })); mutate(changed); const rejected = project(changed);
+    assert.throws(() => validateFrontendReport({ ...report(), cases: rejected }, 'fixture-run'), /REJECTED/);
+    assert.equal(JSON.stringify(rejected).includes(values[0]), false);
+  }
+  assert.throws(() => frontendCaseFullName('INVALID'), /CASE_IDENTITY/);
 });
 test('builder shutdown is awaited exactly once under competing cancellation/failure paths', async () => {
   let calls = 0, finish; const run = { stop: () => { calls++; return new Promise(resolve => { finish = resolve; }); } }, state = {};

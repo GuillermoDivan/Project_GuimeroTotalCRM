@@ -6,7 +6,7 @@ import { root, frontend, owned, environment, sourceSnapshot, treeDigest, shaFile
 import { DirectResources, requireProcessEffectsActive } from './qa-process-effects.mjs';
 import { frontendReceipt } from './qa-frontend.mjs';
 import { cancellationState, admitCancellation, finalizeRun, releaseReservation } from './qa-finalizer.mjs';
-import { frontendCanaries, frontendCheck as check, privacyFrontendModes, privacyFrontendSuite, validateFrontendReport, validateFrontendChild, projectFrontendChild } from './qa-privacy-frontend-contract.mjs';
+import { frontendCanaries, frontendCheck as check, privacyFrontendModes, frontendCaseFullName, validateFrontendReport, validateFrontendChild, projectFrontendChild } from './qa-privacy-frontend-contract.mjs';
 import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
 
 const omissions = new Set(['.bin', '.cache', '.vite']); // Exactly the existing installation-receipt hash domain, not public source exclusions.
@@ -98,7 +98,7 @@ async function runActor({ controller, directory, workspace, env, run, nonce, sce
     if (scenario === 'units') {
       const bytes = await readFile(await owned(reportFile)); check(bytes.length > 0 && bytes.length <= 65536, 'PRIVACY_FRONTEND_REPORT_LIMIT');
       report = validateFrontendReport(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)), run);
-      check(report.cases.every(row => row.identity === hash(`${privacyFrontendSuite} ${row.id}`)), 'PRIVACY_FRONTEND_CASE_IDENTITY');
+      check(report.cases.every(row => row.identity === hash(frontendCaseFullName(row.id))), 'PRIVACY_FRONTEND_CASE_IDENTITY');
     }
     evidence.report = report; evidence.status = 'CONFORME'; return evidence;
   } finally {

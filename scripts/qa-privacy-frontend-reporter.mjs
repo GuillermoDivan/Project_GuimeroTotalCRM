@@ -1,7 +1,14 @@
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { projectVitestCases } from './vitest-reporter.mjs';
-import { FrontendDiagnosticCapture, frontendCanaries, privacyFrontendCases, privacyFrontendSuite } from './qa-privacy-frontend-contract.mjs';
+import { FrontendDiagnosticCapture, frontendCanaries, privacyFrontendCases, frontendCaseFullName } from './qa-privacy-frontend-contract.mjs';
+
+export function projectPrivacyFrontendCases(modules) {
+  const tests = modules.flatMap(module => [...module.children.allTests()]);
+  const projected = projectVitestCases(modules);
+  return tests.map((test, i) => ({ ...projected[i], id: privacyFrontendCases.includes(test.name) &&
+    test.fullName === frontendCaseFullName(test.name) ? test.name : 'INVALID' }));
+}
 
 export default class PrivacyFrontendReporter {
   constructor() { this.original = new FrontendDiagnosticCapture(1048576); }
@@ -16,12 +23,10 @@ export default class PrivacyFrontendReporter {
     const previous = globalThis[key];
     if (previous) { previous.calls++; previous.complete = false; previous.invalid = true; throw new Error('PRIVACY_FRONTEND_DUPLICATE_REPORT'); }
     const state = globalThis[key] = { calls: 1, complete: false, invalid: false };
-    const tests = modules.flatMap(module => [...module.children.allTests()]);
-    const projected = projectVitestCases(modules);
-    const cases = tests.map((test, i) => ({ ...projected[i], id: privacyFrontendCases.includes(test.name) &&
-      test.fullName === `${privacyFrontendSuite} ${test.name}` ? test.name : 'INVALID' }));
+    const cases = projectPrivacyFrontendCases(modules);
     const values = Object.values(frontendCanaries(process.env.CRM_QA_PRIVACY_NONCE));
     const captureSafe = !errors.length && cases.length === privacyFrontendCases.length && cases.every(row => row.result === 'passed' && row.id !== 'INVALID')
+      && new Set(cases.map(row => row.id)).size === privacyFrontendCases.length
       && this.original.clean(values, false);
     const report = { schema: 1, layer: 'CRM052_FRONTEND_MOCK_JSDOM', runId: process.env.CRM_QA_RUN_ID,
       reason: ['passed', 'failed', 'interrupted'].includes(reason) ? reason : 'failed', errors: errors.length, captureSafe, cases };

@@ -2,6 +2,7 @@ export const privacyFrontendSuite: string;
 export const privacyFrontendCases: readonly string[];
 export const privacyFrontendModes: readonly string[];
 export function frontendCheck(value: unknown, code?: string): asserts value;
+export function frontendCaseFullName(id: string): string;
 export function frontendCanaries(nonce: string): Readonly<Record<'email' | 'password' | 'username' | 'body' | 'access' | 'refresh' | 'verification', string>>;
 export class FrontendDiagnosticCapture {
   constructor(limit?: number);
