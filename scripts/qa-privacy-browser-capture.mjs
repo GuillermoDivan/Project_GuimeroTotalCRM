@@ -32,3 +32,64 @@ export function knownSecretVariants(value) {
   if (variants.length > 8 || retained > MAX_VARIANT_TEXT_BYTES) reject('PRIVACY_BROWSER_SECRET_LIMIT');
   return Object.freeze(variants);
 }
+
+/** UNSAFE original text parts: internal RAM only, NEVER persist/log as evidence.
+ * Self-contained for later JSHandle.evaluate; no module bindings or Node APIs.
+ * Bounds traversal, retained text and encoding scratch, not native enumeration,
+ * getter duration, V8/RSS or the future shared capture/registry budget.
+ */
+export function snapshotDiagnosticValue(value, byteLimit = 65536) {
+  const parts = [], active = new WeakSet();
+  let bytes = 0, nodes = 0, code = 'OK';
+  const fail = reason => { if (code === 'OK') code = reason; return false; };
+  const result = () => Object.freeze({ parts: Object.freeze(parts), complete: code === 'OK', code, bytes, nodes });
+  if (!Number.isSafeInteger(byteLimit) || byteLimit < 0 || byteLimit > 65536) {
+    fail('INVALID_LIMIT'); return result();
+  }
+  const text = original => {
+    const remaining = byteLimit - bytes;
+    // Before encoding/copying: at most remaining/2 UTF16 units, scratch <= 3*floor(remaining/2).
+    if (original.length > Math.floor(remaining / 2)) return fail('BYTE_LIMIT');
+    if (!original.isWellFormed()) return fail('ENCODING');
+    const cost = Math.max(new TextEncoder().encode(original).length, 2 * original.length);
+    if (cost > remaining) return fail('BYTE_LIMIT');
+    bytes += cost; parts.push(original); return true;
+  };
+  const room = depth => depth > 8 ? fail('DEPTH_LIMIT') : nodes >= 1024 ? fail('NODE_LIMIT') : true;
+  const visit = (item, depth) => {
+    if (!room(depth)) return false;
+    nodes++;
+    if (typeof item === 'string') return text(item);
+    // Closed primitives only: String cannot invoke an object's coercion hooks here.
+    if (item === null || item === undefined || typeof item === 'boolean' || typeof item === 'number') {
+      return text(Object.is(item, -0) ? '-0' : String(item));
+    }
+    // BigInt text can expand without a bounded preflight; symbols/functions are not faithful text.
+    if (typeof item !== 'object') return fail('UNSUPPORTED');
+    if (active.has(item)) return fail('CYCLE');
+    active.add(item);
+    try {
+      const prototype = Object.getPrototypeOf(item), isError = item instanceof Error;
+      if (!Array.isArray(item) && prototype !== Object.prototype && prototype !== null && !isError) return fail('UNSUPPORTED');
+      let names = Reflect.ownKeys(item); // Includes non-enumerables; enumerate once, no preview/toJSON.
+      if (names.length > 128) return fail('PROPERTY_LIMIT');
+      if (names.some(name => typeof name !== 'string')) return fail('UNSUPPORTED');
+      if (isError) {
+        const union = new Set(names);
+        for (const name of ['name', 'message', 'stack', 'cause']) if (name in item) union.add(name);
+        if (union.size > 128) return fail('PROPERTY_LIMIT');
+        names = [...union];
+      }
+      for (const name of names) {
+        if (!room(depth + 1) || !text(name)) return false;
+        const original = item[name]; // Exactly one read for each own/inherited Error key in the union.
+        if (!visit(original, depth + 1)) return false;
+      }
+      return true;
+    } catch { return fail('ACCESS'); }
+    finally { active.delete(item); } // Shared aliases are traversed again; only active-path cycles fail.
+  };
+  try { visit(value, 0); } catch { fail('ACCESS'); }
+  // <=1024 value nodes and <=2047 text parts; incomplete prefixes never claim complete/CLEAN.
+  return result();
+}
