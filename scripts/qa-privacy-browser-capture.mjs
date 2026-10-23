@@ -93,3 +93,73 @@ export function snapshotDiagnosticValue(value, byteLimit = 65536) {
   // <=1024 value nodes and <=2047 text parts; incomplete prefixes never claim complete/CLEAN.
   return result();
 }
+
+const SECRET_KINDS = Object.freeze(['email', 'password', 'body', 'access', 'refresh', 'verification']);
+const CAPTURE_LOGICAL_BYTES = 4 * 1024 * 1024;
+const SECRET_ENTRY_BYTES = 256; // Logical metadata allowance: map entry, up to 8 references and 6-kind mask.
+
+/** Registry subset only: append-only originals/variants remain private RAM, never diagnostics.
+ * One owner ledger (512 base metadata bytes), ready to share with later event admission.
+ * Logical text/metadata accounting, NOT a V8/RSS guarantee. No event/capture verdict yet.
+ */
+export class PrivacyBrowserCapture {
+  #secrets = new Map();
+  #counts = SECRET_KINDS.map(() => 0);
+  #retainedBytes = 512;
+  #reservedBytes = 0;
+  #variants = 0;
+  #sealed = false;
+  #code = 'OK';
+
+  #fail(code) { if (this.#code === 'OK') this.#code = code; return this.secretSummary(); }
+  #reserve(bytes) {
+    if (!Number.isSafeInteger(bytes) || bytes < 0 || bytes > CAPTURE_LOGICAL_BYTES - this.#retainedBytes - this.#reservedBytes) return false;
+    this.#reservedBytes += bytes; return true;
+  }
+  registerSecret(kind, value) {
+    if (this.#code !== 'OK') return this.secretSummary();
+    if (this.#sealed) return this.#fail('SEALED');
+    const index = SECRET_KINDS.indexOf(kind);
+    if (index < 0) return this.#fail('KIND');
+    if (typeof value !== 'string') return this.#fail('TYPE');
+    if (!value.length) return this.#fail('EMPTY');
+    if (value.length > MAX_SECRET_UTF8_BYTES) return this.#fail('INPUT_LIMIT');
+    if (!value.isWellFormed()) return this.#fail('ENCODING');
+    const n = Buffer.byteLength(value, 'utf8');
+    if (n > MAX_SECRET_UTF8_BYTES) return this.#fail('INPUT_LIMIT');
+    const existing = this.#secrets.get(value), mask = 1 << index;
+    if (existing) {
+      if (!(existing.mask & mask)) { existing.mask |= mask; this.#counts[index]++; }
+      return this.secretSummary(); // Same raw value shares variants; exact kind/value duplicates are no-ops.
+    }
+    if (this.#secrets.size >= 256) return this.#fail('VALUE_LIMIT');
+    const retainedBound = 32 * n + 4 + 32 * Math.ceil(n / 3);
+    const reservation = retainedBound + 13 * n + 4 + SECRET_ENTRY_BYTES;
+    if (!this.#reserve(reservation)) return this.#fail('BUDGET'); // BEFORE encoding any variants.
+    let committed = 0;
+    try {
+      const variants = knownSecretVariants(value);
+      const textBytes = variants.reduce((sum, text) => sum + Math.max(Buffer.byteLength(text, 'utf8'), 2 * text.length), 0);
+      if (textBytes > retainedBound) throw new Error('VARIANT_BOUND');
+      this.#secrets.set(value, { variants, mask });
+      this.#counts[index]++; this.#variants += variants.length;
+      committed = textBytes + SECRET_ENTRY_BYTES;
+    } catch { this.#code = 'VARIANTS'; }
+    finally {
+      // Synchronous settlement: keep only real retention, release unused bound and scratch, even on rejection.
+      this.#reservedBytes -= reservation; this.#retainedBytes += committed;
+    }
+    return this.secretSummary();
+  }
+  sealSecrets() {
+    if (this.#code !== 'OK') return this.secretSummary();
+    if (this.#counts.some(count => count === 0)) return this.#fail('MISSING_KINDS');
+    this.#sealed = true; return this.secretSummary();
+  }
+  secretSummary() {
+    return Object.freeze({ schema: 1, state: this.#code !== 'OK' ? 'INVALID' : this.#sealed ? 'SEALED' : 'OPEN', code: this.#code,
+      sealed: this.#sealed, complete: this.#sealed && this.#code === 'OK', values: this.#secrets.size, variants: this.#variants,
+      counts: Object.freeze(Object.fromEntries(SECRET_KINDS.map((kind, index) => [kind, this.#counts[index]]))),
+      retainedBytes: this.#retainedBytes, reservedBytes: this.#reservedBytes, budgetBytes: CAPTURE_LOGICAL_BYTES });
+  }
+}

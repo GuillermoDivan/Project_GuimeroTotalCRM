@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Buffer } from 'node:buffer';
-import { knownSecretVariants, snapshotDiagnosticValue } from './qa-privacy-browser-capture.mjs';
+import { knownSecretVariants, snapshotDiagnosticValue, PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 import { runInNewContext } from 'node:vm';
 
 // Synthetic values stay in RAM. Assertions expose only booleans and fixed codes, never actual/expected material.
@@ -193,4 +193,92 @@ test('snapshot rejects unsupported types and symbol keys without invoking serial
 test('snapshot source runs in a fresh realm with only standard TextEncoder supplied, no module closure', () => {
   const result = runInNewContext('(' + snapshotDiagnosticValue.toString() + ')({ message: "synthetic-remote", error: new Error("synthetic-realm") }, 65536)', { TextEncoder });
   assert.ok(result.complete && result.code === 'OK' && result.parts.includes('synthetic-remote') && result.parts.includes('synthetic-realm'), 'SNAPSHOT_NOT_PORTABLE');
+});
+
+const registryFixtures = Object.freeze({ email: 'registry-fixture@example.invalid', password: 'Pwd-registry/+!',
+  body: 'Body "registry"\nñ', access: 'eyJmaXh0dXJl.registry.signature', refresh: 'refresh-registry/+==', verification: 'verify-registry_-token' });
+function registeredFixture() {
+  const capture = new PrivacyBrowserCapture();
+  for (const [kind, value] of Object.entries(registryFixtures)) capture.registerSecret(kind, value);
+  return capture;
+}
+
+test('secret registry starts incomplete, appends multiple identities and seals all six kinds', () => {
+  const capture = new PrivacyBrowserCapture(), initial = capture.secretSummary();
+  assert.ok(initial.state === 'OPEN' && !initial.complete && initial.values === 0 && initial.retainedBytes === 512, 'REGISTRY_EMPTY_VERDICT');
+  for (const [kind, value] of Object.entries(registryFixtures)) {
+    const result = capture.registerSecret(kind, value);
+    assert.ok(result.code === 'OK' && !result.complete && result.reservedBytes === 0, 'REGISTRY_PREMATURE_COMPLETENESS');
+  }
+  const extra = capture.registerSecret('body', 'second-known-body');
+  assert.ok(extra.values === 7 && extra.counts.body === 2 && extra.counts.email === 1, 'REGISTRY_APPEND_MISSING');
+  const sealed = capture.sealSecrets();
+  assert.ok(sealed.state === 'SEALED' && sealed.complete && sealed.sealed && Object.values(sealed.counts).every(count => count > 0), 'REGISTRY_SEAL_INCOMPLETE');
+  assert.ok(capture.sealSecrets().complete, 'REGISTRY_SEAL_NOT_IDEMPOTENT');
+});
+
+test('secret registry duplicates do not inflate values, variants, metadata or kind counts', () => {
+  const capture = new PrivacyBrowserCapture(), first = capture.registerSecret('email', registryFixtures.email);
+  const duplicate = capture.registerSecret('email', registryFixtures.email);
+  assert.ok(duplicate.values === first.values && duplicate.variants === first.variants && duplicate.retainedBytes === first.retainedBytes && duplicate.counts.email === 1, 'REGISTRY_DUPLICATE_INFLATES');
+  const shared = capture.registerSecret('body', registryFixtures.email);
+  assert.ok(shared.values === 1 && shared.counts.body === 1 && shared.counts.email === 1 && shared.retainedBytes === first.retainedBytes, 'REGISTRY_SHARED_VALUE_INFLATES');
+});
+
+test('secret summary and owner serialization expose only closed metadata, never raw or variants', () => {
+  const capture = registeredFixture(), summary = capture.sealSecrets();
+  assert.ok(Object.isFrozen(summary) && Object.isFrozen(summary.counts) && Object.keys(capture).length === 0, 'REGISTRY_PRIVATE_OR_IMMUTABLE');
+  assert.ok(Object.keys(summary).sort().join() === 'budgetBytes,code,complete,counts,reservedBytes,retainedBytes,schema,sealed,state,values,variants', 'REGISTRY_OPEN_PROJECTION');
+  assert.ok(Object.keys(summary.counts).sort().join() === 'access,body,email,password,refresh,verification', 'REGISTRY_OPEN_KINDS');
+  const encoded = JSON.stringify(summary) + JSON.stringify(capture);
+  assert.ok(Object.values(registryFixtures).every(value => knownSecretVariants(value).every(variant => !encoded.includes(variant))), 'REGISTRY_SECRET_PROJECTION');
+  assert.ok(!('captureSafe' in summary) && !('resourcesClosed' in summary) && !('passed' in summary), 'REGISTRY_CAPTURE_AUTHORITY');
+});
+
+test('secret retention charges exact text expansion plus bounded metadata and releases scratch', () => {
+  const capture = new PrivacyBrowserCapture(); let expected = 512;
+  for (const value of ['a', 'ñ', '\u0000'.repeat(64), '\u083e?\n"x']) {
+    const variants = knownSecretVariants(value); expected += 256 + variants.reduce((sum, text) => sum + textCost(text), 0);
+    const summary = capture.registerSecret('body', value);
+    assert.ok(summary.code === 'OK' && summary.retainedBytes === expected && summary.reservedBytes === 0 && summary.budgetBytes === 4194304, 'REGISTRY_SETTLEMENT');
+  }
+  assert.ok(capture.secretSummary().values === 4, 'REGISTRY_SMALL_VALUE_PREFLIGHT_PARALYZED');
+});
+
+test('one private budget admits an exact maximum input then rejects insufficient worst-case headroom', () => {
+  const capture = new PrivacyBrowserCapture();
+  const accepted = capture.registerSecret('body', 'a'.repeat(65536));
+  assert.ok(accepted.code === 'OK' && accepted.values === 1 && accepted.reservedBytes === 0, 'REGISTRY_MAX_INPUT_REJECTED');
+  const rejected = capture.registerSecret('password', 'b'.repeat(65536));
+  assert.ok(rejected.state === 'INVALID' && rejected.code === 'BUDGET' && !rejected.complete && rejected.values === 1, 'REGISTRY_BUDGET_BYPASS');
+  assert.ok(rejected.retainedBytes === accepted.retainedBytes && rejected.reservedBytes === 0, 'REGISTRY_REJECTION_CREDIT_LEAK');
+  assert.ok(capture.registerSecret('email', registryFixtures.email).values === 1 && capture.sealSecrets().code === 'BUDGET', 'REGISTRY_BUDGET_FAILURE_NOT_STICKY');
+});
+
+test('secret registry caps distinct values at 256 without minting a separate kind budget', () => {
+  const capture = new PrivacyBrowserCapture();
+  for (let index = 0; index < 256; index++) capture.registerSecret('body', 'synthetic-value-' + index);
+  const exact = capture.secretSummary();
+  assert.ok(exact.code === 'OK' && exact.values === 256 && exact.counts.body === 256 && exact.variants <= 2048 && exact.reservedBytes === 0, 'REGISTRY_VALUE_EXACT_BOUND');
+  const duplicate = capture.registerSecret('body', 'synthetic-value-0');
+  assert.ok(duplicate.retainedBytes === exact.retainedBytes && duplicate.code === 'OK', 'REGISTRY_FULL_DUPLICATE_REJECTED');
+  const excess = capture.registerSecret('email', registryFixtures.email);
+  assert.ok(excess.code === 'VALUE_LIMIT' && excess.values === 256 && excess.counts.email === 0 && excess.retainedBytes === exact.retainedBytes, 'REGISTRY_VALUE_BOUND_PER_KIND');
+});
+
+test('missing kinds, invalid values and post-seal registration invalidate sticky with safe codes', () => {
+  const incomplete = new PrivacyBrowserCapture(); incomplete.registerSecret('email', registryFixtures.email);
+  assert.ok(incomplete.sealSecrets().code === 'MISSING_KINDS' && incomplete.registerSecret('body', registryFixtures.body).values === 1, 'REGISTRY_MISSING_NOT_STICKY');
+  let invoked = false; const object = { toString() { invoked = true; }, toJSON() { invoked = true; } };
+  for (const [kind, value, code] of [['EMAIL', 'synthetic', 'KIND'], [object, 'synthetic', 'KIND'], ['body', object, 'TYPE'],
+    ['body', undefined, 'TYPE'], ['body', '', 'EMPTY'], ['body', '\ud800', 'ENCODING'], ['body', '\udc00', 'ENCODING'],
+    ['body', 'a'.repeat(65537), 'INPUT_LIMIT'], ['body', 'ñ'.repeat(32769), 'INPUT_LIMIT']]) {
+    const capture = new PrivacyBrowserCapture(), result = capture.registerSecret(kind, value);
+    assert.ok(result.code === code && result.state === 'INVALID' && !result.complete && result.values === 0 && result.retainedBytes === 512 && result.reservedBytes === 0, 'REGISTRY_INVALID_ADMITTED');
+    assert.ok(capture.registerSecret('email', registryFixtures.email).code === code && capture.sealSecrets().code === code, 'REGISTRY_INVALID_NOT_STICKY');
+  }
+  assert.ok(!invoked, 'REGISTRY_COERCION_INVOKED');
+  const sealed = registeredFixture(); const before = sealed.sealSecrets();
+  const after = sealed.registerSecret('email', registryFixtures.email);
+  assert.ok(after.code === 'SEALED' && after.state === 'INVALID' && !after.complete && after.sealed && after.retainedBytes === before.retainedBytes, 'REGISTRY_POST_SEAL_ACCEPTED');
 });
