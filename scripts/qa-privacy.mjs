@@ -23,7 +23,31 @@ function stderrCodes(bytes) {
   return [...codes].sort();
 }
 
-const modes = ['detector', 'auth-mail', 'regression', 'conflicts', 'capture-controls', 'wire-components', 'wire-framing', 'runtime-admission', 'runtime-diagnostics', 'perimeter-config', 'perimeter-mvc', 'perimeter-body-unit', 'perimeter-policy-mvc', 'perimeter-body-wire', 'perimeter-replay-wire', 'perimeter-contract-wire', 'perimeter-contract-edge', 'perimeter-lifecycle'];
+const modes = ['detector', 'auth-mail', 'regression', 'conflicts', 'not-found', 'other-not-found', 'sql-errors', 'sql-warnings', 'warning-access', 'warning-traversal', 'capture-controls', 'wire-components', 'wire-framing', 'runtime-admission', 'runtime-diagnostics', 'perimeter-config', 'perimeter-mvc', 'perimeter-body-unit', 'perimeter-policy-mvc', 'perimeter-body-wire', 'perimeter-replay-wire', 'perimeter-contract-wire', 'perimeter-contract-edge', 'perimeter-lifecycle'];
+export function notFoundEntries() {
+  return ['a19MissingCompany', 'a20MissingClient', 'a21MissingResponsible', 'a22MissingCompanyReference']
+    .map((method, i) => ({ id: `A${19 + i}`, className: 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest', method }));
+}
+export function otherNotFoundEntries() {
+  return ['a23MissingUser', 'a24MissingTask', 'a25MissingContact', 'a26MissingTaskClient', 'a27MissingTaskAssignee']
+    .map((method, i) => ({ id: `A${23 + i}`, className: 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest', method }));
+}
+export function sqlErrorEntries() {
+  return ['s01SqlExceptionOriginals', 's02SqlConversionAndWarnings', 's03SqlMetadataAndWarningBoundaries']
+    .map((method, i) => ({ id: `S0${i + 1}`, className: 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest', method }));
+}
+export function sqlWarningEntries() {
+  return ['s04DefaultSqlWarnings', 's05WarningPoliciesAndCustomHandlers']
+    .map((method, i) => ({ id: `S0${i + 4}`, className: 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest', method }));
+}
+export function warningAccessEntries() {
+  return ['s06WarningReadFailures', 's07WarningClearFailures']
+    .map((method, i) => ({ id: `S0${i + 6}`, className: 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest', method }));
+}
+export function warningTraversalEntries() {
+  return ['s08FiniteWarningBoundary', 's09CyclicAndMalformedWarnings']
+    .map((method, i) => ({ id: `S0${i + 8}`, className: 'com.Guimero.GestionTotal.SqlWarningTraversalTest', method }));
+}
 export function perimeterEntries(mode) {
   const base = 'com.Guimero.GestionTotal.';
   if(mode==='perimeter-lifecycle')return [
@@ -76,13 +100,25 @@ export async function detector(javaHome, mode = 'detector') {
   const manifestPath = 'backend/src/test/resources/privacy-selectors.json';
   const manifests = JSON.parse(await readFile(await owned(path.join(root, manifestPath)), 'utf8'));
   const entries = mode === 'detector' ? [] : mode === 'conflicts' ? manifests['auth-mail'].filter(entry => ['A11', 'A12'].includes(entry.id)) : mode === 'wire-framing' ? manifests['wire-components'].filter(entry => entry.id === 'W07') : manifests[mode];
-  const count = perimeter ? perimeter.length : mode === 'runtime-diagnostics' ? 4 : mode === 'detector' || mode === 'runtime-admission' ? 8 : mode === 'regression' ? 17 : mode === 'conflicts' ? 2 : mode === 'capture-controls' ? 3 : mode === 'wire-components' ? 7 : mode === 'wire-framing' ? 1 : 24;
+  const count = perimeter ? perimeter.length : mode === 'other-not-found' ? 5 : ['runtime-diagnostics', 'not-found'].includes(mode) ? 4 : mode === 'detector' || mode === 'runtime-admission' ? 8 : mode === 'regression' ? 17 : ['conflicts', 'sql-warnings', 'warning-access', 'warning-traversal'].includes(mode) ? 2 : ['capture-controls', 'sql-errors'].includes(mode) ? 3 : mode === 'wire-components' ? 7 : mode === 'wire-framing' ? 1 : 24;
   const selector = mode === 'detector' ? 'D01-D08' : mode;
-  const allowedClasses = new Set(['PrivacyRuntimeDiagnosticsTest', 'PrivacyRuntimeAdmissionTest', 'PrivacySmtpWireTest', 'PrivacyWindowTest', 'Services.DiagnosticPrivacyTest', 'Security.RateLimiting.RateLimitPrivacyTest',
+  const allowedClasses = new Set(['SqlWarningTraversalTest', 'PrivacyRuntimeDiagnosticsTest', 'PrivacyRuntimeAdmissionTest', 'PrivacySmtpWireTest', 'PrivacyWindowTest', 'Services.DiagnosticPrivacyTest', 'Security.RateLimiting.RateLimitPrivacyTest',
     'Services.AuthServiceTest', 'Services.UserServiceTest', 'Services.EmailVerificationServiceTest', 'Services.ContactNotificationServiceTest'].map(name => `com.Guimero.GestionTotal.${name}`));
   const expectedIds = mode === 'auth-mail' ? [...Array.from({ length: 18 }, (_, i) => `A${String(i + 1).padStart(2, '0')}`), ...Array.from({ length: 6 }, (_, i) => `M${String(i + 1).padStart(2, '0')}`)]
+    : mode === 'not-found' ? ['A19', 'A20', 'A21', 'A22']
+    : mode === 'other-not-found' ? ['A23', 'A24', 'A25', 'A26', 'A27']
+    : mode === 'sql-errors' ? ['S01', 'S02', 'S03']
+    : mode === 'sql-warnings' ? ['S04', 'S05']
+    : mode === 'warning-access' ? ['S06', 'S07']
+    : mode === 'warning-traversal' ? ['S08', 'S09']
     : mode === 'regression' ? Array.from({ length: 17 }, (_, i) => `R${String(i + 1).padStart(2, '0')}`) : mode === 'runtime-diagnostics' ? ['T01', 'T02', 'T03', 'T04'] : mode === 'runtime-admission' ? Array.from({ length: 8 }, (_, i) => `N${String(i + 1).padStart(2, '0')}`) : mode === 'capture-controls' ? ['C01', 'C02', 'M06'] : mode === 'wire-components' ? ['W01', 'W02', 'W03', 'W04', 'W05', 'W06', 'W07'] : mode === 'wire-framing' ? ['W07'] : ['A11', 'A12'];
   if (perimeter && JSON.stringify(entries) !== JSON.stringify(perimeter)) throw new Error('CLOSED_MANIFEST_BINDING_CHANGED');
+  if (mode === 'not-found' && JSON.stringify(entries) !== JSON.stringify(notFoundEntries())) throw new Error('CLOSED_MANIFEST_BINDING_CHANGED');
+  if (mode === 'other-not-found' && JSON.stringify(entries) !== JSON.stringify(otherNotFoundEntries())) throw new Error('CLOSED_MANIFEST_BINDING_CHANGED');
+  if (mode === 'sql-errors' && JSON.stringify(entries) !== JSON.stringify(sqlErrorEntries())) throw new Error('CLOSED_MANIFEST_BINDING_CHANGED');
+  if (mode === 'sql-warnings' && JSON.stringify(entries) !== JSON.stringify(sqlWarningEntries())) throw new Error('CLOSED_MANIFEST_BINDING_CHANGED');
+  if (mode === 'warning-access' && JSON.stringify(entries) !== JSON.stringify(warningAccessEntries())) throw new Error('CLOSED_MANIFEST_BINDING_CHANGED');
+  if (mode === 'warning-traversal' && JSON.stringify(entries) !== JSON.stringify(warningTraversalEntries())) throw new Error('CLOSED_MANIFEST_BINDING_CHANGED');
   if (!perimeter && mode !== 'detector' && (entries.length !== count || entries.some((entry, i) => entry.id !== expectedIds[i]
     || Object.keys(entry).sort().join() !== 'className,id,method' || !allowedClasses.has(entry.className) || !/^[a-z][a-zA-Z0-9]{1,100}$/.test(entry.method))
     || new Set(entries.map(entry => `${entry.className}#${entry.method}`)).size !== count)) throw new Error('CLOSED_MANIFEST_INVALID');
@@ -109,13 +145,24 @@ export async function detector(javaHome, mode = 'detector') {
     ...['BusinessFixtureMain', 'BusinessAdmissionMain', 'BusinessMysql', 'BusinessAcceptanceFixture', 'BusinessApiMySqlIT', 'BusinessFixtureControlIT'].map(name => `backend/src/test/java/com/Guimero/GestionTotal/${name}.java`),
     'backend/src/test/resources/META-INF/services/org.junit.platform.launcher.LauncherSessionListener', manifestPath,
     'backend/src/test/java/com/Guimero/GestionTotal/PrivacyLogCapture.java', 'backend/src/test/java/com/Guimero/GestionTotal/PrivacyCase.java',
+    'backend/src/test/java/com/Guimero/GestionTotal/SqlWarningTraversalTest.java',
     ...['Services/DiagnosticPrivacyTest', 'Security/RateLimiting/RateLimitPrivacyTest', 'Services/AuthServiceTest', 'Services/UserServiceTest',
       'Services/EmailVerificationServiceTest', 'Services/ContactNotificationServiceTest', 'Services/TestTransactions', 'TestFixtures'].map(name => `backend/src/test/java/com/Guimero/GestionTotal/${name}.java`),
     ...['Services/AuthService', 'Services/UserService', 'Services/EmailVerificationService', 'Services/ContactService', 'Services/ContactNotificationService',
       'Services/BusinessTransactions', 'Exceptions/GlobalExceptionHandler', 'Exceptions/ApiErrorResponse', 'Security/JwtService', 'SecurityConfig',
       'Controllers/AuthController', 'Controllers/UserController', 'Security/RateLimiting/RateLimitService', 'Security/RateLimiting/RateLimitProperties',
       'Security/RateLimiting/RateLimitFilter', 'Security/RateLimiting/AuthenticatedRateLimitFilter', 'Security/RateLimiting/RateLimitResponseWriter',
-      'Security/RateLimiting/RateLimitRouteResolver', 'Security/RateLimiting/RateLimitBucketStore'].map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`)];
+       'Security/RateLimiting/RateLimitRouteResolver', 'Security/RateLimiting/RateLimitBucketStore'].map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`),
+    ...['Services/CompanyService', 'Services/ClientService', 'Entities/Company', 'Entities/Client', 'Entities/User', 'Entities/Enum/ClientStatusEnum',
+      'Repositories/CompanyRepository', 'Repositories/ClientRepository', 'Repositories/UserRepository', 'Repositories/TaskRepository',
+      'Mappers/CompanyMapper', 'Mappers/ClientMapper', 'Dtos/Company/CreateCompanyDTO', 'Dtos/Company/UpdateCompanyDTO', 'Dtos/Company/CompanyResponseDTO',
+      'Dtos/Client/CreateClientDTO', 'Dtos/Client/UpdateClientDTO', 'Dtos/Client/ClientResponseDTO']
+      .map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`),
+    ...['Services/TaskService', 'Entities/Task', 'Entities/Contact', 'Entities/Enum/TaskStatusEnum', 'Repositories/ContactRepository',
+      'Mappers/TaskMapper', 'Mappers/ContactMapper', 'Dtos/Task/CreateTaskDTO', 'Dtos/Task/UpdateTaskDTO', 'Dtos/Task/TaskResponseDTO', 'Dtos/User/UpdateUserDTO']
+      .map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`)];
+  sources.push('backend/src/main/java/com/Guimero/GestionTotal/Observability/SqlDiagnosticPrivacyContributor.java',
+    'backend/src/main/resources/META-INF/services/org.hibernate.service.spi.ServiceContributor');
   if (perimeter) sources.push('backend/src/test/java/com/Guimero/GestionTotal/HttpPerimeterConfigTest.java',
     'scripts/qa-perimeter-temporaries.mjs', 'backend/src/test/java/com/Guimero/GestionTotal/PerimeterTemporaryFiles.java',
     'scripts/qa-perimeter-temporaries.test.mjs',

@@ -5,6 +5,9 @@ import com.Guimero.GestionTotal.Controllers.*;
 import com.Guimero.GestionTotal.Dtos.Auth.*;
 import com.Guimero.GestionTotal.Dtos.User.*;
 import com.Guimero.GestionTotal.Dtos.Contact.*;
+import com.Guimero.GestionTotal.Dtos.Company.*;
+import com.Guimero.GestionTotal.Dtos.Client.*;
+import com.Guimero.GestionTotal.Dtos.Task.*;
 import com.Guimero.GestionTotal.Entities.*;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Exceptions.*;
@@ -28,6 +31,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.*;
 import java.util.*;
+import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
+import org.hibernate.engine.jdbc.env.spi.JdbcEnvironment;
+import org.hibernate.engine.jdbc.spi.JdbcServices;
+import org.hibernate.engine.jdbc.spi.SqlExceptionHelper;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 import static com.Guimero.GestionTotal.PrivacyCase.*;
@@ -143,9 +150,327 @@ public class DiagnosticPrivacyTest {
         require(error.status() == 409 && error.code().equals("BUSINESS_CONFLICT")
                 && error.message().startsWith(email ? "El email ya está registrado" : "El username ya está registrado"));
         c.diagnostic(error); verifyNoInteractions(f.mapper(), f.encoder().value(), f.verification());
+        businessConflicts(email);
+    }
+    private void businessConflicts(boolean email) throws Exception {
+        String digits = Long.toString(10_000_000L + Math.floorMod(UUID.randomUUID().getLeastSignificantBits(), 90_000_000L));
+        String cuit = "20" + digits + "1"; c.registry.register(BODY, digits); c.registry.register(BODY, cuit);
+        var companies = mock(CompanyRepository.class); var companyMapper = mock(CompanyMapper.class);
+        var companyClients = mock(ClientRepository.class); var auth = mock(AuthService.class);
+        var companyService = new CompanyService(companies, companyClients, companyMapper, auth);
+        var company = new Company(); company.setId(UUID.randomUUID()); company.setEnabled(true);
+        when(companies.findById(company.getId())).thenReturn(Optional.of(company));
+        if (email) {
+            when(companies.existsByEmailIgnoreCase(c.email)).thenReturn(true);
+            when(companies.existsByEmailIgnoreCaseAndIdNot(c.email, company.getId())).thenReturn(true);
+        } else {
+            when(companies.existsByCuitIgnoreCase(cuit)).thenReturn(true);
+            when(companies.existsByCuitIgnoreCaseAndIdNot(cuit, company.getId())).thenReturn(true);
+        }
+        var companyCreate = new CreateCompanyDTO("Empresa", cuit, c.email, "1234567890");
+        var companyUpdate = new UpdateCompanyDTO("Empresa", cuit, c.email, "1234567890", true);
+        businessConflict(() -> companyService.create(companyCreate), email ? "El email ya está registrado" : "El CUIT ya está registrado");
+        businessConflict(() -> companyService.update(company.getId(), companyUpdate), email ? "El email ya está registrado" : "El CUIT ya está registrado");
+        verify(companies, never()).save(any()); verify(companies, never()).delete(any());
+        verifyNoInteractions(companyMapper, companyClients);
+
+        var clients = mock(ClientRepository.class); var clientCompanies = mock(CompanyRepository.class);
+        var users = mock(UserRepository.class); var tasks = mock(TaskRepository.class); var clientMapper = mock(ClientMapper.class);
+        var clientService = new ClientService(clients, clientCompanies, users, tasks, clientMapper, auth);
+        var client = new Client(); client.setId(UUID.randomUUID()); client.setEnabled(true);
+        when(clients.findById(client.getId())).thenReturn(Optional.of(client));
+        if (email) {
+            when(clients.existsByEmailIgnoreCase(c.email)).thenReturn(true);
+            when(clients.existsByEmailIgnoreCaseAndIdNot(c.email, client.getId())).thenReturn(true);
+        } else {
+            when(clients.existsByDniIgnoreCase(digits)).thenReturn(true);
+            when(clients.existsByDniIgnoreCaseAndIdNot(digits, client.getId())).thenReturn(true);
+        }
+        UUID responsible = UUID.randomUUID(); var birth = new Date(0);
+        var clientCreate = new CreateClientDTO("Persona", "Prueba", c.email, digits, birth, "1234567890", null, responsible);
+        var clientUpdate = new UpdateClientDTO("Persona", "Prueba", c.email, digits, birth, "1234567890", null,
+                com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum.LEAD, true, responsible);
+        businessConflict(() -> clientService.create(clientCreate), email ? "El email ya está registrado" : "El DNI ya está registrado");
+        businessConflict(() -> clientService.update(client.getId(), clientUpdate), email ? "El email ya está registrado" : "El DNI ya está registrado");
+        verify(clients, never()).save(any()); verify(clients, never()).delete(any());
+        verifyNoInteractions(clientMapper, clientCompanies, users, tasks);
+    }
+    private void businessConflict(org.junit.jupiter.api.function.Executable action, String expected) throws Exception {
+        var exception = expect(BusinessConflictException.class, action);
+        var error = advice.handleConflict(exception); c.diagnostic(error);
+        require(error.status() == 409 && error.code().equals("BUSINESS_CONFLICT") && error.errors().isEmpty()
+                && error.message().startsWith(expected)); // Canary capture rejects a value appended to this field-specific message.
     }
     @Test void a11DuplicateEmail() throws Exception { conflict(true); }
     @Test void a12DuplicateUsername() throws Exception { conflict(false); }
+    @Test void a19MissingCompany() throws Exception { missingBusinessResource(true); }
+    @Test void a20MissingClient() throws Exception { missingBusinessResource(false); }
+    private void missingBusinessResource(boolean company) throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var companies = mock(CompanyRepository.class); var clients = mock(ClientRepository.class); var auth = mock(AuthService.class);
+        if (company) {
+            var mapper = mock(CompanyMapper.class); var service = new CompanyService(companies, clients, mapper, auth);
+            when(companies.findById(missing)).thenReturn(Optional.empty());
+            notFound(() -> service.getById(missing), "Empresa no encontrada");
+            notFound(() -> service.update(missing, new UpdateCompanyDTO("Empresa", "20123456781", c.email, "1234567890", true)), "Empresa no encontrada");
+            notFound(() -> service.delete(missing, false), "Empresa no encontrada");
+            verify(companies, times(3)).findById(missing); verify(companies, never()).save(any()); verify(companies, never()).delete(any());
+            verifyNoInteractions(mapper, clients);
+        } else {
+            var users = mock(UserRepository.class); var tasks = mock(TaskRepository.class); var mapper = mock(ClientMapper.class);
+            var service = new ClientService(clients, companies, users, tasks, mapper, auth);
+            when(clients.findById(missing)).thenReturn(Optional.empty());
+            notFound(() -> service.getById(missing), "Cliente no encontrado");
+            notFound(() -> service.update(missing, new UpdateClientDTO("Persona", "Prueba", c.email, "12345678", new Date(0), "1234567890", null,
+                    com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum.LEAD, true, UUID.randomUUID())), "Cliente no encontrado");
+            notFound(() -> service.delete(missing, false), "Cliente no encontrado");
+            verify(clients, times(3)).findById(missing); verify(clients, never()).save(any()); verify(clients, never()).delete(any());
+            verifyNoInteractions(mapper, companies, users, tasks);
+        }
+    }
+    @Test void a21MissingResponsible() throws Exception { missingBusinessReference(true); }
+    @Test void a22MissingCompanyReference() throws Exception { missingBusinessReference(false); }
+    private void missingBusinessReference(boolean responsible) throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var clients = mock(ClientRepository.class); var companies = mock(CompanyRepository.class); var users = mock(UserRepository.class);
+        var tasks = mock(TaskRepository.class); var mapper = mock(ClientMapper.class); var auth = mock(AuthService.class);
+        var service = new ClientService(clients, companies, users, tasks, mapper, auth);
+        var existing = new Client(); existing.setId(UUID.randomUUID()); existing.setEnabled(true);
+        var create = new CreateClientDTO("Persona", "Prueba", c.email, "12345678", new Date(0), "1234567890",
+                responsible ? null : missing, responsible ? missing : UUID.randomUUID());
+        var update = new UpdateClientDTO(create.name(), create.lastname(), create.email(), create.dni(), create.dateOfBirth(), create.phone(),
+                create.companyId(), com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum.LEAD, true, create.responsibleUserId());
+        when(mapper.toEntity(create)).thenReturn(new Client()); when(clients.findById(existing.getId())).thenReturn(Optional.of(existing));
+        when(mapper.updateEntity(update, existing)).thenReturn(existing);
+        if (responsible) when(users.findById(missing)).thenReturn(Optional.empty());
+        else when(companies.findById(missing)).thenReturn(Optional.empty());
+        String message = responsible ? "Usuario responsable no encontrado" : "Empresa no encontrada";
+        notFound(() -> service.create(create), message); notFound(() -> service.update(existing.getId(), update), message);
+        verify(clients, never()).save(any()); verify(clients, never()).delete(any()); verify(mapper, never()).toResponseDTO(any());
+        verifyNoInteractions(tasks);
+        if (responsible) { verify(users, times(2)).findById(missing); verifyNoInteractions(companies); }
+        else { verify(companies, times(2)).findById(missing); verifyNoInteractions(users); }
+    }
+    private void notFound(org.junit.jupiter.api.function.Executable action, String expected) throws Exception {
+        var exception = expect(jakarta.persistence.EntityNotFoundException.class, action);
+        var error = advice.handleNotFound(exception); c.diagnostic(error);
+        require(error.status() == 404 && error.code().equals("RESOURCE_NOT_FOUND") && error.errors().isEmpty()
+                && error.message().startsWith(expected)); // Original canary capture rejects an appended identifier.
+    }
+    @Test void a23MissingUser() throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var f = users(); when(f.repo().findById(missing)).thenReturn(Optional.empty());
+        notFound(() -> f.service().getById(missing), "Usuario no encontrado");
+        notFound(() -> f.service().update(missing, new UpdateUserDTO("Prueba", "Local", c.username, c.email, c.password, RoleEnum.USER, true)), "Usuario no encontrado");
+        notFound(() -> f.service().delete(missing, false), "Usuario no encontrado");
+        verify(f.repo(), times(3)).findById(missing); verify(f.repo(), never()).save(any()); verify(f.repo(), never()).delete(any());
+        verifyNoInteractions(f.mapper(), f.encoder().value(), f.verification(), f.limiter());
+    }
+    @Test void a24MissingTask() throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var tasks = mock(TaskRepository.class); var clients = mock(ClientRepository.class); var users = mock(UserRepository.class);
+        var mapper = mock(TaskMapper.class); var service = new TaskService(tasks, clients, users, mapper, mock(AuthService.class));
+        when(tasks.findById(missing)).thenReturn(Optional.empty());
+        notFound(() -> service.getById(missing), "Tarea no encontrada");
+        notFound(() -> service.update(missing, new UpdateTaskDTO("Tarea", c.body, LocalDate.now().plusDays(2),
+                com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING, true, UUID.randomUUID(), UUID.randomUUID())), "Tarea no encontrada");
+        notFound(() -> service.delete(missing, false), "Tarea no encontrada");
+        verify(tasks, times(3)).findById(missing); verify(tasks, never()).save(any()); verify(tasks, never()).delete(any());
+        verifyNoInteractions(mapper, clients, users);
+    }
+    @Test void a25MissingContact() throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var contacts = mock(ContactRepository.class); var mapper = mock(ContactMapper.class);
+        var notification = mock(ContactNotificationService.class); var limiter = mock(RateLimitService.class);
+        var service = new ContactService(contacts, mapper, notification, limiter, PrivacyCase.transactions());
+        when(contacts.findById(missing)).thenReturn(Optional.empty());
+        notFound(() -> service.getById(missing), "Contacto no encontrado");
+        verify(contacts).findById(missing); verify(contacts, never()).saveAndFlush(any());
+        verifyNoInteractions(mapper, notification, limiter);
+    }
+    @Test void a26MissingTaskClient() throws Exception { missingTaskReference(true); }
+    @Test void a27MissingTaskAssignee() throws Exception { missingTaskReference(false); }
+    private void missingTaskReference(boolean clientMissing) throws Exception {
+        UUID missing = UUID.randomUUID(); c.registry.register(BODY, missing.toString());
+        var tasks = mock(TaskRepository.class); var clients = mock(ClientRepository.class); var users = mock(UserRepository.class);
+        var mapper = mock(TaskMapper.class); var service = new TaskService(tasks, clients, users, mapper, mock(AuthService.class));
+        var existing = new Task(); existing.setId(UUID.randomUUID()); existing.setEnabled(true);
+        var create = new CreateTaskDTO("Tarea", c.body, LocalDate.now().plusDays(2),
+                clientMissing ? missing : UUID.randomUUID(), clientMissing ? UUID.randomUUID() : missing);
+        var update = new UpdateTaskDTO(create.title(), create.description(), create.dueDate(),
+                com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING, true, create.clientId(), create.assignedUserId());
+        when(mapper.toEntity(create)).thenReturn(new Task()); when(tasks.findById(existing.getId())).thenReturn(Optional.of(existing));
+        when(mapper.updateEntity(update, existing)).thenReturn(existing);
+        if (clientMissing) when(clients.findById(missing)).thenReturn(Optional.empty());
+        else {
+            var client = new Client(); client.setEnabled(true);
+            when(clients.findById(create.clientId())).thenReturn(Optional.of(client));
+            when(users.findById(missing)).thenReturn(Optional.empty());
+        }
+        String message = clientMissing ? "Cliente no encontrado" : "Usuario no encontrado";
+        notFound(() -> service.create(create), message); notFound(() -> service.update(existing.getId(), update), message);
+        verify(tasks, never()).save(any()); verify(tasks, never()).delete(any()); verify(mapper, never()).toResponseDTO(any());
+        if (clientMissing) { verify(clients, times(2)).findById(missing); verifyNoInteractions(users); }
+        else { verify(clients, times(2)).findById(create.clientId()); verify(users, times(2)).findById(missing); }
+    }
+    private interface SqlAction { void run(SqlExceptionHelper helper) throws Exception; }
+    private void withSqlHelper(SqlExceptionHelper original, SqlAction action) throws Exception {
+        var environment = mock(JdbcEnvironment.class);
+        when(environment.getSqlExceptionHelper()).thenReturn(original);
+        when(environment.getDialect()).thenReturn(new org.hibernate.dialect.MySQLDialect());
+        var registry = new StandardServiceRegistryBuilder().addService(JdbcEnvironment.class, environment).build();
+        try {
+            var services = registry.getService(JdbcServices.class);
+            require(services != null && services.getJdbcEnvironment() == environment && services.getSqlStatementLogger() != null
+                    && services.getDialect() instanceof org.hibernate.dialect.MySQLDialect);
+            require(org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class).isErrorEnabled()
+                    && org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class).isWarnEnabled());
+            action.run(services.getSqlExceptionHelper());
+        } finally { StandardServiceRegistryBuilder.destroy(registry); }
+    }
+    @Test void s01SqlExceptionOriginals() throws Exception {
+        withSqlHelper(new SqlExceptionHelper(false), helper -> {
+            var failure = new java.sql.SQLException("Duplicate entry " + c.email, "23000", 1062);
+            failure.setNextException(new java.sql.SQLException(c.password, "23000", 1451));
+            helper.logExceptions(failure, c.body);
+            var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class);
+            var level = logger.getLevel();
+            try {
+                logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+                helper.logExceptions(failure, c.body); helper.logExceptions(null, c.body);
+            } finally { logger.setLevel(level); }
+            require(failure.getMessage().contains(c.email) && failure.getNextException().getMessage().equals(c.password));
+        });
+    }
+    @Test void s02SqlConversionAndWarnings() throws Exception {
+        var original = new SqlExceptionHelper(false);
+        withSqlHelper(original, helper -> {
+            var failure = new java.sql.SQLException(c.email, "23000", 1062);
+            org.hibernate.exception.spi.SQLExceptionConverter converter = (exception, message, sql) -> {
+                require(exception == failure && message.contains(c.email) && sql.equals(c.body));
+                return new org.hibernate.exception.ConstraintViolationException(message, exception, sql, "fixture_constraint");
+            };
+            helper.setSqlExceptionConverter(converter);
+            require(helper.getSqlExceptionConverter() == converter && original.getSqlExceptionConverter() == converter);
+            var converted = helper.convert(failure, () -> "Fixture operation failed", c.body);
+            require(converted.getSQLException() == failure && converted.getSQL().equals(c.body)
+                    && converted.getErrorCode() == 1062 && "23000".equals(converted.getSQLState()));
+            var response = advice.handleIntegrityConflict(new org.springframework.dao.DataIntegrityViolationException("Fixture failure", converted));
+            require(response.getStatusCode().value() == 409 && response.getBody().code().equals("BUSINESS_CONFLICT"));
+            c.diagnostic(response.getBody());
+            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            var handler = mock(SqlExceptionHelper.WarningHandler.class);
+            helper.handleAndClearWarnings(connection, handler); helper.logAndClearWarnings(connection);
+            helper.handleAndClearWarnings(statement, handler); helper.logAndClearWarnings(statement);
+            verify(connection, times(2)).clearWarnings(); verify(connection, never()).getWarnings();
+            verify(statement, times(2)).clearWarnings(); verify(statement, never()).getWarnings(); verifyNoInteractions(handler);
+        });
+    }
+    @Test void s03SqlMetadataAndWarningBoundaries() throws Exception {
+        withSqlHelper(new SqlExceptionHelper(true), helper -> {
+            var failure = new java.sql.SQLException(c.password, c.email, Integer.MAX_VALUE); var last = failure;
+            for (int i = 0; i < 16; i++) {
+                var next = new java.sql.SQLException(c.body, "23000", 1062); last.setNextException(next); last = next;
+            }
+            helper.logExceptions(failure, c.body);
+            require(failure.getSQLState().equals(c.email) && failure.getErrorCode() == Integer.MAX_VALUE);
+            var warning = new java.sql.SQLWarning("Benign fixture warning", "01000", 1);
+            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            var handler = mock(SqlExceptionHelper.WarningHandler.class);
+            when(connection.getWarnings()).thenReturn(warning); when(statement.getWarnings()).thenReturn(warning);
+            when(handler.doProcess()).thenReturn(true);
+            helper.handleAndClearWarnings(connection, handler); helper.walkWarnings(warning, handler); helper.logAndClearWarnings(statement);
+            verify(connection).clearWarnings(); verify(statement).clearWarnings();
+            verify(handler, times(2)).prepare(warning); verify(handler, times(2)).handleWarning(warning);
+        });
+    }
+    @Test void s04DefaultSqlWarnings() throws Exception {
+        withSqlHelper(new SqlExceptionHelper(true), helper -> {
+            var warning = new java.sql.SQLWarning(c.email, "01000", 1292);
+            warning.initCause(new java.sql.SQLException(c.password));
+            var next = new java.sql.SQLWarning(c.body, c.password, Integer.MAX_VALUE); warning.setNextWarning(next);
+            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            when(connection.getWarnings()).thenReturn(warning); when(statement.getWarnings()).thenReturn(warning);
+            var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class);
+            var level = logger.getLevel();
+            try {
+                logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+                helper.logAndClearWarnings(connection); helper.logAndClearWarnings(statement);
+                helper.handleAndClearWarnings(connection, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+                helper.handleAndClearWarnings(statement, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+            } finally { logger.setLevel(level); }
+            verify(connection, times(2)).getWarnings(); verify(statement, times(2)).getWarnings();
+            verify(connection, times(2)).clearWarnings(); verify(statement, times(2)).clearWarnings();
+            require(warning.getMessage().equals(c.email) && warning.getCause().getMessage().equals(c.password)
+                    && warning.getNextWarning() == next && next.getMessage().equals(c.body)
+                    && next.getSQLState().equals(c.password) && next.getErrorCode() == Integer.MAX_VALUE);
+        });
+    }
+    @Test void s05WarningPoliciesAndCustomHandlers() throws Exception {
+        withSqlHelper(new SqlExceptionHelper(false), helper -> {
+            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            helper.logAndClearWarnings(connection); helper.logAndClearWarnings(statement);
+            helper.handleAndClearWarnings(connection, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+            helper.handleAndClearWarnings(statement, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+            verify(connection, never()).getWarnings(); verify(statement, never()).getWarnings();
+            verify(connection, times(2)).clearWarnings(); verify(statement, times(2)).clearWarnings();
+            var warning = new java.sql.SQLWarning(c.body, "01000", 1292);
+            var custom = mock(SqlExceptionHelper.WarningHandler.class); when(custom.doProcess()).thenReturn(true);
+            helper.walkWarnings(warning, custom);
+            verify(custom).prepare(warning); verify(custom).handleWarning(warning);
+            // An explicit walk is requested regardless of the automatic logWarnings flag.
+            helper.walkWarnings(warning, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+            require(warning.getMessage().equals(c.body));
+        });
+    }
+    private void withWarningDebug(SqlExceptionHelper helper, SqlAction action) throws Exception {
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class);
+        var level = logger.getLevel();
+        try { logger.setLevel(ch.qos.logback.classic.Level.DEBUG); action.run(helper); }
+        finally { logger.setLevel(level); }
+    }
+    @Test void s06WarningReadFailures() throws Exception {
+        withSqlHelper(new SqlExceptionHelper(true), helper -> {
+            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            var readConnection = new java.sql.SQLException(c.email, "HY000", 101);
+            readConnection.initCause(new java.sql.SQLException(c.password)); readConnection.addSuppressed(new java.sql.SQLException(c.body));
+            var readStatement = new java.sql.SQLException(c.body, c.password, Integer.MAX_VALUE);
+            when(connection.getWarnings()).thenThrow(readConnection); when(statement.getWarnings()).thenThrow(readStatement);
+            withWarningDebug(helper, current -> {
+                current.logAndClearWarnings(connection);
+                current.handleAndClearWarnings(statement, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+            });
+            verify(connection).getWarnings(); verify(statement).getWarnings();
+            verify(connection).clearWarnings(); verify(statement).clearWarnings(); // Attempts continue after the read error; no real-JDBC cleanup claim.
+            require(readConnection.getMessage().equals(c.email) && readConnection.getCause().getMessage().equals(c.password)
+                    && readConnection.getSuppressed()[0].getMessage().equals(c.body)
+                    && readStatement.getSQLState().equals(c.password) && readStatement.getErrorCode() == Integer.MAX_VALUE);
+        });
+    }
+    @Test void s07WarningClearFailures() throws Exception {
+        for (boolean enabled : new boolean[]{false, true}) withSqlHelper(new SqlExceptionHelper(enabled), helper -> {
+            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            var clearConnection = new java.sql.SQLException(c.password, "HY000", 102);
+            clearConnection.initCause(new java.sql.SQLException(c.email)); clearConnection.addSuppressed(new java.sql.SQLException(c.body));
+            var clearStatement = new java.sql.SQLException(c.body, c.email, Integer.MAX_VALUE);
+            doThrow(clearConnection).when(connection).clearWarnings(); doThrow(clearStatement).when(statement).clearWarnings();
+            withWarningDebug(helper, current -> {
+                current.handleAndClearWarnings(connection, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
+                current.logAndClearWarnings(statement);
+            });
+            verify(connection, times(enabled ? 1 : 0)).getWarnings(); verify(statement, times(enabled ? 1 : 0)).getWarnings();
+            verify(connection).clearWarnings(); verify(statement).clearWarnings(); // Failure is intentional, not verified successful clearing.
+            require(clearConnection.getMessage().equals(c.password) && clearConnection.getCause().getMessage().equals(c.email)
+                    && clearConnection.getSuppressed()[0].getMessage().equals(c.body)
+                    && clearStatement.getSQLState().equals(c.email) && clearStatement.getErrorCode() == Integer.MAX_VALUE);
+        });
+        withSqlHelper(new SqlExceptionHelper(true), helper -> {
+            var connection = mock(java.sql.Connection.class); var original = new IllegalStateException(c.body);
+            when(connection.getWarnings()).thenThrow(original);
+            require(expect(IllegalStateException.class, () -> helper.logAndClearWarnings(connection)) == original);
+            verify(connection, never()).clearWarnings(); // Preserve the existing unchecked-exception contract, not a fabricated SQLException.
+        });
+    }
     @Test void a13Malformed() throws Exception {
         var request = new MockHttpServletRequest(); request.setContent((c.body + c.password).getBytes(StandardCharsets.UTF_8));
         var malformed = new org.springframework.http.converter.HttpMessageNotReadableException(c.body, new IllegalArgumentException(c.password), new org.springframework.http.server.ServletServerHttpRequest(request));

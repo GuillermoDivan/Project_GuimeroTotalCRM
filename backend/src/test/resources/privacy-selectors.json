@@ -67,6 +67,36 @@
     {"id":"P23","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p23MetricsOptionsPrecedence"},
     {"id":"P24","className":"com.Guimero.GestionTotal.Controllers.HttpPerimeterMockMvcTest","method":"p24SecureHeaderFlag"}
   ],
+  "warning-traversal": [
+    {"id":"S08","className":"com.Guimero.GestionTotal.SqlWarningTraversalTest","method":"s08FiniteWarningBoundary"},
+    {"id":"S09","className":"com.Guimero.GestionTotal.SqlWarningTraversalTest","method":"s09CyclicAndMalformedWarnings"}
+  ],
+  "warning-access": [
+    {"id":"S06","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s06WarningReadFailures"},
+    {"id":"S07","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s07WarningClearFailures"}
+  ],
+  "sql-warnings": [
+    {"id":"S04","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s04DefaultSqlWarnings"},
+    {"id":"S05","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s05WarningPoliciesAndCustomHandlers"}
+  ],
+  "sql-errors": [
+    {"id":"S01","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s01SqlExceptionOriginals"},
+    {"id":"S02","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s02SqlConversionAndWarnings"},
+    {"id":"S03","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"s03SqlMetadataAndWarningBoundaries"}
+  ],
+  "other-not-found": [
+    {"id":"A23","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a23MissingUser"},
+    {"id":"A24","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a24MissingTask"},
+    {"id":"A25","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a25MissingContact"},
+    {"id":"A26","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a26MissingTaskClient"},
+    {"id":"A27","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a27MissingTaskAssignee"}
+  ],
+  "not-found": [
+    {"id":"A19","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a19MissingCompany"},
+    {"id":"A20","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a20MissingClient"},
+    {"id":"A21","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a21MissingResponsible"},
+    {"id":"A22","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a22MissingCompanyReference"}
+  ],
   "auth-mail": [
     {"id":"A01","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a01LoginValid"},
     {"id":"A02","className":"com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest","method":"a02CredentialsFailure"},

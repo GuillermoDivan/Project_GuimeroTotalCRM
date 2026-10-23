@@ -4,6 +4,8 @@ import { options, privacyDockerConfig, privacyRuntimeCases, validatePrivacyTrans
 import { validateDockerSelection } from './qa-docker.mjs';
 import { requireRunnerPhase, BROWSER_FIXTURES_PAUSED, FIXTURE_PHASE } from './qa-process-ownership.mjs';
 import { parseIdentity } from './qa-runtime.mjs';
+import { detector, notFoundEntries, otherNotFoundEntries, sqlErrorEntries, sqlWarningEntries, warningAccessEntries, warningTraversalEntries } from './qa-privacy.mjs';
+import { readFile } from 'node:fs/promises';
 
 const run = 'pure-preview';
 const control = phase => `CRM_QA_CONTROL run=${run} resource=pure-capability controlHash=${'a'.repeat(64)} receiver=1 phase=${phase}`;
@@ -15,6 +17,66 @@ const transcript = () => [control('BOUND'),
   ...privacyRuntimeCases.map(id => `CRM_QA_PRIVACY_CASE run=${run} id=${id} result=PASS`), control('CLOSED'),
   `CRM_QA_PRIVACY_END run=${run} tests=10 passed=10 requests=29 capture=SAFE closed=true result=PASS`].join('\n');
 
+test('not-found selects four fixed methods and preserves existing inventories', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../backend/src/test/resources/privacy-selectors.json', import.meta.url), 'utf8'));
+  const entries = notFoundEntries();
+  assert.deepEqual(entries.map(entry => entry.id), ['A19', 'A20', 'A21', 'A22']);
+  assert.deepEqual(entries.map(entry => entry.method), ['a19MissingCompany', 'a20MissingClient', 'a21MissingResponsible', 'a22MissingCompanyReference']);
+  assert.ok(entries.every(entry => entry.className === 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest'));
+  assert.deepEqual(manifest['not-found'], entries);
+  assert.equal(manifest['auth-mail'].length, 24); assert.equal(manifest['runtime-admission'].length, 8);
+  await assert.rejects(detector('unused-fixture-jdk', 'not-found-extra'), /CLOSED_SELECTOR_ONLY/);
+});
+test('other-not-found fixes five methods without expanding prior selections', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../backend/src/test/resources/privacy-selectors.json', import.meta.url), 'utf8'));
+  const entries = otherNotFoundEntries();
+  assert.deepEqual(entries.map(entry => entry.id), ['A23', 'A24', 'A25', 'A26', 'A27']);
+  assert.deepEqual(entries.map(entry => entry.method), ['a23MissingUser', 'a24MissingTask', 'a25MissingContact', 'a26MissingTaskClient', 'a27MissingTaskAssignee']);
+  assert.ok(entries.every(entry => entry.className === 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest'));
+  assert.deepEqual(manifest['other-not-found'], entries); assert.deepEqual(manifest['not-found'], notFoundEntries());
+  assert.equal(manifest['auth-mail'].length, 24); assert.equal(manifest['runtime-admission'].length, 8);
+  await assert.rejects(detector('unused-fixture-jdk', 'other-not-found-extra'), /CLOSED_SELECTOR_ONLY/);
+});
+test('SQL diagnostics selects three fixed component methods without expanding runtime cases', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../backend/src/test/resources/privacy-selectors.json', import.meta.url), 'utf8'));
+  const entries = sqlErrorEntries();
+  assert.deepEqual(entries.map(entry => entry.id), ['S01', 'S02', 'S03']);
+  assert.deepEqual(entries.map(entry => entry.method), ['s01SqlExceptionOriginals', 's02SqlConversionAndWarnings', 's03SqlMetadataAndWarningBoundaries']);
+  assert.ok(entries.every(entry => entry.className === 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest'));
+  assert.deepEqual(manifest['sql-errors'], entries); assert.deepEqual(manifest['not-found'], notFoundEntries());
+  assert.deepEqual(manifest['other-not-found'], otherNotFoundEntries()); assert.equal(privacyRuntimeCases.length, 10);
+  await assert.rejects(detector('unused-fixture-jdk', 'sql-errors-extra'), /CLOSED_SELECTOR_ONLY/);
+});
+test('SQL warnings fixes two component methods and retains previous SQL cases', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../backend/src/test/resources/privacy-selectors.json', import.meta.url), 'utf8'));
+  const entries = sqlWarningEntries();
+  assert.deepEqual(entries.map(entry => entry.id), ['S04', 'S05']);
+  assert.deepEqual(entries.map(entry => entry.method), ['s04DefaultSqlWarnings', 's05WarningPoliciesAndCustomHandlers']);
+  assert.ok(entries.every(entry => entry.className === 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest'));
+  assert.deepEqual(manifest['sql-warnings'], entries); assert.deepEqual(manifest['sql-errors'], sqlErrorEntries());
+  assert.equal(privacyRuntimeCases.length, 10);
+  await assert.rejects(detector('unused-fixture-jdk', 'sql-warnings-extra'), /CLOSED_SELECTOR_ONLY/);
+});
+test('warning access fixes two failure methods without changing warning or HTTP inventories', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../backend/src/test/resources/privacy-selectors.json', import.meta.url), 'utf8'));
+  const entries = warningAccessEntries();
+  assert.deepEqual(entries.map(entry => entry.id), ['S06', 'S07']);
+  assert.deepEqual(entries.map(entry => entry.method), ['s06WarningReadFailures', 's07WarningClearFailures']);
+  assert.ok(entries.every(entry => entry.className === 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest'));
+  assert.deepEqual(manifest['warning-access'], entries); assert.deepEqual(manifest['sql-warnings'], sqlWarningEntries());
+  assert.equal(privacyRuntimeCases.length, 10);
+  await assert.rejects(detector('unused-fixture-jdk', 'warning-access-extra'), /CLOSED_SELECTOR_ONLY/);
+});
+test('warning traversal fixes two bounded component methods and retains previous inventories', async () => {
+  const manifest = JSON.parse(await readFile(new URL('../backend/src/test/resources/privacy-selectors.json', import.meta.url), 'utf8'));
+  const entries = warningTraversalEntries();
+  assert.deepEqual(entries.map(entry => entry.id), ['S08', 'S09']);
+  assert.deepEqual(entries.map(entry => entry.method), ['s08FiniteWarningBoundary', 's09CyclicAndMalformedWarnings']);
+  assert.ok(entries.every(entry => entry.className === 'com.Guimero.GestionTotal.SqlWarningTraversalTest'));
+  assert.deepEqual(manifest['warning-traversal'], entries); assert.deepEqual(manifest['warning-access'], warningAccessEntries());
+  assert.equal(privacyRuntimeCases.length, 10);
+  await assert.rejects(detector('unused-fixture-jdk', 'warning-traversal-extra'), /CLOSED_SELECTOR_ONLY/);
+});
 test('privacy selection is explicit and does not unhold mysql/browser/all', () => {
   assert.equal(options(['privacy-backend']).command, 'privacy-backend'); requireRunnerPhase('privacy-backend');
   assert.equal(FIXTURE_PHASE, 'backend-default'); assert.equal(BROWSER_FIXTURES_PAUSED, true);
@@ -49,8 +111,10 @@ test('REAL manifest is closed ten identities, not the unit regression namespace'
   assert.ok(privacyRuntimeCases.every((id, i) => id === `REAL-R${String(i + 1).padStart(2, '0')}`));
 });
 test('pure transcript accepts fixed complete metadata, not a claim of actual runtime execution', () => {
-  const report = validatePrivacyTranscript(transcript(), '', run);
-  assert.ok(report.tests === 10 && report.requests === 29 && report.cases.length === 10);
+  for (const requests of [29, 64]) {
+    const report = validatePrivacyTranscript(transcript().replace('requests=29', `requests=${requests}`), '', run);
+    assert.ok(report.tests === 10 && report.requests === requests && report.cases.length === 10);
+  }
 });
 test('transcript refuses missing duplicate failed cases, stderr, premature close and quota65', () => {
   const valid = transcript();

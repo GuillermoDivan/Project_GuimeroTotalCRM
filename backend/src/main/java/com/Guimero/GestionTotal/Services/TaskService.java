@@ -106,21 +106,21 @@ public class TaskService implements ITaskService {
         return taskRepository.findById(id)
                 .filter(task -> authService.isCurrentUserAdmin() || Boolean.TRUE.equals(task.getEnabled()))
                 .orElseThrow(() ->
-                new EntityNotFoundException("Tarea no encontrada con id: " + id));
+                new EntityNotFoundException("Tarea no encontrada"));
     }
 
     private Client getClient(UUID id) {
         return clientRepository.findById(id)
                 .filter(client -> Boolean.TRUE.equals(client.getEnabled()))
                 .orElseThrow(() ->
-                new EntityNotFoundException("Cliente no encontrado con id: " + id));
+                new EntityNotFoundException("Cliente no encontrado"));
     }
 
     private User getUser(UUID id) {
         return userRepository.findById(id)
                 .filter(user -> Boolean.TRUE.equals(user.getEnabled()))
                 .orElseThrow(() ->
-                new EntityNotFoundException("Usuario no encontrado con id: " + id));
+                new EntityNotFoundException("Usuario no encontrado"));
     }
 
     private void validateDueDate(LocalDate dueDate, TaskStatusEnum status) {

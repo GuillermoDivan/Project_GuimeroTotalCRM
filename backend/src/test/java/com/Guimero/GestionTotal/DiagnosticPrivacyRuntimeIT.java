@@ -13,7 +13,21 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.ConnectionHolder;
+import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.orm.jpa.EntityManagerHolder;
+import org.springframework.orm.jpa.EntityManagerFactoryUtils;
+import org.springframework.orm.jpa.JpaTransactionManager;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.containers.MySQLContainer;
 import java.io.*;
 import java.net.*;
@@ -74,6 +88,7 @@ public final class DiagnosticPrivacyRuntimeIT {
         final PrivacyCanaries registry = new PrivacyCanaries();
         final PrivacyRuntimeDiagnostics diagnostics = new PrivacyRuntimeDiagnostics();
         final PrivacyRuntimePolicy.Requests requests = new PrivacyRuntimePolicy.Requests();
+        final SqlDiagnostics sql = new SqlDiagnostics();
         final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(285);
         QaBoundary.PrivacyRuntime capability;
         Capture bootstrap, debug;
@@ -120,6 +135,7 @@ public final class DiagnosticPrivacyRuntimeIT {
             properties.put("spring.datasource.url", jdbc); properties.put("spring.datasource.username", capability.dbUser); properties.put("spring.datasource.password", capability.dbPassword);
             properties.put("spring.datasource.driver-class-name", "com.mysql.cj.jdbc.Driver"); properties.put("spring.jpa.hibernate.ddl-auto", "create-drop");
             properties.put("spring.flyway.enabled", "false"); properties.put("spring.jpa.show-sql", "true");
+            properties.put("spring.jpa.properties.hibernate.jdbc.log.warnings", "true"); // Fixture-only: exercise the default warning producer.
             properties.put("spring.sql.init.mode", "never");
             properties.put("spring.datasource.hikari.connection-timeout", "5000"); properties.put("spring.datasource.hikari.initialization-fail-timeout", "5000");
             properties.put("spring.datasource.hikari.data-source-properties.connectTimeout", "5000"); properties.put("spring.datasource.hikari.data-source-properties.socketTimeout", "5000");
@@ -194,7 +210,7 @@ public final class DiagnosticPrivacyRuntimeIT {
         JsonNode httpBytes(String method, String path, byte[] body, String token, int status) throws Exception {
             require(body == null || body.length <= 4096);
             active(); requests.admit(); smtp.requirePrivacySender(sender);
-            require(path.matches("/api/[a-zA-Z0-9/\\-]+"));
+            require(PrivacyRuntimePolicy.httpPath(method, path));
             var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + context.getWebServer().getPort() + path)).timeout(Duration.ofSeconds(5));
             if (token != null) request.header("Authorization", "Bearer " + token);
             request.header("Content-Type", "application/json"); request.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
@@ -233,7 +249,7 @@ public final class DiagnosticPrivacyRuntimeIT {
                     && response.path("errors").equals(JSON.valueToTree(errors)));
         }
         // Fresh scalar queries: no entity/first-level-cache equality and no count-only update blind spot.
-        // Only these three small fixture tables, all persisted scalar fields; not a full-DB audit.
+        // Only these six small fixture tables, all persisted scalar fields; not a full-DB audit.
         List<List<List<Object>>> rejectionSnapshot() throws Exception {
             active();
             try (var manager = context.getBean(jakarta.persistence.EntityManagerFactory.class).createEntityManager()) {
@@ -241,7 +257,10 @@ public final class DiagnosticPrivacyRuntimeIT {
                 for (String query : List.of(
                         "select u.id,u.name,u.lastname,u.username,u.email,u.password,u.role,u.enabled,u.emailVerified,u.createdAt,u.updatedAt from User u order by u.id",
                         "select t.id,t.user.id,t.tokenHash,t.createdAt,t.expiresAt,t.consumedAt from EmailVerificationToken t order by t.id",
-                        "select c.id,c.name,c.email,c.company,c.subject,c.message,c.createdAt from Contact c order by c.id")) {
+                        "select c.id,c.name,c.email,c.company,c.subject,c.message,c.createdAt from Contact c order by c.id",
+                        "select c.id,c.name,c.cuit,c.email,c.phone,c.enabled,c.createdAt,c.updatedAt from Company c order by c.id",
+                        "select c.id,c.name,c.lastname,c.email,c.dni,c.dateOfBirth,c.phone,c.status,c.enabled,c.company.id,c.responsibleUser.id,c.createdAt,c.updatedAt from Client c order by c.id",
+                        "select t.id,t.title,t.description,t.dueDate,t.status,t.enabled,t.client.id,t.assignedUser.id,t.createdAt,t.updatedAt from Task t order by t.id")) {
                     var rows = manager.createQuery(query, Object[].class).setMaxResults(65).getResultList();
                     require(rows.size() <= 64); // Reject an incomplete projection, never accept a truncated snapshot.
                     snapshot.add(rows.stream().map(Arrays::asList).toList());
@@ -403,9 +422,210 @@ public final class DiagnosticPrivacyRuntimeIT {
                     && decisions("application", "concurrency", "reject") == concurrency);
         }
         void r06() throws Exception {
-            smtp.nextMode(LoopbackSmtpFixture.Mode.REJECT_DATA); var person = person();
-            http("POST", "/api/auth/register", registration(person), null, 201);
-            require(!find(person).getEmailVerified()); mail(person, LoopbackSmtpFixture.Status.REJECTED, true); smtp.nextMode(LoopbackSmtpFixture.Mode.ACCEPT);
+            try {
+                smtp.nextMode(LoopbackSmtpFixture.Mode.REJECT_DATA); var person = person();
+                http("POST", "/api/auth/register", registration(person), null, 201);
+                require(!find(person).getEmailVerified()); mail(person, LoopbackSmtpFixture.Status.REJECTED, true); smtp.nextMode(LoopbackSmtpFixture.Mode.ACCEPT);
+                r06VerificationFailure(LoopbackSmtpFixture.Mode.TIMEOUT_DATA, LoopbackSmtpFixture.Status.TIMED_OUT);
+                r06VerificationFailure(LoopbackSmtpFixture.Mode.CLOSE_DATA, LoopbackSmtpFixture.Status.CONNECTION_CLOSED);
+            } finally { smtp.nextMode(LoopbackSmtpFixture.Mode.ACCEPT); }
+        }
+        void r06VerificationFailure(LoopbackSmtpFixture.Mode mode, LoopbackSmtpFixture.Status expected) throws Exception {
+            // Direct PUBLIC service creation; no extra HTTP, authentication or delivery/acceptance claim.
+            var person = person(); var before = rejectionSnapshot();
+            require(before.getFirst().stream().noneMatch(row -> person.username().equals(row.get(3)) || person.email().equals(row.get(4))));
+            int attempts = smtp.attemptCount(); require(smtp.noPendingAttempts());
+            smtp.requirePrivacySender(sender); smtp.nextMode(mode);
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var service = context.getBean(com.Guimero.GestionTotal.Services.Interfaces.IUserService.class);
+            require(org.springframework.aop.support.AopUtils.isAopProxy(service)
+                    && org.springframework.aop.support.AopUtils.getTargetClass(service) == com.Guimero.GestionTotal.Services.UserService.class);
+            int[] degraded = {0}, completion = {-1}; var manager = new jakarta.persistence.EntityManager[1];
+            com.Guimero.GestionTotal.Dtos.User.UserResponseDTO response;
+            String token; Instant started, committed; LocalDateTime userStarted;
+            // The child temporarily replaces the parent's hooks; only the child captures these service events.
+            // Observe only after original bounded event capture, then restore the parent before snapshots.
+            var logs = new PrivacyLogCapture((source, event) -> {
+                if (!"com.Guimero.GestionTotal.Services.EmailVerificationService".equals(source)) return;
+                String message = "No se pudo enviar la confirmación de email; envío degradado (sin diagnóstico individual)";
+                require(event.getLevel() == ch.qos.logback.classic.Level.ERROR && message.equals(event.getMessage())
+                        && message.equals(event.getFormattedMessage()) && event.getThrowableProxy() == null
+                        && (event.getArgumentArray() == null || event.getArgumentArray().length == 0));
+                require(++degraded[0] == 1 && TransactionSynchronizationManager.isActualTransactionActive());
+                var resource = TransactionSynchronizationManager.getResource(factory); require(resource instanceof EntityManagerHolder);
+                manager[0] = ((EntityManagerHolder) resource).getEntityManager();
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override public void afterCompletion(int outcome) { completion[0] = outcome; }
+                });
+            });
+            try {
+                require(logs.installed()); started = Instant.now(); userStarted = LocalDateTime.now();
+                response = service.create(new com.Guimero.GestionTotal.Dtos.User.CreateUserDTO("Real", "Fixture", person.username(), person.email(), person.password()),
+                        com.Guimero.GestionTotal.Services.Interfaces.IUserService.CreationOrigin.PUBLIC);
+                committed = Instant.now();
+                require(degraded[0] == 1 && completion[0] == TransactionSynchronization.STATUS_COMMITTED
+                        && manager[0] != null && !manager[0].isOpen() && !TransactionSynchronizationManager.hasResource(factory)
+                        && !TransactionSynchronizationManager.isActualTransactionActive());
+                require(response.id() != null && response.role() == RoleEnum.USER && Boolean.TRUE.equals(response.enabled())
+                        && response.name().equals("Real") && response.lastname().equals("Fixture")
+                        && response.username().equals(person.username()) && response.email().equals(person.email())
+                        && response.createdAt() != null && response.updatedAt() != null && !response.updatedAt().isBefore(response.createdAt()));
+                token = mail(person, expected, true); // Complete failed DATA attempt; registers raw MIME token before retrospective evaluation.
+                require(smtp.attemptCount() == attempts + 1 && smtp.noPendingAttempts()); smtp.requirePrivacySender(sender);
+            } finally {
+                logs.close(); require(logs.evaluateOperation(registry).state() == State.CLEAN);
+            }
+            active(); // Parent hooks must be installed again before any fresh query/delta oracle.
+            var after = rejectionSnapshot(); var added = new ArrayList<List<Object>>();
+            for (int table = 0; table < 2; table++) {
+                int ownerColumn = table == 0 ? 0 : 1;
+                var newRows = after.get(table).stream().filter(row -> response.id().equals(row.get(ownerColumn))).toList();
+                require(newRows.size() == 1 && after.get(table).size() == before.get(table).size() + 1);
+                require(before.get(table).equals(after.get(table).stream().filter(row -> !response.id().equals(row.get(ownerColumn))).toList()));
+                added.add(newRows.getFirst());
+            }
+            for (int table = 2; table < 6; table++) require(before.get(table).equals(after.get(table)));
+            var user = added.getFirst(); var stored = added.get(1);
+            require(user.get(1).equals("Real") && user.get(2).equals("Fixture") && user.get(3).equals(person.username())
+                    && user.get(4).equals(person.email()) && user.get(6) == RoleEnum.USER
+                    && Boolean.TRUE.equals(user.get(7)) && Boolean.FALSE.equals(user.get(8))
+                    && !person.password().equals(user.get(5)) && context.getBean(PasswordEncoder.class).matches(person.password(), (String) user.get(5)));
+            var createdAt = (LocalDateTime) user.get(9); var updatedAt = (LocalDateTime) user.get(10);
+            require(createdAt != null && updatedAt != null && !createdAt.isBefore(userStarted.minusNanos(1_000_000))
+                    && !updatedAt.isBefore(createdAt) && !updatedAt.isAfter(LocalDateTime.now().plusSeconds(1)));
+            String expectedHash = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+            var tokenCreated = (Instant) stored.get(3); var tokenExpires = (Instant) stored.get(4);
+            long expiration = context.getEnvironment().getRequiredProperty("security.email-verification.expiration", Long.class);
+            require(stored.get(0) != null && expectedHash.equals(stored.get(2)) && !token.equals(stored.get(2)) && stored.get(5) == null
+                    && tokenCreated != null && tokenExpires != null && !tokenCreated.isBefore(started.minusMillis(1))
+                    && !tokenCreated.isAfter(committed.plusMillis(1)) && tokenExpires.equals(tokenCreated.plusMillis(expiration)) && tokenExpires.isAfter(committed));
+            r06VerificationResendFailure(person, token, mode, expected); // Only after all accepted creation oracles above.
+            require(logs.evaluateOperation(registry).state() == State.CLEAN); // Include any subsequently registered token IDs/hashes retrospectively.
+        }
+        void r06VerificationResendFailure(Person person, String previousToken, LoopbackSmtpFixture.Mode mode, LoopbackSmtpFixture.Status expected) throws Exception {
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var user = find(person); UUID userId = user.getId();
+            String previousHash = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(previousToken.getBytes(StandardCharsets.UTF_8)));
+            registry.register(Kind.BODY, userId.toString()); registry.register(Kind.BODY, previousHash);
+            var repository = context.getBean(EmailVerificationTokenRepository.class);
+            var previous = repository.findByUser(user).orElseThrow(); UUID previousId = previous.getId();
+            registry.register(Kind.BODY, previousId.toString());
+            require(user.getRole() == RoleEnum.USER && user.getEnabled() && !user.getEmailVerified()
+                    && previousHash.equals(previous.getTokenHash()) && previous.getConsumedAt() == null && previous.getExpiresAt().isAfter(Instant.now()));
+            // Explicit fixture-only preparation, not a resend effect: age only this token's createdAt, retain valid expiry.
+            long cooldown = context.getEnvironment().getRequiredProperty("security.email-verification.resend-cooldown", Long.class);
+            require(cooldown >= 0); previous.setCreatedAt(Instant.now().minusMillis(cooldown).minusSeconds(1)); repository.saveAndFlush(previous);
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var before = rejectionSnapshot(); // Baseline AFTER the committed fixture preparation, never against the original creation snapshot.
+            var ownBefore = before.get(1).stream().filter(row -> userId.equals(row.get(1))).toList(); require(ownBefore.size() == 1);
+            require(previousId.equals(ownBefore.getFirst().getFirst()) && previousHash.equals(ownBefore.getFirst().get(2))
+                    && ((Instant) ownBefore.getFirst().get(3)).plusMillis(cooldown).isBefore(Instant.now())
+                    && ((Instant) ownBefore.getFirst().get(4)).isAfter(Instant.now()) && ownBefore.getFirst().get(5) == null);
+            int attempts = smtp.attemptCount(); require(smtp.noPendingAttempts()); smtp.requirePrivacySender(sender); smtp.nextMode(mode);
+            var service = context.getBean(com.Guimero.GestionTotal.Services.EmailVerificationService.class);
+            require(org.springframework.aop.support.AopUtils.isAopProxy(service)
+                    && org.springframework.aop.support.AopUtils.getTargetClass(service) == com.Guimero.GestionTotal.Services.EmailVerificationService.class);
+            int[] degraded = {0}, completion = {-1}; var manager = new jakarta.persistence.EntityManager[1];
+            String replacementToken, replacementHash; Instant started, committed;
+            var logs = new PrivacyLogCapture((source, event) -> {
+                if (!"com.Guimero.GestionTotal.Services.EmailVerificationService".equals(source)) return;
+                String message = "No se pudo enviar la confirmación de email; envío degradado (sin diagnóstico individual)";
+                require(event.getLevel() == ch.qos.logback.classic.Level.ERROR && message.equals(event.getMessage())
+                        && message.equals(event.getFormattedMessage()) && event.getThrowableProxy() == null
+                        && (event.getArgumentArray() == null || event.getArgumentArray().length == 0));
+                require(++degraded[0] == 1 && TransactionSynchronizationManager.isActualTransactionActive());
+                var resource = TransactionSynchronizationManager.getResource(factory); require(resource instanceof EntityManagerHolder);
+                manager[0] = ((EntityManagerHolder) resource).getEntityManager();
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override public void afterCompletion(int outcome) { completion[0] = outcome; }
+                });
+            });
+            try {
+                require(logs.installed()); started = Instant.now();
+                service.resend(person.email()); // Real service, no extra registration, HTTP, authentication or verification endpoint.
+                committed = Instant.now();
+                require(degraded[0] == 1 && completion[0] == TransactionSynchronization.STATUS_COMMITTED
+                        && manager[0] != null && !manager[0].isOpen() && !TransactionSynchronizationManager.hasResource(factory)
+                        && !TransactionSynchronizationManager.isActualTransactionActive());
+                replacementToken = mail(person, expected, true); require(!previousToken.equals(replacementToken));
+                replacementHash = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(replacementToken.getBytes(StandardCharsets.UTF_8)));
+                registry.register(Kind.BODY, replacementHash); // Raw token is already registered by the functional MIME parser.
+                require(smtp.attemptCount() == attempts + 1 && smtp.noPendingAttempts()); smtp.requirePrivacySender(sender);
+            } finally {
+                logs.close(); require(logs.evaluateOperation(registry).state() == State.CLEAN);
+            }
+            active(); // AR36-F1: restore/verify parent hooks before all fresh scalar queries and replacement oracles.
+            var after = rejectionSnapshot();
+            for (int table = 0; table < 6; table++) if (table != 1) require(before.get(table).equals(after.get(table)));
+            require(before.get(1).size() == after.get(1).size());
+            var ownAfter = after.get(1).stream().filter(row -> userId.equals(row.get(1))).toList(); require(ownAfter.size() == 1);
+            require(before.get(1).stream().filter(row -> !userId.equals(row.get(1))).toList()
+                    .equals(after.get(1).stream().filter(row -> !userId.equals(row.get(1))).toList()));
+            require(after.get(1).stream().noneMatch(row -> previousId.equals(row.getFirst()) || previousHash.equals(row.get(2))));
+            var stored = ownAfter.getFirst(); var tokenCreated = (Instant) stored.get(3); var tokenExpires = (Instant) stored.get(4);
+            long expiration = context.getEnvironment().getRequiredProperty("security.email-verification.expiration", Long.class);
+            require(stored.getFirst() != null && !previousId.equals(stored.getFirst()) && replacementHash.equals(stored.get(2))
+                    && !previousHash.equals(stored.get(2)) && !replacementToken.equals(stored.get(2)) && stored.get(5) == null
+                    && tokenCreated != null && tokenExpires != null && !tokenCreated.isBefore(started.minusMillis(1))
+                    && !tokenCreated.isAfter(committed.plusMillis(1)) && tokenExpires.equals(tokenCreated.plusMillis(expiration)) && tokenExpires.isAfter(committed));
+            registry.register(Kind.BODY, stored.getFirst().toString());
+            // The generated row ID is only known after the parent-side snapshot; the closed child retains its original bytes.
+            require(logs.evaluateOperation(registry).state() == State.CLEAN);
+            r06RejectOldTokenAndConfirmReplacement(person, previousToken, replacementToken);
+        }
+        void r06RejectOldTokenAndConfirmReplacement(Person person, String previousToken, String replacementToken) throws Exception {
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var service = context.getBean(com.Guimero.GestionTotal.Services.EmailVerificationService.class);
+            require(org.springframework.aop.support.AopUtils.isAopProxy(service)
+                    && org.springframework.aop.support.AopUtils.getTargetClass(service) == com.Guimero.GestionTotal.Services.EmailVerificationService.class);
+            rejectedWithoutWrites(() -> { // This call really rejects the superseded token; no synthetic exception or HTTP status.
+                com.Guimero.GestionTotal.Exceptions.EmailVerificationException failure = null;
+                try { service.verify(previousToken); }
+                catch (com.Guimero.GestionTotal.Exceptions.EmailVerificationException rejected) { failure = rejected; }
+                require(failure != null && !TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+                var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleEmailVerification(failure);
+                byte[] original = JSON.writeValueAsBytes(response); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                String message = "El enlace de confirmación no es válido o ya venció";
+                require(message.equals(failure.getMessage()));
+                badRequest(JSON.readTree(original), "EMAIL_VERIFICATION_FAILED", message, Map.of()); // Direct advice body, not received HTTP400.
+            });
+            var before = rejectionSnapshot();
+            var pending = before.get(0).stream().filter(row -> person.username().equals(row.get(3)) && person.email().equals(row.get(4))).toList();
+            require(pending.size() == 1); var userBefore = pending.getFirst(); UUID userId = (UUID) userBefore.getFirst();
+            var tokensBefore = before.get(1).stream().filter(row -> userId.equals(row.get(1))).toList(); require(tokensBefore.size() == 1);
+            var tokenBefore = tokensBefore.getFirst();
+            String replacementHash = java.util.HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(replacementToken.getBytes(StandardCharsets.UTF_8)));
+            require(userBefore.get(6) == RoleEnum.USER && Boolean.TRUE.equals(userBefore.get(7)) && Boolean.FALSE.equals(userBefore.get(8))
+                    && replacementHash.equals(tokenBefore.get(2)) && tokenBefore.get(5) == null);
+            int attempts = smtp.attemptCount(); require(smtp.noPendingAttempts());
+            Instant started = Instant.now(); LocalDateTime updateStarted = LocalDateTime.now();
+            service.verify(replacementToken); // Service owns its real BusinessTransactions commit; no outer fixture transaction.
+            Instant finished = Instant.now(); LocalDateTime updateFinished = LocalDateTime.now();
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var after = rejectionSnapshot();
+            var userAfter = after.get(0).stream().filter(row -> userId.equals(row.getFirst())).findFirst().orElseThrow();
+            var tokenAfter = after.get(1).stream().filter(row -> tokenBefore.getFirst().equals(row.getFirst())).findFirst().orElseThrow();
+            var previousUpdated = (LocalDateTime) userBefore.get(10); var updated = (LocalDateTime) userAfter.get(10);
+            var consumed = (Instant) tokenAfter.get(5);
+            require(updated != null && previousUpdated != null && !updated.isBefore(previousUpdated)
+                    && (updated.equals(previousUpdated) || !updated.isBefore(updateStarted.minusNanos(1_000_000))
+                    && !updated.isAfter(updateFinished.plusNanos(1_000_000)))); // Equal persisted precision is allowed, arbitrary dates are not.
+            require(consumed != null && !consumed.isBefore(started.minusMillis(1)) && !consumed.isAfter(finished.plusMillis(1)));
+            var expected = new ArrayList<>(before);
+            var expectedUsers = new ArrayList<>(before.get(0)); var expectedUser = new ArrayList<>(userBefore);
+            expectedUser.set(8, true); expectedUser.set(10, updated); // Only emailVerified and the bounded onUpdate timestamp may change.
+            expectedUsers.set(before.get(0).indexOf(userBefore), expectedUser); expected.set(0, expectedUsers);
+            var expectedTokens = new ArrayList<>(before.get(1)); var expectedToken = new ArrayList<>(tokenBefore);
+            expectedToken.set(5, consumed); expectedTokens.set(before.get(1).indexOf(tokenBefore), expectedToken); expected.set(1, expectedTokens);
+            require(expected.equals(after)); // Full projections retain all IDs, hashes, roles, enabled, password, other fields/rows/tables and counts.
+            require(smtp.attemptCount() == attempts && smtp.noPendingAttempts());
+            rejectedWithoutWrites(() -> { // Successful NO-OP, not rejection: the legacy wrapper only checks unchanged scalar projections/SMTP.
+                service.verify(replacementToken);
+                require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            });
         }
         Map<String, Object> contact(Person person) {
             String body = "contact-" + UUID.randomUUID(); registry.register(Kind.BODY, body);
@@ -440,6 +660,519 @@ public final class DiagnosticPrivacyRuntimeIT {
             http("GET", "/api/users/" + other, null, publicTokens.access(), 403); http("GET", "/api/users/" + self, null, null, 401);
             http("GET", "/api/users/" + other, null, adminTokens.access(), 200);
             http("POST", "/api/users", registration(person()), publicTokens.access(), 403); require(smtp.noPendingAttempts());
+            var company = r09BusinessConflicts(true, null);
+            var client = r09BusinessConflicts(false, company);
+            r09MissingBusinessResources(company, client);
+            r09OtherMissingResources(client);
+            r09SqlUnique();
+            r09SqlForeignKey();
+            r09SqlForeignKeyInsert();
+            r09SqlForeignKeyUpdate();
+            r09TaskDateValidation();
+            r09SqlNotNullFallback();
+            r09JdbcWarning();
+            r09WarningTraversal();
+            r09WarningAccessFailure();
+        }
+        void r09WarningTraversal() throws Exception {
+            // R09-WARNING-BOUNDARY: 17 real server warnings -> 16 projected warnings + explicit incomplete marker.
+            var helper = context.getBean(jakarta.persistence.EntityManagerFactory.class)
+                    .unwrap(org.hibernate.engine.spi.SessionFactoryImplementor.class).getJdbcServices().getSqlExceptionHelper();
+            require(sql.warningEvents() == 1 && sql.warningTruncations() == 0);
+            rejectedWithoutWrites(() -> {
+                active(); String query = "SELECT " + String.join(",", Collections.nCopies(17, "CAST(? AS UNSIGNED)"));
+                try (var connection = context.getBean(javax.sql.DataSource.class).getConnection(); var statement = connection.prepareStatement(query)) {
+                    statement.setQueryTimeout(5); for (int i = 1; i <= 17; i++) statement.setString(i, publicUser.email());
+                    try (var result = statement.executeQuery()) {
+                        require(result.next()); for (int i = 1; i <= 17; i++) require(result.getLong(i) == 0); require(!result.next());
+                    }
+                    var original = statement.getWarnings(); requireOriginalWarnings(original);
+                    helper.logAndClearWarnings(statement);
+                    require(sql.warningEvents() == 17 && sql.warningTruncations() == 1 && statement.getWarnings() == null);
+                    requireOriginalWarnings(original); // Real source chain remains intact in RAM, not rewritten to pass the gate.
+                }
+            });
+        }
+        void requireOriginalWarnings(java.sql.SQLWarning original) {
+            int count = 0; java.sql.SQLException current = original;
+            var seen = Collections.newSetFromMap(new IdentityHashMap<java.sql.SQLException, Boolean>());
+            while (current != null && count < 18 && seen.add(current)) {
+                require(current instanceof java.sql.SQLWarning && current.getErrorCode() == 1292 && current.getSQLState() != null
+                        && current.getSQLState().matches("[A-Z0-9]{5}") && current.getMessage() != null && current.getMessage().contains(publicUser.email()));
+                count++; current = current.getNextException();
+            }
+            require(count == 17 && current == null);
+        }
+        void r09WarningAccessFailure() throws Exception {
+            // R09-WARNING-ACCESS: failed housekeeping on an already closed real statement, not successful warning cleanup.
+            var helper = context.getBean(jakarta.persistence.EntityManagerFactory.class)
+                    .unwrap(org.hibernate.engine.spi.SessionFactoryImplementor.class).getJdbcServices().getSqlExceptionHelper();
+            require(sql.warningReadFailures() == 0 && sql.warningClearFailures() == 0);
+            rejectedWithoutWrites(() -> {
+                active();
+                try (var connection = context.getBean(javax.sql.DataSource.class).getConnection();
+                     var statement = connection.prepareStatement("SELECT 1")) {
+                    statement.close(); require(statement.isClosed());
+                    java.sql.SQLException readFailure = null, clearFailure = null;
+                    try { statement.getWarnings(); } catch (java.sql.SQLException failure) { readFailure = failure; }
+                    try { statement.clearWarnings(); } catch (java.sql.SQLException failure) { clearFailure = failure; }
+                    require(readFailure != null && clearFailure != null);
+                    String readMessage = readFailure.getMessage(), clearMessage = clearFailure.getMessage();
+                    registry.register(Kind.BODY, readMessage); registry.register(Kind.BODY, clearMessage);
+                    sql.expectWarningAccessFailures(readFailure, clearFailure);
+                    var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(org.hibernate.engine.jdbc.spi.SqlExceptionHelper.class);
+                    var level = logger.getLevel();
+                    try {
+                        logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
+                        helper.logAndClearWarnings(statement);
+                    } finally { logger.setLevel(level); }
+                    require(sql.warningReadFailures() == 1 && sql.warningClearFailures() == 1 && statement.isClosed()
+                            && readMessage.equals(readFailure.getMessage()) && clearMessage.equals(clearFailure.getMessage()));
+                }
+            });
+        }
+        void r09JdbcWarning() throws Exception {
+            // R09-SQL-WARNING: real JDBC/MySQL warning + direct default helper, not an HTTP/automatic-ORM warning claim.
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            var helper = factory.unwrap(org.hibernate.engine.spi.SessionFactoryImplementor.class).getJdbcServices().getSqlExceptionHelper();
+            require("true".equals(String.valueOf(factory.getProperties().get("hibernate.jdbc.log.warnings"))) && sql.warningEvents() == 0);
+            rejectedWithoutWrites(() -> {
+                active();
+                try (var connection = context.getBean(javax.sql.DataSource.class).getConnection();
+                     var statement = connection.prepareStatement("SELECT CAST(? AS UNSIGNED)")) {
+                    statement.setQueryTimeout(5); statement.setString(1, publicUser.email());
+                    try (var result = statement.executeQuery()) { require(result.next() && result.getLong(1) == 0 && !result.next()); }
+                    var original = statement.getWarnings();
+                    require(original != null && original.getErrorCode() == 1292 && original.getNextWarning() == null
+                            && original.getMessage() != null && original.getMessage().contains(publicUser.email()));
+                    sql.expectWarningState(original.getSQLState());
+                    helper.logAndClearWarnings(statement);
+                    require(statement.getWarnings() == null && sql.warningEvents() == 1
+                            && original.getMessage().contains(publicUser.email())); // Original remains in RAM, not mutated to pass capture.
+                }
+            });
+            require(sql.warningEvents() == 1);
+        }
+        void r09SqlUnique() throws Exception {
+            // R09-SQL-1062: real repository/JPA/MySQL, deliberately below the service precheck; no HTTP race claim.
+            var helper = context.getBean(jakarta.persistence.EntityManagerFactory.class)
+                    .unwrap(org.hibernate.engine.spi.SessionFactoryImplementor.class).getJdbcServices().getSqlExceptionHelper();
+            require(helper.getClass().getName().equals("com.Guimero.GestionTotal.Observability.SqlDiagnosticPrivacyContributor$PrivacySqlExceptionHelper")
+                    && sql.uniqueFailures() == 0);
+            var candidate = person();
+            rejectedWithoutWrites(() -> {
+                org.springframework.dao.DataIntegrityViolationException failure = null;
+                try { seed(new Person(candidate.username(), publicUser.email(), candidate.password()), RoleEnum.USER, true, true); }
+                catch (org.springframework.dao.DataIntegrityViolationException rejected) { failure = rejected; }
+                require(failure != null);
+                java.sql.SQLException databaseFailure = null;
+                var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+                for (Throwable cause = failure; cause != null && seen.size() < 16 && seen.add(cause); cause = cause.getCause()) {
+                    if (cause instanceof java.sql.SQLException error && error.getErrorCode() == 1062 && "23000".equals(error.getSQLState())) {
+                        databaseFailure = error; break;
+                    }
+                }
+                require(databaseFailure != null && databaseFailure.getMessage() != null && databaseFailure.getMessage().contains(publicUser.email()));
+                // Real exception -> direct advice -> original JSON capture. This is not an HTTP 409 assertion.
+                var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleIntegrityConflict(failure);
+                require(response.getStatusCode().value() == 409 && response.getBody() != null);
+                byte[] original = JSON.writeValueAsBytes(response.getBody()); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                businessConflict(JSON.readTree(original), "La operación entra en conflicto con datos relacionados o duplicados");
+            });
+            require(sql.uniqueFailures() == 1);
+        }
+        void r09SqlForeignKeyInsert() throws Exception {
+            // R09-SQL-1452: real repository/JPA/MySQL insert, not HTTP or TaskService precheck.
+            UUID missing = UUID.randomUUID();
+            String title = "FK-Task-" + missing, description = "FK-Description-" + missing;
+            registry.register(Kind.BODY, missing.toString()); registry.register(Kind.BODY, title); registry.register(Kind.BODY, description);
+            var assigned = find(admin);
+            require(!context.getBean(ClientRepository.class).existsById(missing)
+                    && assigned.getRole() == RoleEnum.ADMIN && assigned.getEnabled() && sql.foreignKeyInsertFailures() == 0);
+            int previousForeignKeys = sql.foreignKeyFailures(), previousUnique = sql.uniqueFailures();
+            rejectedWithoutWrites(() -> {
+                try (var manager = context.getBean(jakarta.persistence.EntityManagerFactory.class).createEntityManager()) {
+                    // Identifier-only proxy, no transient Client and no forced load; repository owns the write transaction.
+                    var reference = manager.getReference(Client.class, missing);
+                    require(!org.hibernate.Hibernate.isInitialized(reference));
+                    var task = Task.builder().title(title).description(description).dueDate(LocalDate.now().plusDays(2))
+                            .status(com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING).enabled(true)
+                            .client(reference).assignedUser(assigned).build();
+                    org.springframework.dao.DataIntegrityViolationException failure = null;
+                    try { context.getBean(TaskRepository.class).saveAndFlush(task); }
+                    catch (org.springframework.dao.DataIntegrityViolationException rejected) { failure = rejected; }
+                    require(failure != null);
+                    java.sql.SQLException databaseFailure = null;
+                    var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+                    for (Throwable cause = failure; cause != null && seen.size() < 16 && seen.add(cause); cause = cause.getCause()) {
+                        if (cause instanceof java.sql.SQLException error && error.getErrorCode() == 1452 && "23000".equals(error.getSQLState())) {
+                            databaseFailure = error; break;
+                        }
+                    }
+                    require(databaseFailure != null); // FK messages need not contain title/UUID; original driver data stays in RAM.
+                    var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleIntegrityConflict(failure);
+                    byte[] original = JSON.writeValueAsBytes(response.getBody()); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                    require(response.getStatusCode().value() == 409 && response.getBody() != null);
+                    businessConflict(JSON.readTree(original), "La operación entra en conflicto con datos relacionados o duplicados");
+                }
+            });
+            require(sql.foreignKeyInsertFailures() == 1 && sql.foreignKeyFailures() == previousForeignKeys && sql.uniqueFailures() == previousUnique);
+        }
+        void r09SqlForeignKeyUpdate() throws Exception {
+            // R09-SQL-1452-UPDATE: existing task, real repository flush and rollback; no HTTP/precheck claim.
+            UUID missing = UUID.randomUUID();
+            String title = "FK-Update-Task-" + missing, description = "FK-Update-Description-" + missing;
+            registry.register(Kind.BODY, missing.toString()); registry.register(Kind.BODY, title); registry.register(Kind.BODY, description);
+            var tasks = context.getBean(TaskRepository.class);
+            require(!context.getBean(ClientRepository.class).existsById(missing) && sql.foreignKeyInsertFailures() == 1);
+            var existing = tasks.findAll(); require(existing.size() == 1);
+            UUID taskId = existing.getFirst().getId();
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var transaction = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+            transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            int previousForeignKeys = sql.foreignKeyFailures(), previousUnique = sql.uniqueFailures();
+            rejectedWithoutWrites(() -> {
+                var manager = new jakarta.persistence.EntityManager[1]; int[] completion = {-1};
+                org.springframework.dao.DataIntegrityViolationException failure = null;
+                try {
+                    transaction.executeWithoutResult(status -> {
+                        manager[0] = EntityManagerFactoryUtils.getTransactionalEntityManager(factory);
+                        require(manager[0] != null && TransactionSynchronizationManager.isActualTransactionActive());
+                        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                            @Override public void afterCompletion(int outcome) { completion[0] = outcome; }
+                        });
+                        var task = tasks.findById(taskId).orElseThrow();
+                        require(manager[0].contains(task) && task.getEnabled()
+                                && task.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING
+                                && !task.getTitle().equals(title) && !task.getDescription().equals(description));
+                        var dueDate = task.getDueDate().plusDays(1); require(dueDate.isAfter(LocalDate.now()));
+                        var reference = manager[0].getReference(Client.class, missing);
+                        require(!org.hibernate.Hibernate.isInitialized(reference));
+                        task.setTitle(title); task.setDescription(description); task.setDueDate(dueDate);
+                        task.setStatus(com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.IN_PROGRESS); task.setEnabled(false);
+                        task.setClient(reference);
+                        tasks.saveAndFlush(task); // Repository translates the real provider failure to Spring's exception.
+                    });
+                } catch (org.springframework.dao.DataIntegrityViolationException rejected) { failure = rejected; }
+                // Template has completed rollback/cleanup before advice and before the wrapper's fresh snapshots.
+                require(failure != null && completion[0] == TransactionSynchronization.STATUS_ROLLED_BACK
+                        && manager[0] != null && !manager[0].isOpen() && !TransactionSynchronizationManager.hasResource(factory)
+                        && !TransactionSynchronizationManager.isActualTransactionActive());
+                java.sql.SQLException databaseFailure = null;
+                var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+                for (Throwable cause = failure; cause != null && seen.size() < 16 && seen.add(cause); cause = cause.getCause()) {
+                    if (cause instanceof java.sql.SQLException error && error.getErrorCode() == 1452 && "23000".equals(error.getSQLState())) {
+                        databaseFailure = error; break;
+                    }
+                }
+                require(databaseFailure != null); // No non-contractual assertion about the original FK message content.
+                var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleIntegrityConflict(failure);
+                byte[] original = JSON.writeValueAsBytes(response.getBody()); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                require(response.getStatusCode().value() == 409 && response.getBody() != null);
+                businessConflict(JSON.readTree(original), "La operación entra en conflicto con datos relacionados o duplicados");
+            });
+            // Historical accessor names the 1452 metadata counter, including both INSERT and UPDATE.
+            require(sql.foreignKeyInsertFailures() == 2 && sql.foreignKeyFailures() == previousForeignKeys && sql.uniqueFailures() == previousUnique);
+        }
+        void r09TaskDateValidation() throws Exception {
+            // R09-TASK-DATE: real proxied service + synthetic fixture identity, not HTTP/JWT authentication.
+            var tasks = context.getBean(TaskRepository.class);
+            var existing = tasks.findAll(); require(existing.size() == 1);
+            var persisted = existing.getFirst(); UUID taskId = persisted.getId();
+            String title = "Date-Task-" + taskId, description = "Date-Description-" + taskId;
+            var yesterday = LocalDate.now().minusDays(1);
+            registry.register(Kind.BODY, taskId.toString()); registry.register(Kind.BODY, title);
+            registry.register(Kind.BODY, description); registry.register(Kind.BODY, yesterday.toString());
+            // The existing task UUID is legitimate functional data; its registration forbids diagnostic copies, not that channel.
+            var actor = find(admin);
+            UUID clientId = persisted.getClient().getId(), assignedId = persisted.getAssignedUser().getId();
+            require(persisted.getEnabled() && persisted.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING
+                    && !persisted.getTitle().equals(title) && !persisted.getDescription().equals(description)
+                    && actor.getRole() == RoleEnum.ADMIN && actor.getEnabled() && assignedId.equals(actor.getId())
+                    && context.getBean(ClientRepository.class).findById(clientId).filter(value -> Boolean.TRUE.equals(value.getEnabled())).isPresent()
+                    && context.getBean(UserRepository.class).findById(assignedId).filter(value -> Boolean.TRUE.equals(value.getEnabled())).isPresent());
+            var dto = new com.Guimero.GestionTotal.Dtos.Task.UpdateTaskDTO(title, description, yesterday,
+                    com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.IN_PROGRESS, false, clientId, assignedId);
+            var service = context.getBean(com.Guimero.GestionTotal.Services.Interfaces.ITaskService.class);
+            require(org.springframework.aop.support.AopUtils.isAopProxy(service)
+                    && org.springframework.aop.support.AopUtils.getTargetClass(service) == com.Guimero.GestionTotal.Services.TaskService.class);
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            require(!TransactionSynchronizationManager.isActualTransactionActive() && !TransactionSynchronizationManager.hasResource(factory));
+            var transaction = new TransactionTemplate(context.getBean(PlatformTransactionManager.class));
+            transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            int previousForeignKeys = sql.foreignKeyFailures(), previousInserts = sql.foreignKeyInsertFailures(), previousUnique = sql.uniqueFailures();
+            rejectedWithoutWrites(() -> {
+                var manager = new jakarta.persistence.EntityManager[1]; int[] completion = {-1};
+                var originalSecurity = SecurityContextHolder.getContext();
+                var fixtureSecurity = SecurityContextHolder.createEmptyContext();
+                fixtureSecurity.setAuthentication(new UsernamePasswordAuthenticationToken(actor.getEmail(), null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+                com.Guimero.GestionTotal.Exceptions.TaskValidationException failure = null;
+                try {
+                    SecurityContextHolder.setContext(fixtureSecurity);
+                    transaction.executeWithoutResult(status -> {
+                        manager[0] = EntityManagerFactoryUtils.getTransactionalEntityManager(factory);
+                        require(manager[0] != null && TransactionSynchronizationManager.isActualTransactionActive());
+                        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                            @Override public void afterCompletion(int outcome) { completion[0] = outcome; }
+                        });
+                        var task = tasks.findById(taskId).orElseThrow();
+                        require(manager[0].contains(task) && task.getEnabled()
+                                && task.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING);
+                        service.update(taskId, dto); // Let the real mapper/reference lookups/business rule produce the exception.
+                    });
+                } catch (com.Guimero.GestionTotal.Exceptions.TaskValidationException rejected) { failure = rejected; }
+                finally {
+                    SecurityContextHolder.setContext(originalSecurity);
+                    require(SecurityContextHolder.getContext() == originalSecurity);
+                }
+                require(failure != null && completion[0] == TransactionSynchronization.STATUS_ROLLED_BACK
+                        && manager[0] != null && !manager[0].isOpen() && !TransactionSynchronizationManager.hasResource(factory)
+                        && !TransactionSynchronizationManager.isActualTransactionActive() && SecurityContextHolder.getContext() == originalSecurity);
+                var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleTaskValidation(failure);
+                byte[] original = JSON.writeValueAsBytes(response); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                String message = "La fecha límite no puede ser anterior a hoy para tareas pendientes o en progreso";
+                require(message.equals(failure.getMessage()));
+                badRequest(JSON.readTree(original), "TASK_VALIDATION_ERROR", message, Map.of()); // Direct advice body, not a received HTTP status.
+            });
+            require(sql.foreignKeyFailures() == previousForeignKeys && sql.foreignKeyInsertFailures() == previousInserts && sql.uniqueFailures() == previousUnique);
+        }
+        void r09SqlNotNullFallback() throws Exception {
+            // R09-SQL-1048: real Spring JDBC/MySQL rejection + direct helper/advice, not HTTP or automatic ORM logging.
+            var existing = context.getBean(TaskRepository.class).findAll(); require(existing.size() == 1);
+            var task = existing.getFirst(); UUID taskId = task.getId();
+            String diagnosticMessage = "Not-null-diagnostic-" + taskId;
+            registry.register(Kind.BODY, taskId.toString()); registry.register(Kind.BODY, diagnosticMessage);
+            require(task.getEnabled() && task.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING
+                    && task.getTitle() != null && !task.getTitle().isBlank() && sql.notNullFailures() == 0);
+            // MySQL schema declares binary(16); bind the UUID's two longs as network-order bytes, never setObject(UUID).
+            byte[] idBytes = ByteBuffer.allocate(16).order(java.nio.ByteOrder.BIG_ENDIAN)
+                    .putLong(taskId.getMostSignificantBits()).putLong(taskId.getLeastSignificantBits()).array();
+            var factory = context.getBean(jakarta.persistence.EntityManagerFactory.class);
+            var dataSource = context.getBean(javax.sql.DataSource.class);
+            var jdbc = context.getBean(JdbcTemplate.class); var owner = context.getBean(JpaTransactionManager.class);
+            require(jdbc.getDataSource() == dataSource && owner.getDataSource() == dataSource && owner.getEntityManagerFactory() == factory
+                    && !TransactionSynchronizationManager.isActualTransactionActive()
+                    && !TransactionSynchronizationManager.hasResource(factory) && !TransactionSynchronizationManager.hasResource(dataSource));
+            var transaction = new TransactionTemplate(owner);
+            transaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            var helper = factory.unwrap(org.hibernate.engine.spi.SessionFactoryImplementor.class).getJdbcServices().getSqlExceptionHelper();
+            require(helper.getClass().getName().equals("com.Guimero.GestionTotal.Observability.SqlDiagnosticPrivacyContributor$PrivacySqlExceptionHelper"));
+            int previousForeignKeys = sql.foreignKeyFailures(), previousInserts = sql.foreignKeyInsertFailures(), previousUnique = sql.uniqueFailures();
+            rejectedWithoutWrites(() -> {
+                var manager = new jakarta.persistence.EntityManager[1]; var connection = new java.sql.Connection[1]; int[] completion = {-1};
+                org.springframework.dao.DataIntegrityViolationException failure = null;
+                try {
+                    transaction.executeWithoutResult(status -> {
+                        // Inspect the owner's already-bound resources; do not create another EM or close a shared connection.
+                        var entityResource = TransactionSynchronizationManager.getResource(factory);
+                        var jdbcResource = TransactionSynchronizationManager.getResource(dataSource);
+                        require(entityResource instanceof EntityManagerHolder && jdbcResource instanceof ConnectionHolder);
+                        manager[0] = ((EntityManagerHolder) entityResource).getEntityManager();
+                        connection[0] = ((ConnectionHolder) jdbcResource).getConnection();
+                        require(TransactionSynchronizationManager.isActualTransactionActive() && DataSourceUtils.isConnectionTransactional(connection[0], dataSource));
+                        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                            @Override public void afterCompletion(int outcome) { completion[0] = outcome; }
+                        });
+                        require(jdbc.queryForObject("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'tareas' AND "
+                                + "((column_name = 'id' AND data_type = 'binary' AND character_maximum_length = 16) OR (column_name = 'title' AND is_nullable = 'NO'))", Integer.class) == 2);
+                        jdbc.query("SELECT title FROM tareas WHERE id = ?", statement -> statement.setBytes(1, idBytes), result -> {
+                            require(result.next() && task.getTitle().equals(result.getString(1))); require(!result.next()); return true;
+                        }); // Prove binary binding reaches exactly the existing row before attempting the rejected write.
+                        int changed = jdbc.update("UPDATE tareas SET title = NULL WHERE id = ?", statement -> {
+                            require(DataSourceUtils.isConnectionTransactional(statement.getConnection(), dataSource)); statement.setBytes(1, idBytes);
+                        });
+                        require(changed == 1); // Zero rows cannot satisfy this case; any successful return is also a failure.
+                        throw new IllegalStateException("PRIVACY_EXPECTED_NOT_NULL_REJECTION");
+                    });
+                } catch (org.springframework.dao.DataIntegrityViolationException rejected) { failure = rejected; }
+                require(failure != null && completion[0] == TransactionSynchronization.STATUS_ROLLED_BACK
+                        && manager[0] != null && !manager[0].isOpen() && connection[0] != null && connection[0].isClosed()
+                        && !TransactionSynchronizationManager.hasResource(factory) && !TransactionSynchronizationManager.hasResource(dataSource)
+                        && !TransactionSynchronizationManager.isActualTransactionActive());
+                java.sql.SQLException databaseFailure = null;
+                var seen = Collections.newSetFromMap(new IdentityHashMap<Throwable, Boolean>());
+                for (Throwable cause = failure; cause != null && seen.size() < 16 && seen.add(cause); cause = cause.getCause()) {
+                    if (cause instanceof java.sql.SQLException error && error.getErrorCode() == 1048 && "23000".equals(error.getSQLState())) {
+                        databaseFailure = error; break;
+                    }
+                }
+                require(databaseFailure != null && sql.notNullFailures() == 0); // No assumption that the NOT NULL message contains UUID data.
+                helper.logExceptions(databaseFailure, diagnosticMessage); // Original SQLException + canary, direct producer call after rollback.
+                require(sql.notNullFailures() == 1);
+                var response = context.getBean(com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler.class).handleIntegrityConflict(failure);
+                byte[] original = JSON.writeValueAsBytes(response.getBody()); window.diagnostic.stream(Sink.DIAGNOSTIC).write(original);
+                require(response.getStatusCode().value() == 500 && response.getBody() != null);
+                var body = JSON.readTree(original); var fields = new HashSet<String>(); body.fieldNames().forEachRemaining(fields::add);
+                require(body.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                        && body.path("status").isIntegralNumber() && body.path("status").intValue() == 500
+                        && body.path("code").isTextual() && body.path("code").asText().equals("INTERNAL_ERROR")
+                        && body.path("message").isTextual() && body.path("message").asText().equals("Ocurrió un error inesperado")
+                        && body.path("errors").isObject() && body.path("errors").isEmpty());
+            });
+            require(sql.notNullFailures() == 1 && sql.foreignKeyFailures() == previousForeignKeys
+                    && sql.foreignKeyInsertFailures() == previousInserts && sql.uniqueFailures() == previousUnique);
+        }
+        void r09OtherMissingResources(UUID client) throws Exception {
+            // R09-OTHER-404: three missing resources, two rejected creates, one legitimate task, one rejected update.
+            UUID missing = UUID.randomUUID(); registry.register(Kind.BODY, missing.toString());
+            var tasks = context.getBean(TaskRepository.class);
+            require(!context.getBean(UserRepository.class).existsById(missing) && !tasks.existsById(missing)
+                    && !context.getBean(ContactRepository.class).existsById(missing)
+                    && !context.getBean(ClientRepository.class).existsById(missing) && tasks.count() == 0);
+            rejectedWithoutWrites(() -> notFound(http("GET", "/api/users/" + missing, null, adminTokens.access(), 404), "Usuario no encontrado"));
+            rejectedWithoutWrites(() -> notFound(http("GET", "/api/tasks/" + missing, null, adminTokens.access(), 404), "Tarea no encontrada"));
+            rejectedWithoutWrites(() -> notFound(http("GET", "/api/contact-message/" + missing, null, adminTokens.access(), 404), "Contacto no encontrado"));
+
+            String title = "Task-" + UUID.randomUUID().toString().substring(0, 12), description = "Description-" + UUID.randomUUID();
+            registry.register(Kind.BODY, title); registry.register(Kind.BODY, description);
+            var body = Map.of("title", title, "description", description, "dueDate", LocalDate.now().plusDays(2).toString(),
+                    "clientId", client.toString(), "assignedUserId", find(admin).getId().toString());
+            for (String reference : List.of("clientId", "assignedUserId")) {
+                var rejected = new LinkedHashMap<>(body); rejected.put(reference, missing.toString());
+                String message = reference.equals("clientId") ? "Cliente no encontrado" : "Usuario no encontrado";
+                rejectedWithoutWrites(() -> notFound(http("POST", "/api/tasks", rejected, adminTokens.access(), 404), message));
+            }
+            var response = http("POST", "/api/tasks", body, adminTokens.access(), 201);
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(response.isObject() && fields.equals(Set.of("id", "title", "description", "dueDate", "status", "enabled", "createdAt", "updatedAt",
+                    "clientId", "clientName", "companyName", "assignedUserId", "assignedUserName")));
+            for (String field : body.keySet()) require(response.path(field).isTextual() && response.path(field).asText().equals(body.get(field)));
+            require(response.path("status").asText().equals("PENDING") && response.path("enabled").isBoolean() && response.path("enabled").booleanValue()
+                    && response.path("clientName").asText().equals("Persona Prueba") && response.path("companyName").asText().equals("Empresa")
+                    && response.path("assignedUserName").asText().equals("Real Fixture")
+                    && response.path("createdAt").isTextual() && !response.path("createdAt").asText().isBlank()
+                    && response.path("updatedAt").isTextual() && !response.path("updatedAt").asText().isBlank());
+            var persisted = tasks.findById(UUID.fromString(response.path("id").asText())).orElseThrow();
+            require(tasks.count() == 1 && persisted.getTitle().equals(title) && persisted.getDescription().equals(description)
+                    && persisted.getDueDate().toString().equals(body.get("dueDate")) && persisted.getEnabled()
+                    && persisted.getStatus() == com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum.PENDING
+                    && persisted.getClient().getId().equals(client) && persisted.getAssignedUser().getId().toString().equals(body.get("assignedUserId"))
+                    && smtp.noPendingAttempts());
+
+            // Mapping changes precede assignee lookup; compare fresh scalar projections for net rollback, not this entity.
+            String updatedTitle = "Updated-" + title, updatedDescription = "Updated-" + description;
+            registry.register(Kind.BODY, updatedTitle); registry.register(Kind.BODY, updatedDescription);
+            var update = Map.of("title", updatedTitle, "description", updatedDescription,
+                    "dueDate", LocalDate.parse(body.get("dueDate")).plusDays(1).toString(), "status", "IN_PROGRESS", "enabled", false,
+                    "clientId", client.toString(), "assignedUserId", missing.toString());
+            rejectedWithoutWrites(() -> notFound(http("PUT", "/api/tasks/" + persisted.getId(), update, adminTokens.access(), 404), "Usuario no encontrado"));
+        }
+        void notFound(JsonNode response, String message) {
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(response.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                    && response.path("status").isIntegralNumber() && response.path("status").intValue() == 404
+                    && response.path("code").isTextual() && response.path("code").asText().equals("RESOURCE_NOT_FOUND")
+                    && response.path("message").isTextual() && response.path("message").asText().equals(message)
+                    && response.path("errors").isObject() && response.path("errors").isEmpty());
+        }
+        void r09MissingBusinessResources(UUID company, UUID client) throws Exception {
+            // R09-BUSINESS-404: missing identifiers in URL/body are canaries, not diagnostic message content.
+            UUID missing = UUID.randomUUID(); registry.register(Kind.BODY, missing.toString());
+            require(!context.getBean(CompanyRepository.class).existsById(missing)
+                    && !context.getBean(ClientRepository.class).existsById(missing)
+                    && !context.getBean(UserRepository.class).existsById(missing));
+            rejectedWithoutWrites(() -> notFound(http("GET", "/api/companies/" + missing, null, adminTokens.access(), 404), "Empresa no encontrada"));
+            rejectedWithoutWrites(() -> notFound(http("GET", "/api/clients/" + missing, null, adminTokens.access(), 404), "Cliente no encontrado"));
+            for (String reference : List.of("responsibleUserId", "companyId")) {
+                var create = businessData(false, company); var update = businessUpdate(businessData(false, company), false);
+                create.put(reference, missing.toString()); update.put(reference, missing.toString());
+                String message = reference.equals("responsibleUserId") ? "Usuario responsable no encontrado" : "Empresa no encontrada";
+                rejectedWithoutWrites(() -> notFound(http("POST", "/api/clients", create, adminTokens.access(), 404), message));
+                rejectedWithoutWrites(() -> notFound(http("PUT", "/api/clients/" + client, update, adminTokens.access(), 404), message));
+            }
+        }
+        Map<String, Object> businessData(boolean company, UUID companyId) {
+            String digits = Long.toString(10_000_000L + Math.floorMod(UUID.randomUUID().getLeastSignificantBits(), 90_000_000L));
+            String document = company ? "20" + digits + "1" : digits;
+            String email = "b" + UUID.randomUUID().toString().substring(0, 12) + "@example.invalid";
+            registry.register(Kind.EMAIL, email); registry.register(Kind.BODY, document);
+            var data = new LinkedHashMap<String, Object>();
+            data.put("name", company ? "Empresa" : "Persona"); data.put("email", email); data.put("phone", "1234567890");
+            data.put(company ? "cuit" : "dni", document);
+            if (!company) {
+                data.put("lastname", "Prueba"); data.put("dateOfBirth", "1990-01-01");
+                data.put("companyId", companyId.toString()); data.put("responsibleUserId", find(admin).getId().toString());
+            }
+            return data;
+        }
+        Map<String, Object> businessUpdate(Map<String, Object> data, boolean company) {
+            var update = new LinkedHashMap<>(data); update.put("enabled", true);
+            if (!company) update.put("status", "LEAD");
+            return update;
+        }
+        UUID businessResponse(JsonNode response, Map<String, Object> data, boolean company) {
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(response.isObject() && fields.equals(company
+                    ? Set.of("id", "name", "cuit", "email", "phone", "enabled", "createdAt", "updatedAt")
+                    : Set.of("id", "name", "lastname", "email", "dni", "dateOfBirth", "phone", "status", "enabled", "createdAt", "updatedAt",
+                            "companyId", "responsibleUserId", "responsibleUsername", "responsibleName", "responsibleLastname")));
+            for (String field : List.of("name", "email", "phone", company ? "cuit" : "dni"))
+                require(response.path(field).isTextual() && response.path(field).asText().equals(data.get(field)));
+            require(response.path("enabled").isBoolean() && response.path("enabled").booleanValue()
+                    && response.path("createdAt").isTextual() && !response.path("createdAt").asText().isBlank()
+                    && response.path("updatedAt").isTextual() && !response.path("updatedAt").asText().isBlank());
+            if (!company) require(response.path("lastname").asText().equals(data.get("lastname"))
+                    && response.path("dateOfBirth").asText().startsWith("1990-01-01") && response.path("status").asText().equals("LEAD")
+                    && response.path("companyId").asText().equals(data.get("companyId"))
+                    && response.path("responsibleUserId").asText().equals(data.get("responsibleUserId"))
+                    && response.path("responsibleUsername").asText().equals(admin.username())
+                    && response.path("responsibleName").asText().equals("Real") && response.path("responsibleLastname").asText().equals("Fixture"));
+            return UUID.fromString(response.path("id").asText());
+        }
+        void businessConflict(JsonNode response, String message) {
+            var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+            require(response.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                    && response.path("status").isIntegralNumber() && response.path("status").intValue() == 409
+                    && response.path("code").isTextual() && response.path("code").asText().equals("BUSINESS_CONFLICT")
+                    && response.path("message").isTextual() && response.path("message").asText().equals(message)
+                    && response.path("errors").isObject() && response.path("errors").isEmpty());
+        }
+        UUID r09BusinessConflicts(boolean company, UUID companyId) throws Exception {
+            // R09-BUSINESS-409: real prechecks, not a fabricated SQL 1062 or a concurrency race.
+            String path = company ? "/api/companies" : "/api/clients", document = company ? "cuit" : "dni";
+            var first = businessData(company, companyId); var second = businessData(company, companyId);
+            require(!first.get("email").equals(second.get("email")) && !first.get(document).equals(second.get(document)));
+            UUID firstId = businessResponse(http("POST", path, first, adminTokens.access(), 201), first, company);
+            UUID secondId = businessResponse(http("POST", path, second, adminTokens.access(), 201), second, company);
+            for (String field : List.of("email", document)) {
+                var create = businessData(company, companyId); var update = businessUpdate(second, company);
+                String duplicate = first.get(field).toString();
+                if (field.equals("email")) { duplicate = duplicate.toUpperCase(Locale.ROOT); registry.register(Kind.EMAIL, duplicate); }
+                create.put(field, duplicate); update.put(field, duplicate);
+                String message = field.equals("email") ? "El email ya está registrado"
+                        : company ? "El CUIT ya está registrado" : "El DNI ya está registrado";
+                rejectedWithoutWrites(() -> businessConflict(http("POST", path, create, adminTokens.access(), 409), message));
+                rejectedWithoutWrites(() -> businessConflict(http("PUT", path + "/" + secondId, update, adminTokens.access(), 409), message));
+            }
+            require(businessResponse(http("PUT", path + "/" + secondId, businessUpdate(second, company), adminTokens.access(), 200), second, company).equals(secondId));
+            require(businessResponse(http("GET", path + "/" + secondId, null, adminTokens.access(), 200), second, company).equals(secondId));
+            require(smtp.noPendingAttempts()); return firstId;
+        }
+        void r09SqlForeignKey() throws Exception {
+            // R09-SQL-FK: consumed confirmation remains a real FK; do not delete the token to admit the operation.
+            var user = find(publicUser);
+            var token = context.getBean(EmailVerificationTokenRepository.class).findByUser(user).orElseThrow();
+            require(user.getEmailVerified() && token.getConsumedAt() != null
+                    && !context.getBean(ClientRepository.class).existsByResponsibleUserId(user.getId())
+                    && !context.getBean(TaskRepository.class).existsByAssignedUser_Id(user.getId())
+                    && sql.foreignKeyFailures() == 0);
+            String path = "/api/users/" + user.getId() + "?hardDelete=true";
+            rejectedWithoutWrites(() -> {
+                var denied = http("DELETE", path, null, publicTokens.access(), 403);
+                require(denied.path("code").asText().equals("ACCESS_DENIED"));
+            });
+            require(sql.foreignKeyFailures() == 0);
+            rejectedWithoutWrites(() -> {
+                var response = http("DELETE", path, null, adminTokens.access(), 409);
+                var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+                require(response.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                        && response.path("status").isIntegralNumber() && response.path("status").intValue() == 409
+                        && response.path("code").asText().equals("BUSINESS_CONFLICT")
+                        && response.path("message").asText().equals("La operación entra en conflicto con datos relacionados o duplicados")
+                        && response.path("errors").isObject() && response.path("errors").isEmpty());
+            });
+            require(sql.foreignKeyFailures() == 1);
         }
         void contactResponse(JsonNode response, Map<String, Object> body) {
             var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
@@ -478,12 +1211,79 @@ public final class DiagnosticPrivacyRuntimeIT {
     }
     private static final class Window implements AutoCloseable {
         final Scope scope; final Capture streams = new Capture(Set.of()), diagnostic = new Capture(Set.of()); final PrivacyLogCapture logs;
-        Window(Scope scope) throws Exception { this.scope = scope; scope.active(); streams.installSystemStreams(); logs = new PrivacyLogCapture(); require(logs.installed()); }
+        Window(Scope scope) throws Exception {
+            this.scope = scope; scope.active(); streams.installSystemStreams();
+            logs = new PrivacyLogCapture((source, event) -> {
+                scope.sql.observe(source, event.getFormattedMessage()); scope.sql.observeWarningAccess(source, event);
+            });
+            require(logs.installed());
+        }
         @Override public void close() {
             logs.close(); streams.close(); diagnostic.close();
             require(logs.evaluateOperation(scope.registry).state() == State.CLEAN && streams.evaluateOperation(scope.registry).state() == State.CLEAN
                     && diagnostic.evaluateOperation(scope.registry).state() == State.CLEAN);
         }
+    }
+    /** Observes metadata after bounded original capture. Never stores a SQL statement, exception or free-text diagnostic. */
+    static final class SqlDiagnostics {
+        private final java.util.concurrent.atomic.AtomicInteger foreignKeys = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger foreignKeyInserts = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger unique = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger notNull = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger warnings = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger warningTruncations = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger warningReads = new java.util.concurrent.atomic.AtomicInteger();
+        private final java.util.concurrent.atomic.AtomicInteger warningClears = new java.util.concurrent.atomic.AtomicInteger();
+        private volatile String expectedWarning;
+        private volatile String expectedReadFailure, expectedClearFailure;
+        void expectWarningAccessFailures(java.sql.SQLException readFailure, java.sql.SQLException clearFailure) {
+            require(expectedReadFailure == null && expectedClearFailure == null && readFailure != null && clearFailure != null
+                    && warningReads.get() == 0 && warningClears.get() == 0);
+            expectedReadFailure = accessMessage("leer", readFailure); expectedClearFailure = accessMessage("limpiar", clearFailure);
+        }
+        private static String accessMessage(String operation, java.sql.SQLException original) {
+            String state = original.getSQLState(); int code = original.getErrorCode();
+            return "Fallo JDBC al " + operation + " avisos; SQLState: "
+                    + (state != null && state.length() == 5 && state.matches("[A-Z0-9]{5}") ? state : "UNKNOWN")
+                    + "; code: " + (code >= 0 && code <= 65535 ? code : 0);
+        }
+        void observeWarningAccess(String source, ch.qos.logback.classic.spi.ILoggingEvent event) {
+            if (!"org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source) || event.getLevel() != ch.qos.logback.classic.Level.DEBUG) return;
+            var failure = event.getThrowableProxy();
+            if (failure == null || !failure.getClassName().equals("java.sql.SQLException") || failure.getCause() != null
+                    || failure.getSuppressed() != null && failure.getSuppressed().length != 0
+                    || failure.getStackTraceElementProxyArray() == null || failure.getStackTraceElementProxyArray().length != 0) return;
+            if (expectedReadFailure != null && expectedReadFailure.equals(failure.getMessage())
+                    && "could not log warnings".equals(event.getFormattedMessage())) warningReads.incrementAndGet();
+            if (expectedClearFailure != null && expectedClearFailure.equals(failure.getMessage())
+                    && "could not clear warnings".equals(event.getFormattedMessage())) warningClears.incrementAndGet();
+        }
+        void expectWarningState(String state) {
+            require(expectedWarning == null && state != null && state.matches("[A-Z0-9]{5}") && warnings.get() == 0);
+            expectedWarning = "SQL Warning Code: 1292, SQLState: " + state;
+        }
+        void observe(String source, String message) {
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && "SQL Error: 1451, SQLState: 23000".equals(message)) foreignKeys.incrementAndGet();
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && "SQL Error: 1452, SQLState: 23000".equals(message)) foreignKeyInserts.incrementAndGet();
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && "SQL Error: 1062, SQLState: 23000".equals(message)) unique.incrementAndGet();
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && "SQL Error: 1048, SQLState: 23000".equals(message)) notNull.incrementAndGet();
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && expectedWarning != null && expectedWarning.equals(message)) warnings.incrementAndGet();
+            if ("org.hibernate.engine.jdbc.spi.SqlExceptionHelper".equals(source)
+                    && "Cadena de avisos JDBC incompleta (sin diagnóstico individual)".equals(message)) warningTruncations.incrementAndGet();
+        }
+        int foreignKeyFailures() { return foreignKeys.get(); }
+        int foreignKeyInsertFailures() { return foreignKeyInserts.get(); }
+        int uniqueFailures() { return unique.get(); }
+        int notNullFailures() { return notNull.get(); }
+        int warningEvents() { return warnings.get(); }
+        int warningTruncations() { return warningTruncations.get(); }
+        int warningReadFailures() { return warningReads.get(); }
+        int warningClearFailures() { return warningClears.get(); }
     }
     static final class BoundedBody implements HttpResponse.BodySubscriber<String> {
         final CompletableFuture<String> result = new CompletableFuture<>(); final ByteArrayOutputStream bytes = new ByteArrayOutputStream(); Flow.Subscription subscription;

@@ -85,6 +85,7 @@ public class PrivacyRuntimeAdmissionTest {
         map.put("spring.mail.test-connection", "false"); map.put("management.health.mail.enabled", "false"); map.put("spring.autoconfigure.exclude", "org.springframework.boot.autoconfigure.mail.MailSenderAutoConfiguration");
         map.put("security.rate-limit.policies.auth-logout-token.capacity", "1");
         map.put("security.rate-limit.policies.auth-logout-token.window", "5m");
+        map.put("spring.jpa.properties.hibernate.jdbc.log.warnings", "true");
         for (String key : List.of("mail.debug", "mail.debug.auth", "mail.smtp.auth", "mail.smtp.starttls.enable", "mail.smtp.starttls.required", "mail.smtp.ssl.enable")) map.put("spring.mail.properties." + key, "false");
         return map;
     }
@@ -95,7 +96,8 @@ public class PrivacyRuntimeAdmissionTest {
         var env = new MockEnvironment(); env.setActiveProfiles(PrivacyRuntimePolicy.PROFILE); PrivacyRuntimePolicy.overlay(env, values); return env;
     }
     @Test void n05HighestPrecedenceBeatsStoredDefaults() {
-        var env = new MockEnvironment().withProperty("spring.datasource.url", "jdbc:h2:mem:foreign").withProperty("spring.mail.host", "smtp.gmail.com");
+        var env = new MockEnvironment().withProperty("spring.datasource.url", "jdbc:h2:mem:foreign").withProperty("spring.mail.host", "smtp.gmail.com")
+                .withProperty("spring.jpa.properties.hibernate.jdbc.log.warnings", "false");
         env.setActiveProfiles(PrivacyRuntimePolicy.PROFILE); PrivacyRuntimePolicy.overlay(env, properties()); validate(env);
         require(PrivacyRuntimePolicy.SCOPE.equals(env.getPropertySources().iterator().next().getName()));
     }
@@ -108,7 +110,8 @@ public class PrivacyRuntimeAdmissionTest {
         }
     }
     @Test void n07WrongDdlH2AndSqlSuppressionRejected() {
-        for (var entry : Map.of("spring.datasource.url", "jdbc:h2:mem:foreign", "spring.jpa.hibernate.ddl-auto", "update", "spring.jpa.show-sql", "false", "spring.flyway.enabled", "true").entrySet()) {
+        for (var entry : Map.of("spring.datasource.url", "jdbc:h2:mem:foreign", "spring.jpa.hibernate.ddl-auto", "update", "spring.jpa.show-sql", "false",
+                "spring.flyway.enabled", "true", "spring.jpa.properties.hibernate.jdbc.log.warnings", "false").entrySet()) {
             var map = properties(); map.put(entry.getKey(), entry.getValue()); expect(IllegalStateException.class, () -> validate(environment(map)));
         }
         var profile = environment(properties()); profile.setActiveProfiles("default"); expect(IllegalStateException.class, () -> validate(profile));
@@ -124,6 +127,8 @@ public class PrivacyRuntimeAdmissionTest {
         }
         var missingWindow = properties(); missingWindow.remove("security.rate-limit.policies.auth-logout-token.window");
         expect(IllegalStateException.class, () -> validate(environment(missingWindow)));
+        var missingWarnings = properties(); missingWarnings.remove("spring.jpa.properties.hibernate.jdbc.log.warnings");
+        expect(IllegalStateException.class, () -> validate(environment(missingWarnings)));
         rateLimitBindingRegression();
     }
     private RateLimitProperties bindRateLimits(Map<String, Object> values) {
@@ -159,5 +164,80 @@ public class PrivacyRuntimeAdmissionTest {
         expect(IllegalStateException.class, () -> QaBoundary.mysql("unadmitted"));
         expect(IllegalStateException.class, () -> QaBoundary.requireFixtureLayer("privacy-runtime")); // Generic route remains held; capability install is separate.
         expect(IllegalStateException.class, () -> QaBoundary.requireFixtureLayer("browser-h2"));
+        sqlPathAndObserverRegression();
+    }
+    private void sqlPathAndObserverRegression() {
+        String path = "/api/users/11111111-1111-1111-1111-111111111111?hardDelete=true";
+        require(PrivacyRuntimePolicy.httpPath("DELETE", path));
+        require(PrivacyRuntimePolicy.httpPath("POST", "/api/auth/register"));
+        for (String method : List.of("GET", "POST", "PUT", "PATCH")) require(!PrivacyRuntimePolicy.httpPath(method, path));
+        for (String invalid : List.of(path + "&extra=true", path + "#fragment", path.replace("true", "false"),
+                path.replace("/users/", "/clients/"), path.replace("11111111-1111-1111-1111-111111111111", "not-a-uuid"),
+                path.replace("?hardDelete", "?other"), "http://localhost" + path, "/api/users/../users/fixture?hardDelete=true"))
+            require(!PrivacyRuntimePolicy.httpPath("DELETE", invalid));
+        require(!PrivacyRuntimePolicy.httpPath("DELETE", null));
+        var counter = new DiagnosticPrivacyRuntimeIT.SqlDiagnostics();
+        String source = "org.hibernate.engine.jdbc.spi.SqlExceptionHelper", metadata = "SQL Error: 1451, SQLState: 23000";
+        counter.observe("unrelated", metadata); counter.observe(source, "SQL Error: 1062, SQLState: 23000");
+        counter.observe(source, "SQL Error: 1451, SQLState: 99999"); counter.observe(source, metadata + " extra");
+        counter.observe(null, null); require(counter.foreignKeyFailures() == 0 && counter.uniqueFailures() == 1);
+        String insertMetadata = "SQL Error: 1452, SQLState: 23000";
+        for (String wrongSource : List.of("unrelated", source + ".other")) counter.observe(wrongSource, insertMetadata);
+        counter.observe(null, insertMetadata);
+        for (String invalid : List.of("SQL Error: 1452, SQLState: 99999", "SQL Error: 1452, SQLState: 2300",
+                insertMetadata + " extra", " " + insertMetadata, "sql Error: 1452, SQLState: 23000")) counter.observe(source, invalid);
+        require(counter.foreignKeyInsertFailures() == 0 && counter.foreignKeyFailures() == 0 && counter.uniqueFailures() == 1);
+        String notNullMetadata = "SQL Error: 1048, SQLState: 23000";
+        for (String wrongSource : List.of("unrelated", source + ".other")) counter.observe(wrongSource, notNullMetadata);
+        counter.observe(null, notNullMetadata); counter.observe(source, null);
+        for (String invalid : List.of("SQL Error: 1048, SQLState: 99999", "SQL Error: 1048, SQLState: 2300",
+                "SQL Error: 10480, SQLState: 23000", notNullMetadata + " extra", " " + notNullMetadata,
+                "sql Error: 1048, SQLState: 23000")) counter.observe(source, invalid);
+        require(counter.notNullFailures() == 0 && counter.foreignKeyFailures() == 0 && counter.foreignKeyInsertFailures() == 0 && counter.uniqueFailures() == 1);
+        expect(IllegalStateException.class, () -> counter.expectWarningState("private-state"));
+        counter.expectWarningState("01000"); expect(IllegalStateException.class, () -> counter.expectWarningState("01000"));
+        counter.observe("unrelated", "SQL Warning Code: 1292, SQLState: 01000");
+        counter.observe(source, "SQL Warning Code: 1292, SQLState: 22007"); require(counter.warningEvents() == 0);
+        counter.observe("unrelated", "Cadena de avisos JDBC incompleta (sin diagnóstico individual)"); require(counter.warningTruncations() == 0);
+        // Pure control through the original Logback capture, not evidence of a real SQL failure.
+        var capture = new PrivacyLogCapture((name, event) -> counter.observe(name, event.getFormattedMessage()));
+        try {
+            require(capture.installed()); org.slf4j.LoggerFactory.getLogger(source).warn(metadata);
+            require(counter.foreignKeyFailures() == 1 && counter.foreignKeyInsertFailures() == 0 && counter.uniqueFailures() == 1);
+            org.slf4j.LoggerFactory.getLogger(source).warn(insertMetadata);
+            org.slf4j.LoggerFactory.getLogger(source).warn("SQL Warning Code: 1292, SQLState: 01000");
+            org.slf4j.LoggerFactory.getLogger(source).warn("Cadena de avisos JDBC incompleta (sin diagnóstico individual)");
+            require(counter.foreignKeyFailures() == 1 && counter.foreignKeyInsertFailures() == 1 && counter.uniqueFailures() == 1
+                    && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
+            org.slf4j.LoggerFactory.getLogger(source).warn(insertMetadata); // Second 1452 event; pure control, not SQL execution.
+            require(counter.foreignKeyInsertFailures() == 2 && counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1
+                    && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
+            require(counter.notNullFailures() == 0); // The previous 1451/1452/1062 events are not 1048 events.
+            org.slf4j.LoggerFactory.getLogger(source).warn(notNullMetadata); // Pure metadata control, not a real NOT NULL failure.
+            require(counter.notNullFailures() == 1 && counter.foreignKeyFailures() == 1 && counter.foreignKeyInsertFailures() == 2
+                    && counter.uniqueFailures() == 1 && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
+        } finally { capture.close(); }
+        require(capture.evaluate(c.registry).state() == PrivacyCanaries.State.CLEAN);
+        warningAccessCounterRegression();
+    }
+    private void warningAccessCounterRegression() {
+        var counter = new DiagnosticPrivacyRuntimeIT.SqlDiagnostics();
+        var read = new SQLException("fixture read", "HY000", 1); var clear = new SQLException("fixture clear", null, Integer.MAX_VALUE);
+        counter.expectWarningAccessFailures(read, clear);
+        expect(IllegalStateException.class, () -> counter.expectWarningAccessFailures(read, clear));
+        var safeRead = new SQLException("Fallo JDBC al leer avisos; SQLState: HY000; code: 1", "HY000", 1);
+        var safeClear = new SQLException("Fallo JDBC al limpiar avisos; SQLState: UNKNOWN; code: 0", null, 0);
+        safeRead.setStackTrace(new StackTraceElement[0]); safeClear.setStackTrace(new StackTraceElement[0]);
+        String source = "org.hibernate.engine.jdbc.spi.SqlExceptionHelper";
+        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(source);
+        var readEvent = new ch.qos.logback.classic.spi.LoggingEvent("fixture", logger, ch.qos.logback.classic.Level.DEBUG, "could not log warnings", safeRead, null);
+        counter.observeWarningAccess("unrelated", readEvent); require(counter.warningReadFailures() == 0);
+        var infoEvent = new ch.qos.logback.classic.spi.LoggingEvent("fixture", logger, ch.qos.logback.classic.Level.INFO, "could not log warnings", safeRead, null);
+        counter.observeWarningAccess(source, infoEvent); require(counter.warningReadFailures() == 0);
+        var rawEvent = new ch.qos.logback.classic.spi.LoggingEvent("fixture", logger, ch.qos.logback.classic.Level.DEBUG, "could not log warnings", read, null);
+        counter.observeWarningAccess(source, rawEvent); require(counter.warningReadFailures() == 0);
+        counter.observeWarningAccess(source, readEvent); require(counter.warningReadFailures() == 1);
+        var clearEvent = new ch.qos.logback.classic.spi.LoggingEvent("fixture", logger, ch.qos.logback.classic.Level.DEBUG, "could not clear warnings", safeClear, null);
+        counter.observeWarningAccess(source, clearEvent); require(counter.warningClearFailures() == 1);
     }
 }

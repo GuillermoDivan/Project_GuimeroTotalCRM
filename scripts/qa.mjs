@@ -109,7 +109,8 @@ export async function pureJava(mode, javaHome, evidence = {}) {
 }
 export function options(args) {
   const result = { command: args.shift() ?? 'preflight', javaHome: process.env.JAVA_HOME, downloads: false };
-  if (!['preflight', 'prepare', 'backend', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'all', 'snapshot', 'docker-probe', 'tooling-tests', 'privacy-backend', 'business-api','business-api-rest','business-browser'].includes(result.command)) throw new Error('Unknown closed layer');
+  if (!['preflight', 'prepare', 'backend', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'all', 'snapshot', 'docker-probe', 'tooling-tests', 'privacy-backend', 'privacy-frontend', 'business-api','business-api-rest','business-browser'].includes(result.command)) throw new Error('Unknown closed layer');
+  if (result.command === 'privacy-frontend' && args.length) throw new Error('privacy-frontend accepts no selector, tool, skip or unhold flags');
   while (args.length) {
     const option = args.shift();
     if (option === '--java-home' && args[0]) result.javaHome = path.resolve(args.shift());
@@ -725,6 +726,10 @@ async function e2eRun(processes, config, directory, real) {
 export async function main(args = process.argv.slice(2)) {
   if (PROCESS_RUNNERS_PAUSED) throw Object.assign(new Error('P0 safety review required; no real runner or cleanup started'), { code: 'PROCESS_SAFETY_REVIEW_REQUIRED' });
   const config = options([...args]);
+  if (config.command === 'privacy-frontend') {
+    const { runPrivacyFrontend } = await import('./qa-privacy-frontend.mjs');
+    return runPrivacyFrontend(); // Dedicated native admission; legacy phase/Angular/browser holds below remain unchanged.
+  }
   if (['business-api','business-api-rest','business-browser'].includes(config.command)) {
     parseBusinessManifest(await readFile(path.join(backend, 'src', 'test', 'resources', 'business-selectors.json'), 'utf8'));
     if (!config.javaHome) requireBusinessApiRuntime(); // Unbound call still rejects before reservation/tools.

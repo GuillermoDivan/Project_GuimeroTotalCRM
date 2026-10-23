@@ -15,6 +15,10 @@ final class PrivacyRuntimePolicy {
                     String schema, Map<String, String> labels, List<String> mounts) { }
     static void require(boolean valid) { if (!valid) throw new IllegalStateException("PRIVACY_RUNTIME_ADMISSION_REJECTED"); }
     static void control(boolean bound, boolean stopped, boolean bootstrapAllowed) { require(bound && !stopped && bootstrapAllowed); }
+    static boolean httpPath(String method, String path) {
+        return path != null && (path.matches("/api/[a-zA-Z0-9/\\-]+") || "DELETE".equals(method)
+                && path.matches("/api/users/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\\?hardDelete=true"));
+    }
     static void identity(Identity expected, Identity observed) {
         require(expected != null && observed != null && expected.equals(observed));
         require(expected.run().matches("[a-zA-Z0-9-]{1,100}") && expected.daemon().matches("[A-Za-z0-9:-]+")
@@ -61,6 +65,7 @@ final class PrivacyRuntimePolicy {
         require("org.springframework.boot.autoconfigure.mail.MailSenderAutoConfiguration".equals(env.getProperty("spring.autoconfigure.exclude")));
         require("1".equals(env.getProperty("security.rate-limit.policies.auth-logout-token.capacity")));
         require("5m".equals(env.getProperty("security.rate-limit.policies.auth-logout-token.window")));
+        require("true".equals(env.getProperty("spring.jpa.properties.hibernate.jdbc.log.warnings")));
         // No inherited JNDI/session/proxy/socket factory may redirect the admitted manual sender or datasource.
         for (String key : List.of("spring.mail.jndi-name", "spring.datasource.jndi-name", "spring.mail.properties.mail.smtp.proxy.host",
                 "spring.mail.properties.mail.smtp.socks.host", "spring.mail.properties.mail.smtp.socketFactory.class")) require(env.getProperty(key) == null);
