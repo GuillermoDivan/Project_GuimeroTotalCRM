@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { OriginalOutputCapture, owned, root } from './qa-runtime.mjs';
-import { installPrivacyBrowserNativeGuard, preparePrivacyBrowserFiles } from './qa-privacy-browser-child.mjs';
+import { OriginalOutputCapture, owned, root, cache, shaFile } from './qa-runtime.mjs';
+import { installPrivacyBrowserNativeGuard, preparePrivacyBrowserFiles, openOwnedPrivacyBrowser } from './qa-privacy-browser-child.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdir, lstat, realpath, open, rename, symlink, link, rm } from 'node:fs/promises';
@@ -294,5 +294,213 @@ test('Node-FS depth excess unwinds every real Dir handle within the nine-handle 
     const frame = await files.enumerate(), state = files.summary();
     assert.ok(!frame.complete && state.code === 'DEPTH_LIMIT' && state.peakOpenDirs === 9 && state.openDirs === 0
       && state.openedDirs === state.closedDirs && state.uncertainDirs === 0, 'FILES_DEPTH_OR_DIR_CLOSE_BOUND');
+  });
+});
+
+// N2: real private FS/OriginalOutputCapture with fake module/client APIs. Chromium is NEVER launched by these fixtures.
+const deferredOwner = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+async function ownerFixture(actorDir, hooks = {}) {
+  const f = fixture({ spawnAction: child => { if (hooks.unknown) throw new Error('synthetic-native-creation-unknown'); child.stdout.write(Buffer.from('synthetic-owner-startup')); } });
+  const files = await preparePrivacyBrowserFiles(actorDir), counts = { load: 0, launch: 0, connect: 0, context: 0, page: 0, contextClose: 0, browserClose: 0, serverClose: 0 };
+  f.runtimeProcess.env = { TEMP: 'original-temp', TMP: 'original-tmp', KEEP: 'untouched' };
+  Object.defineProperty(f.runtimeProcess.env, 'TMP', { value: 'original-tmp', writable: false, configurable: true, enumerable: false });
+  const originalEnv = Object.getOwnPropertyDescriptors(f.runtimeProcess.env); let connected = false, launchOptions, contextOptions;
+  class Context extends EventEmitter {
+    pages() { return hooks.fail === 'attach' ? [{}] : []; }
+    async newPage() { counts.page++; hooks.pageStarted?.resolve(); if (hooks.fail === 'page') throw new Error('synthetic-private-page'); await hooks.pageGate?.promise; return page; }
+    async close() { counts.contextClose++; hooks.contextCloseStarted?.resolve(); await hooks.contextCloseGate?.promise; this.emit('close'); }
+  }
+  const context = new Context(), page = { syntheticPage: true };
+  const browser = {
+    async newContext(options) { counts.context++; contextOptions = options; hooks.contextStarted?.resolve(); if (hooks.fail === 'context') throw new Error('synthetic-private-context'); await hooks.contextGate?.promise; return context; },
+    async close() { counts.browserClose++; connected = false; if (hooks.fail === 'browserClose') throw new Error('synthetic-private-browser-close'); },
+    isConnected: () => connected,
+  };
+  const server = { process: () => hooks.fail === 'identity' ? {} : f.child, wsEndpoint: () => 'ws://127.0.0.1:12345/synthetic-private-endpoint',
+    async close() { counts.serverClose++; if (hooks.blockKill) { try { f.childProcess.execFile('taskkill', ['/T', '/F']); } catch { /* library swallows, N0 must remember */ } } await finish(f); } };
+  const library = { chromium: {
+    async launchServer(options) { counts.launch++; launchOptions = options;
+      f.childProcess.spawn(options.executablePath, ['--remote-debugging-pipe'], { shell: undefined, env: options.env, stdio: ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] });
+      hooks.launchStarted?.resolve(); await hooks.launchGate?.promise; return server; },
+    async connect() { counts.connect++; if (hooks.fail === 'connect') throw new Error('synthetic-private-connect'); connected = true; return browser; },
+  } };
+  const config = { files, outputCapture: f.capture, executable: f.executable, executableSha256: '0'.repeat(64), env: { PATH: 'synthetic-own-tools' },
+    origin: 'http://127.0.0.1:12345', stopGate: async () => hooks.stop !== true, observationMs: hooks.observationMs ?? 500 };
+  const deps = { childProcess: f.childProcess, workerThreads: f.workerThreads, runtimeProcess: f.runtimeProcess, syncExports: f.syncExports,
+    verifyExecutable: async () => hooks.badBinary !== true,
+    loadPlaywright: async () => { counts.load++;
+      assert.ok(f.effects.sync === 1 && f.runtimeProcess.env.TEMP === files.paths().tmpDir && f.runtimeProcess.env.TMPDIR === files.paths().tmpDir, 'OWNER_LIBRARY_IMPORTED_BEFORE_GUARD_OR_TEMP'); return library; } };
+  return { f, files, counts, config, deps, originalEnv, context, browser, server, page, launchOptions: () => launchOptions, contextOptions: () => contextOptions };
+}
+async function ownerOpeningRejected(owner) { let failed = false; try { await owner.ready; } catch (error) { failed = error.message === 'PRIVACY_BROWSER_OWNER_OPENING' && error.cause === undefined; }
+  assert.ok(failed, 'OWNER_READY_FAILURE_NOT_SANITIZED'); }
+
+test('N2 capability precedes every creation and real fake-spawn observers, temp bindings, close and artifact barriers compose by reference', async () => {
+  await withBrowserFiles(async ({ actorDir }) => {
+    const h = await ownerFixture(actorDir), owner = openOwnedPrivacyBrowser(h.config, h.deps);
+    assert.ok(h.f.effects.spawn === 0 && h.counts.load === 0 && Object.isFrozen(owner) && JSON.stringify(owner) === '{}', 'OWNER_CAPABILITY_TOO_LATE');
+    rejected(() => owner.page(), 'PRIVACY_BROWSER_OWNER_NOT_READY'); await owner.ready;
+    assert.ok(owner.page() === h.page && h.counts.page === 1 && h.f.effects.spawn === 1 && owner.summary().guard.handleObserved
+      && h.launchOptions().env.TEMP === h.files.paths().tmpDir && h.contextOptions().acceptDownloads === false, 'OWNER_READY_REFERENCES');
+    assert.ok(h.files.summary().state === 'READY' && !h.f.capture.channels.stdout.ended, 'OWNER_PREMATURE_ENUM_OR_CAPTURE_END');
+    const first = owner.close(), second = owner.close(); assert.ok(first === second, 'OWNER_CLOSE_NOT_SINGLE_PROMISE'); await first;
+    const state = owner.summary();
+    assert.ok(state.state === 'CLOSED' && state.closeSettled && state.environmentRestored && state.guard.restored && state.guard.observedSettled
+      && h.counts.contextClose === 1 && h.counts.browserClose === 1 && h.counts.serverClose === 1 && !h.browser.isConnected(), 'OWNER_PREFIX_NOT_CLOSED');
+    assert.ok(h.f.runtimeProcess.env.TEMP === 'original-temp' && h.f.runtimeProcess.env.TMP === 'original-tmp' && !Object.hasOwn(h.f.runtimeProcess.env, 'TMPDIR')
+      && originalDescriptors(h.f) && !h.f.capture.channels.stdout.ended && h.f.capture.bytes > 0, 'OWNER_RESTORE_OR_GLOBAL_EOF');
+    assert.ok(Object.entries(h.originalEnv).every(([key, before]) => { const after = Object.getOwnPropertyDescriptor(h.f.runtimeProcess.env, key);
+      return after.value === before.value && after.writable === before.writable && after.enumerable === before.enumerable && after.configurable === before.configurable; }), 'OWNER_ENV_DESCRIPTOR_FLAGS');
+    assert.ok(!('resourcesClosed' in state) && !JSON.stringify(state).includes('synthetic-private-endpoint'), 'OWNER_GLOBAL_OR_RAW_SUMMARY');
+    const frame = await owner.checkArtifacts();
+    assert.ok(frame.artifactSafe && frame.observed && h.files.summary().state === 'ENUMERATED', 'OWNER_ARTIFACT_BARRIER');
+    for (const kind of ['email', 'password', 'body', 'access', 'refresh', 'verification']) owner.capture().registerSecret(kind, 'synthetic-owned-' + kind);
+    assert.ok(owner.capture().sealSecrets().complete && owner.capture().evaluate().state === 'EMPTY', 'OWNER_LATE_SECRET_REGISTRATION');
+  });
+});
+
+test('N2 failures in identity, connect, context, attach or page retain and close every actually returned prefix', async () => {
+  for (const fail of ['identity', 'connect', 'context', 'attach', 'page']) await withBrowserFiles(async ({ actorDir }) => {
+    const h = await ownerFixture(actorDir, { fail }), owner = openOwnedPrivacyBrowser(h.config, h.deps);
+    await ownerOpeningRejected(owner); await owner.close();
+    const state = owner.summary();
+    assert.ok(state.code !== 'OK' && state.closeSettled && state.environmentRestored && state.guard.restored && state.guard.observedSettled
+      && h.counts.serverClose === 1 && h.counts.browserClose === (['identity', 'connect'].includes(fail) ? 0 : 1), 'OWNER_FAILED_PREFIX_LOST');
+    assert.ok(h.counts.contextClose === (['attach', 'page'].includes(fail) ? 1 : 0) && !(await owner.checkArtifacts()).artifactSafe
+      && h.files.summary().state === 'READY', 'OWNER_FAILED_PREFIX_ENUMERATED');
+  });
+});
+
+test('N2 stop during launch, context or page creation retains late returns and seals all later creation', async () => {
+  await withBrowserFiles(async ({ actorDir }) => {
+    const h = await ownerFixture(actorDir), owner = openOwnedPrivacyBrowser(h.config, h.deps), closing = owner.close();
+    await ownerOpeningRejected(owner); await closing;
+    assert.ok(h.f.effects.spawn === 0 && h.counts.load === 0 && h.f.effects.sync === 0 && owner.summary().closeSettled, 'OWNER_IMMEDIATE_CLOSE_CREATED_RESOURCE');
+  });
+  for (const stage of ['launch', 'context', 'page']) await withBrowserFiles(async ({ actorDir }) => {
+    const started = deferredOwner(), gate = deferredOwner(), hooks = { [stage + 'Started']: started, [stage + 'Gate']: gate };
+    const h = await ownerFixture(actorDir, hooks), owner = openOwnedPrivacyBrowser(h.config, h.deps);
+    try {
+      await Promise.race([started.promise, owner.ready.catch(() => {})]);
+      assert.ok(h.counts[stage] === 1, 'OWNER_STAGE_NOT_REACHED');
+      const closing = owner.close(); gate.resolve(); await ownerOpeningRejected(owner); await closing;
+      assert.ok(h.counts.serverClose === 1 && h.counts.browserClose === (stage === 'launch' ? 0 : 1)
+        && h.counts.contextClose === (stage === 'launch' ? 0 : 1) && h.counts.page === (stage === 'page' ? 1 : 0)
+        && owner.summary().closeSettled && owner.summary().environmentRestored, 'OWNER_LATE_OBJECT_ABANDONED_OR_NEW_CREATION');
+    } finally { gate.resolve(); await owner.close(); }
+  });
+});
+
+test('N2 independent cleanup survives rejected browser close and absorbed N2 kills, while unknown native creation stays quarantined', async () => {
+  for (const mode of ['browserClose', 'blocked', 'unknown']) await withBrowserFiles(async ({ actorDir }) => {
+    const h = await ownerFixture(actorDir, { fail: mode === 'browserClose' ? mode : undefined, blockKill: mode === 'blocked', unknown: mode === 'unknown', observationMs: mode === 'unknown' ? 20 : 500 });
+    const owner = openOwnedPrivacyBrowser(h.config, h.deps);
+    if (mode === 'unknown') await ownerOpeningRejected(owner); else await owner.ready;
+    await owner.close(); const state = owner.summary();
+    assert.ok(state.state === 'INCOMPLETE' && !(await owner.checkArtifacts()).artifactSafe && h.files.summary().state === 'READY', 'OWNER_FAILURE_ACCEPTED');
+    if (mode === 'unknown') {
+      assert.ok(!state.closeSettled && !state.environmentRestored && !state.guard.restored && state.guard.creationState === 'UNKNOWN'
+        && h.f.effects.kill === 0, 'OWNER_UNKNOWN_CREATION_RELEASED'); // Private fake refs only; never force-uninstall.
+    } else assert.ok(h.counts.serverClose === 1 && state.closeSettled && state.environmentRestored && state.guard.restored
+      && h.f.effects.kill === 0 && (mode !== 'blocked' || state.guard.blockedAttempts > 0), 'OWNER_CLEANUP_NOT_INDEPENDENT');
+  });
+});
+
+test('N2 rejects untrusted config and binary admission before effects and never blindly overwrites a foreign temp descriptor', async () => {
+  for (const mode of ['getter', 'binary', 'environment', 'deadline', 'output-getter', 'stop', 'files']) await withBrowserFiles(async ({ actorDir }) => {
+    const h = await ownerFixture(actorDir, { badBinary: mode === 'binary', stop: mode === 'stop' }); let read = false;
+    if (mode === 'getter') Object.defineProperty(h.config, 'executable', { get() { read = true; throw new Error('synthetic-private-config'); } });
+    if (mode === 'environment') h.config.env = { NODE_OPTIONS: 'synthetic-injection' };
+    if (mode === 'deadline') h.config.observationMs = { valueOf() { read = true; return 1; } };
+    if (mode === 'output-getter') Object.defineProperty(h.config.outputCapture, 'limit', { get() { read = true; return 8 * 1024 * 1024; } });
+    if (mode === 'files') { const location = h.files.paths().artifactsDir; await rename(location, location + '-old'); await mkdir(location); }
+    const owner = openOwnedPrivacyBrowser(h.config, h.deps); await ownerOpeningRejected(owner); await owner.close();
+    assert.ok(!read && h.counts.load === 0 && h.f.effects.spawn === 0 && h.f.effects.sync === 0 && h.f.runtimeProcess.env.TEMP === 'original-temp', 'OWNER_ADMISSION_AFTER_EFFECT');
+  });
+  await withBrowserFiles(async ({ actorDir }) => {
+    const h = await ownerFixture(actorDir), owner = openOwnedPrivacyBrowser(h.config, h.deps); await owner.ready;
+    h.f.runtimeProcess.env.TEMP = 'foreign-temp'; await owner.close();
+    assert.ok(h.f.runtimeProcess.env.TEMP === 'foreign-temp' && !owner.summary().environmentRestored && owner.summary().code === 'ENV_CHANGED'
+      && h.f.runtimeProcess.env.TMP === 'original-tmp' && !Object.hasOwn(h.f.runtimeProcess.env, 'TMPDIR'), 'OWNER_FOREIGN_ENV_OVERWRITTEN');
+  });
+});
+
+test('N2 observation timeout keeps context work, guard and temp bindings until actual late settlement without artifact enumeration', async () => {
+  await withBrowserFiles(async ({ actorDir }) => {
+    const gate = deferredOwner(), started = deferredOwner(), h = await ownerFixture(actorDir, { contextCloseGate: gate, contextCloseStarted: started, observationMs: 20 });
+    const owner = openOwnedPrivacyBrowser(h.config, h.deps); await owner.ready;
+    const closing = owner.close(); await started.promise; await closing;
+    assert.ok(!owner.summary().closeSettled && !owner.summary().guard.restored && !owner.summary().environmentRestored
+      && h.f.runtimeProcess.env.TEMP === h.files.paths().tmpDir && h.files.summary().state === 'READY', 'OWNER_TIMEOUT_RELEASED_PREFIX');
+    gate.resolve(); await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
+    assert.ok(owner.summary().closeSettled && owner.summary().environmentRestored && owner.summary().guard.restored
+      && owner.summary().code !== 'OK' && h.counts.contextClose === 1 && !(await owner.checkArtifacts()).artifactSafe, 'OWNER_LATE_SETTLEMENT_RETAGGED');
+  });
+});
+
+test('N2 keeps N0 and temporary env while C2 still owns a real pending fake-handle disposal after context close', async () => {
+  await withBrowserFiles(async ({ actorDir }) => {
+    const h = await ownerFixture(actorDir, { observationMs: 20 }), owner = openOwnedPrivacyBrowser(h.config, h.deps);
+    await owner.ready; const gate = deferredOwner(), started = deferredOwner(); let ownedDisposals = 0, borrowedDisposals = 0;
+    const borrowed = { async evaluateHandle(fn) { const material = await fn('ordinary-diagnostic'); return {
+      async evaluate(snapshot, budget) { return snapshot(material, budget); },
+      async dispose() { ownedDisposals++; started.resolve(); await gate.promise; },
+    }; }, async dispose() { borrowedDisposals++; } };
+    h.context.emit('console', { args: () => [borrowed], text: () => 'ordinary-diagnostic', type: () => 'log',
+      location: () => ({ url: 'http://127.0.0.1/diagnostic', line: 0, column: 0 }) });
+    try {
+      await started.promise; await owner.close();
+      assert.ok(owner.capture().captureSummary().pending === 1 && !owner.summary().guard.restored && !owner.summary().environmentRestored
+        && !owner.summary().closeSettled && h.files.summary().state === 'READY', 'OWNER_PENDING_CAPTURE_RELEASED');
+    } finally { gate.resolve(); }
+    for (let tick = 0; tick < 20 && !owner.summary().closeSettled; tick++) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(owner.summary().closeSettled && owner.summary().guard.restored && owner.summary().environmentRestored && owner.summary().code !== 'OK'
+      && ownedDisposals === 1 && borrowedDisposals === 0 && !(await owner.checkArtifacts()).artifactSafe, 'OWNER_CAPTURE_SETTLEMENT_RETAGGED');
+  });
+});
+
+test('N2 actual executable fence rejects browsers dotdot escape before hash/import/spawn and keeps a canonical in-subtree binding', async () => {
+  await withBrowserFiles(async ({ fixtureDir }) => {
+    const browserRoot = path.join(cache, 'browsers'); await owned(browserRoot);
+    for (const location of [cache, browserRoot]) {
+      try { await mkdir(location); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+      const stat = await lstat(location);
+      assert.ok(stat.isDirectory() && !stat.isSymbolicLink() && samePhysicalPath(location, await realpath(location)), 'EXECUTABLE_TEST_NAMESPACE');
+    }
+    const binaryDir = path.join(browserRoot, 'qa-fence-' + randomUUID()); let identity;
+    try {
+      await mkdir(binaryDir); identity = await lstat(binaryDir, { bigint: true });
+      assert.ok(identity.isDirectory() && !identity.isSymbolicLink() && samePhysicalPath(binaryDir, await realpath(binaryDir)), 'EXECUTABLE_TEST_CREATION_IDENTITY');
+      const inside = path.join(binaryDir, 'small-reference.bin'), outside = path.join(fixtureDir, 'outside-reference.bin');
+      await emptyFile(inside); await emptyFile(outside); const hash = await shaFile(outside);
+      assert.ok(await shaFile(inside) === hash, 'EXECUTABLE_TEST_MATCHING_HASH');
+      const escape = browserRoot + path.sep + '..' + path.sep + '..' + path.sep + 'privacy-browser' + path.sep + path.basename(fixtureDir) + path.sep + 'outside-reference.bin';
+      assert.ok(path.resolve(escape) === outside, 'EXECUTABLE_TEST_ESCAPE_NOT_EXERCISED');
+      for (const executable of [escape, outside, browserRoot, path.dirname(browserRoot), path.relative(root, inside),
+        binaryDir + path.sep + '.' + path.sep + 'small-reference.bin', null, 1, {}, inside]) {
+        const h = await ownerFixture(path.join(fixtureDir, 'actor-' + randomUUID())); let hashes = 0, hashedCanonical = false;
+        h.config.executable = executable; h.config.executableSha256 = hash;
+        delete h.deps.verifyExecutable; // Exercise the REAL default frontier, never a boolean replacement verifier.
+        h.deps.hashExecutable = async location => { hashes++; hashedCanonical = location === inside; return shaFile(location); };
+        const owner = openOwnedPrivacyBrowser(h.config, h.deps);
+        try {
+          if (executable === inside) {
+            await owner.ready; await owner.close();
+            assert.ok(hashes === 1 && hashedCanonical && h.counts.load === 1 && h.f.effects.spawn === 1
+              && h.f.calls.args[0] === inside && owner.summary().code === 'OK', 'EXECUTABLE_CANONICAL_BINDING_REJECTED_OR_CHANGED');
+          } else {
+            await ownerOpeningRejected(owner); await owner.close();
+            assert.ok(hashes === 0 && h.counts.load === 0 && h.f.effects.spawn === 0 && h.f.effects.sync === 0, 'EXECUTABLE_ESCAPE_REACHED_HASH_OR_EFFECT');
+          }
+        } finally { await owner.close(); }
+      }
+    } finally {
+      if (identity) {
+        const current = await lstat(binaryDir, { bigint: true });
+        assert.ok(current.isDirectory() && !current.isSymbolicLink() && current.dev === identity.dev && current.ino === identity.ino
+          && samePhysicalPath(binaryDir, await realpath(binaryDir)), 'EXECUTABLE_TEST_CLEANUP_IDENTITY');
+        await rm(binaryDir, { recursive: true, force: false }); // TEST-owned tiny fixture only, never a cached Chromium installation.
+      }
+    }
   });
 });

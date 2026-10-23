@@ -1,12 +1,17 @@
 // Import-safe N0 guard only. No CLI entry, launcher, Playwright import, filesystem owner or process creation here.
-import { syncBuiltinESMExports } from 'node:module';
+import { syncBuiltinESMExports, createRequire } from 'node:module';
+import childProcessModule from 'node:child_process';
+import workerThreadsModule from 'node:worker_threads';
 import { Buffer } from 'node:buffer';
-import { OriginalOutputCapture, owned, root } from './qa-runtime.mjs';
+import { OriginalOutputCapture, owned, root, cache, frontend, shaFile } from './qa-runtime.mjs';
 import path from 'node:path';
 import { mkdir, lstat, realpath, opendir } from 'node:fs/promises';
 import { samePhysicalPath } from './qa-path-identity.mjs';
+import { requireProcessEffectsActive } from './qa-process-effects.mjs';
+import { PrivacyBrowserCapture, assertPrivacyArtifactOptions } from './qa-privacy-browser-capture.mjs';
 
 const activeGuards = new WeakSet();
+const fileCapabilities = new WeakSet(), browserFileClaims = new WeakSet();
 export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, runtimeProcess, capture, executable, syncExports = syncBuiltinESMExports }) {
   const slots = [], readers = [];
   let code = 'OK', blockedAttempts = 0, record = null, restored = false, finished = false, claimed = false;
@@ -14,6 +19,9 @@ export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, 
   const fail = value => { if (code === 'OK') code = value; };
   const reject = value => { fail(value); blockedAttempts = Math.min(1024, blockedAttempts + 1); throw new Error('PRIVACY_BROWSER_NATIVE_REJECTED'); };
   const settled = () => !!record?.handle && record.exited && record.closed && record.eof.stdout && record.eof.stderr;
+  let resolveSettlement;
+  const settlement = new Promise(resolve => { resolveSettlement = resolve; });
+  const notifySettlement = () => { if (settled()) resolveSettlement(); };
   const descriptorIs = (value, expected) => !!value && value.value === expected.value && value.writable === expected.writable
     && value.enumerable === expected.enumerable && value.configurable === expected.configurable && !('get' in value) && !('set' in value);
   const intact = () => slots.every(slot => descriptorIs(Object.getOwnPropertyDescriptor(slot.target, slot.key), slot.installed));
@@ -46,13 +54,13 @@ export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, 
     if (!handle || !(handle instanceof childConstructor) || typeof handle.on !== 'function') throw new Error();
     apply(plan(handle, 'kill', blocked, true));
     listen(handle, 'error', () => { record.errors = Math.min(255, record.errors + 1); fail('PROCESS_ERROR'); });
-    listen(handle, 'exit', () => { record.exited = true; });
-    listen(handle, 'close', () => { record.closed = true; });
+    listen(handle, 'exit', () => { record.exited = true; notifySettlement(); });
+    listen(handle, 'close', () => { record.closed = true; notifySettlement(); });
     for (const channel of ['stdout', 'stderr']) {
       const stream = handle[channel], decoder = new TextDecoder('utf-8', { fatal: true });
       if (!stream || typeof stream.on !== 'function') { fail('OBSERVER'); continue; }
       listen(stream, 'error', () => fail('OUTPUT_ERROR'));
-      listen(stream, 'end', () => { record.eof[channel] = true; try { decoder.decode(); } catch { fail('OUTPUT_UTF8'); } });
+      listen(stream, 'end', () => { record.eof[channel] = true; try { decoder.decode(); } catch { fail('OUTPUT_UTF8'); } notifySettlement(); });
       listen(stream, 'close', () => { if (!record.eof[channel]) fail('OUTPUT_EOF'); });
       listen(stream, 'data', bytes => {
         try {
@@ -114,7 +122,7 @@ export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, 
     }
     throw new Error('PRIVACY_BROWSER_NATIVE_INSTALL');
   }
-  return Object.freeze({ observedProcess: () => record?.handle ?? null, summary, restore: () => {
+  return Object.freeze({ observedProcess: () => record?.handle ?? null, awaitSettlement: () => record?.effectiveCreationAttempted ? settlement : Promise.resolve(), summary, restore: () => {
     if (finished) return summary();
     if (record?.effectiveCreationAttempted && !settled()) { fail('RESTORE_PENDING'); return summary(); }
     try { if (!intact()) { fail('GUARD_CHANGED'); return summary(); } } catch { fail('GUARD_CHANGED'); return summary(); }
@@ -199,8 +207,168 @@ export async function preparePrivacyBrowserFiles(actorDir) {
     return Object.freeze({ schema: 1, scopes: Object.freeze([...scopes]), unexpectedFiles: scopes[1], links, identityChanges,
       complete: ready && code === 'OK' && held === 0 });
   })();
-  return Object.freeze({ paths: () => {
+  const capability = Object.freeze({ paths: () => {
     if (!ready || code !== 'OK') throw new Error('PRIVACY_BROWSER_FILES_NOT_READY');
     return Object.freeze({ ...locations }); // Internal RAW parameters only, never evidence or authority reconstructed from JSON.
-  }, enumerate, summary });
+  }, verify: async () => { try { if (!ready || code !== 'OK') return false; await verify(); return true; } catch { fail('IDENTITY'); return false; } }, enumerate, summary });
+  fileCapabilities.add(capability); return capability;
+}
+
+/** Synchronous owner capability; creation starts in a microtask, never before the caller receives this reference.
+ * dependencies are private Node-test refs only, never CLI/env switches. Defaults use the real installed APIs.
+ */
+export function openOwnedPrivacyBrowser(config, dependencies = {}) {
+  let code = 'OK', stopping = false, openingSettled = false, opened = false, closeSettled = false, environmentRestored = true, observationMs = 15000;
+  let files, output, guard, server, browser, context, attachment, page, contextWork, closeWork, closeResult, contextSlot;
+  let cfg, dep, envRef; const envSlots = [], capture = new PrivacyBrowserCapture();
+  const captureState = capture.captureSummary.bind(capture), attachCapture = capture.attach.bind(capture), inspectArtifacts = capture.checkPrivacyArtifacts.bind(capture);
+  const fail = value => { if (code === 'OK') code = value; };
+  const data = (value, allowed, required = allowed) => {
+    if (!value || typeof value !== 'object' || ![Object.prototype, null].includes(Object.getPrototypeOf(value))) throw new Error();
+    const keys = Reflect.ownKeys(value), result = Object.create(null);
+    if (keys.length > allowed.length || keys.some(key => typeof key !== 'string' || !allowed.includes(key))) throw new Error();
+    for (const key of keys) { const field = Object.getOwnPropertyDescriptor(value, key); if (!field || !('value' in field)) throw new Error(); result[key] = field.value; }
+    if (required.some(key => !Object.hasOwn(result, key))) throw new Error(); return result;
+  };
+  const sameDescriptor = (a, b) => !a || !b ? a === b : a.value === b.value && a.writable === b.writable && a.enumerable === b.enumerable && a.configurable === b.configurable;
+  const summary = () => Object.freeze({ schema: 1, scope: 'OWN_BROWSER_REFERENCE_ONLY', code,
+    state: code !== 'OK' ? 'INCOMPLETE' : closeSettled ? 'CLOSED' : stopping ? 'CLOSING' : opened ? 'READY' : 'OPENING',
+    openingSettled, closeSettled, environmentRestored, serverObserved: !!server, browserObserved: !!browser, contextObserved: !!context, pageObserved: !!page,
+    guard: guard?.summary() ?? null, files: files?.summary() ?? null, capture: captureState(), originalBytes: output?.bytes ?? 0 });
+  const checkpoint = async () => {
+    requireProcessEffectsActive();
+    if (stopping) { fail('STOPPED'); throw new Error(); }
+    if (await cfg.stopGate() !== true) { fail('STOPPED'); throw new Error(); }
+    if (stopping || output.failed || guard && guard.summary().code !== 'OK') { fail(stopping ? 'STOPPED' : 'GUARD'); throw new Error(); }
+  };
+  const watch = async (promise, deadline) => {
+    let timer; const observed = promise.then(value => value !== false, () => { fail('CLOSE'); return false; });
+    try {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) { fail('CLOSE_TIMEOUT'); return false; }
+      const result = await Promise.race([observed, new Promise(resolve => { timer = setTimeout(() => { fail('CLOSE_TIMEOUT'); resolve(false); }, remaining); })]);
+      if (performance.now() > deadline) fail('CLOSE_TIMEOUT'); return result;
+    } finally { clearTimeout(timer); } // Actual promises and resources remain retained after observer timeout.
+  };
+  const restoreEnvironment = () => {
+    if (!envRef) return;
+    environmentRestored = true;
+    if (Object.getOwnPropertyDescriptor(dep.runtimeProcess, 'env')?.value !== envRef) { fail('ENV_CHANGED'); environmentRestored = false; return; }
+    for (const slot of envSlots) {
+      try { const current = Object.getOwnPropertyDescriptor(envRef, slot.key);
+        if (sameDescriptor(current, slot.installed)) { if (slot.original) Object.defineProperty(envRef, slot.key, slot.original); else delete envRef[slot.key]; }
+        else if (!sameDescriptor(current, slot.original)) { fail('ENV_CHANGED'); environmentRestored = false; }
+      } catch { fail('ENV_RESTORE'); environmentRestored = false; }
+    }
+  };
+  const ready = Promise.resolve().then(async () => {
+    if (stopping) { fail('STOPPED'); throw new Error(); }
+    cfg = data(config, ['files', 'outputCapture', 'executable', 'executableSha256', 'env', 'origin', 'stopGate', 'observationMs'],
+      ['files', 'outputCapture', 'executable', 'executableSha256', 'env', 'origin', 'stopGate']);
+    dep = { childProcess: childProcessModule, workerThreads: workerThreadsModule, runtimeProcess: process, syncExports: syncBuiltinESMExports,
+      loadPlaywright: () => { const require = createRequire(path.join(frontend, 'package.json'));
+        if (require.cache[require.resolve('playwright')] || require.cache[require.resolve('playwright-core')]) throw new Error('PRIVACY_BROWSER_ALREADY_IMPORTED');
+        return require('playwright'); },
+      hashExecutable: shaFile,
+      verifyExecutable: async (executable, hash) => {
+        if (typeof executable !== 'string' || !path.isAbsolute(executable) || executable !== path.resolve(executable)) return false;
+        const canonical = await owned(executable), browserRoot = await owned(path.join(cache, 'browsers'));
+        if (canonical !== executable) return false; // Reject ambiguity, do not normalize a different launch/N0 binding into acceptance.
+        const relative = path.relative(browserRoot, canonical);
+        if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
+        if (!samePhysicalPath(browserRoot, await realpath(browserRoot)) || !samePhysicalPath(canonical, await realpath(canonical))) return false;
+        const stat = await lstat(canonical);
+        return stat.isFile() && !stat.isSymbolicLink() && stat.nlink === 1 && await dep.hashExecutable(canonical) === hash;
+      },
+      ...data(dependencies, ['childProcess', 'workerThreads', 'runtimeProcess', 'syncExports', 'loadPlaywright', 'verifyExecutable', 'hashExecutable'], []) };
+    if (!Object.hasOwn(cfg, 'observationMs')) cfg.observationMs = 15000;
+    if (!fileCapabilities.has(cfg.files) || browserFileClaims.has(cfg.files) || cfg.files.summary().state !== 'READY' || typeof cfg.stopGate !== 'function'
+        || typeof dep.loadPlaywright !== 'function' || typeof dep.verifyExecutable !== 'function' || typeof dep.hashExecutable !== 'function' || Object.getPrototypeOf(cfg.outputCapture) !== OriginalOutputCapture.prototype
+        || Object.getOwnPropertyDescriptor(cfg.outputCapture, 'limit')?.value !== 8 * 1024 * 1024 || Object.hasOwn(cfg.outputCapture, 'write') || typeof cfg.executableSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(cfg.executableSha256)
+        || !Number.isSafeInteger(cfg.observationMs) || cfg.observationMs < 1 || cfg.observationMs > 15000) throw new Error();
+    files = cfg.files; output = cfg.outputCapture; observationMs = cfg.observationMs;
+    browserFileClaims.add(files);
+    const paths = files.paths();
+    const envFields = data(cfg.env, 'PATH Path SystemRoot SYSTEMROOT WINDIR windir SystemDrive ComSpec COMSPEC TEMP TMP TMPDIR HOME USERPROFILE APPDATA LOCALAPPDATA LANG LC_ALL PLAYWRIGHT_BROWSERS_PATH'.split(' '), []);
+    if (Object.values(envFields).some(value => typeof value !== 'string')) throw new Error();
+    const env = Object.freeze({ ...envFields, TEMP: paths.tmpDir, TMP: paths.tmpDir, TMPDIR: paths.tmpDir });
+    const launch = Object.freeze({ executablePath: cfg.executable, headless: true, artifactsDir: paths.artifactsDir, host: '127.0.0.1', port: 0, env, args: Object.freeze([]) });
+    const options = Object.freeze({ baseURL: cfg.origin, acceptDownloads: false, serviceWorkers: 'block' });
+    assertPrivacyArtifactOptions(launch, options); await checkpoint();
+    if (await files.verify() !== true || await dep.verifyExecutable(cfg.executable, cfg.executableSha256) !== true) { fail('ADMISSION'); throw new Error(); }
+    await checkpoint(); if (await files.verify() !== true) { fail('FILES'); throw new Error(); } await checkpoint();
+    envRef = Object.getOwnPropertyDescriptor(dep.runtimeProcess, 'env')?.value;
+    if (!envRef || typeof envRef !== 'object') throw new Error();
+    for (const key of ['TEMP', 'TMP', 'TMPDIR']) {
+      const original = Object.getOwnPropertyDescriptor(envRef, key);
+      if (original && (!('value' in original) || !original.writable && !original.configurable)) throw new Error();
+      envSlots.push({ key, original, installed: { value: paths.tmpDir, writable: true, configurable: true, enumerable: true } });
+    }
+    environmentRestored = false; for (const slot of envSlots) Object.defineProperty(envRef, slot.key, slot.installed);
+    guard = installPrivacyBrowserNativeGuard({ childProcess: dep.childProcess, workerThreads: dep.workerThreads, runtimeProcess: dep.runtimeProcess,
+      capture: output, executable: cfg.executable, syncExports: dep.syncExports });
+    await checkpoint(); const library = await dep.loadPlaywright(); await checkpoint();
+    if (await files.verify() !== true) { fail('FILES'); throw new Error(); } await checkpoint();
+    server = await library.chromium.launchServer(launch); // Retain every native return before another await/checkpoint.
+    if (!guard.observedProcess() || server.process() !== guard.observedProcess()) { fail('PROCESS_IDENTITY'); throw new Error(); }
+    await checkpoint(); const endpoint = server.wsEndpoint(); if (typeof endpoint !== 'string' || endpoint.length > 4096) throw new Error(); const uri = new URL(endpoint);
+    if (uri.protocol !== 'ws:' || uri.hostname !== '127.0.0.1' || !uri.port || Number(uri.port) < 1 || uri.username || uri.password) throw new Error();
+    browser = await library.chromium.connect(endpoint); await checkpoint();
+    context = await browser.newContext(options);
+    const originalClose = context.close, originalSlot = Object.getOwnPropertyDescriptor(context, 'close');
+    if (typeof originalClose !== 'function') throw new Error();
+    const closeContext = function(...args) {
+      if (!contextWork) { try { contextWork = Promise.resolve(Reflect.apply(originalClose, context, args)); }
+        catch { contextWork = Promise.reject(new Error('PRIVACY_BROWSER_CONTEXT_CLOSE')); }
+        void contextWork.catch(() => fail('CONTEXT_CLOSE')); }
+      return contextWork;
+    };
+    contextSlot = { original: originalSlot, installed: { value: closeContext, writable: true, configurable: true, enumerable: false } };
+    Object.defineProperty(context, 'close', contextSlot.installed); await checkpoint();
+    attachment = attachCapture(context, observationMs); if (!attachment) { fail('ATTACH'); throw new Error(); }
+    await checkpoint(); page = await context.newPage(); if (!page || typeof page !== 'object') throw new Error(); await checkpoint(); opened = true;
+  }).then(() => { openingSettled = true; }, () => { openingSettled = true; fail('OPENING'); throw new Error('PRIVACY_BROWSER_OWNER_OPENING'); });
+  const close = () => {
+    stopping = true;
+    if (!closeResult) {
+      const deadline = performance.now() + observationMs, tasks = [];
+      const attempt = async (action, failure) => { let work;
+        try { work = Promise.resolve(action()).then(() => true, () => { fail(failure); return false; }); }
+        catch { fail(failure); return; } tasks.push(work); await watch(work, deadline);
+      };
+      closeWork = (async () => {
+        await ready.catch(() => {}); // NEVER clean or restore while creation can still return a late resource.
+        if (attachment) await attempt(() => attachment.close(), 'ATTACHMENT_CLOSE');
+        else if (context) await attempt(() => context.close(), 'CONTEXT_CLOSE');
+        if (browser) await attempt(() => browser.close(), 'BROWSER_CLOSE');
+        if (server) await attempt(() => server.close(), 'SERVER_CLOSE');
+        await Promise.all(tasks); if (contextWork) await contextWork.catch(() => {});
+        // C2 close/drain are bounded observations. Its live, self-created capture may still own unfinished disposals.
+        while (captureState().pending > 0) await new Promise(resolve => setTimeout(resolve, 10));
+        if (browser) { try { if (browser.isConnected()) fail('DISCONNECT'); } catch { fail('DISCONNECT'); } }
+        if (guard) { await guard.awaitSettlement(); const state = guard.restore(); if (!state.restored || state.code !== 'OK') fail('GUARD'); if (!state.restored) return; }
+        if (contextSlot) { try { const current = Object.getOwnPropertyDescriptor(context, 'close');
+          if (!sameDescriptor(current, contextSlot.installed)) fail('CONTEXT_CHANGED');
+          else if (contextSlot.original) Object.defineProperty(context, 'close', contextSlot.original); else delete context.close;
+        } catch { fail('CONTEXT_RESTORE'); } }
+        restoreEnvironment(); closeSettled = true;
+        if (attachment && !captureState().sourceComplete) fail('SOURCE');
+      })().catch(() => { fail('CLOSE'); });
+      closeResult = watch(closeWork, deadline).then(() => summary(), () => { fail('CLOSE'); return summary(); });
+    }
+    return closeResult;
+  };
+  const enumerateAfterClose = async () => { await closeWork;
+    if (!closeSettled || code !== 'OK' || !environmentRestored) throw new Error('PRIVACY_BROWSER_OWNER_INCOMPLETE');
+    return files.enumerate();
+  };
+  void ready.catch(() => { void close(); }); // Retain failed prefixes and attempt cleanup even if caller only awaits ready.
+  const capability = { page: () => { if (!opened || stopping || code !== 'OK') throw new Error('PRIVACY_BROWSER_OWNER_NOT_READY'); return page; },
+    capture: () => capture, close, checkArtifacts: async () => { await close();
+      if (!closeSettled || code !== 'OK' || !environmentRestored) return Object.freeze({ schema: 1, scope: 'OWN', state: 'INCOMPLETE', code, artifactSafe: false, observed: false,
+        scopes: Object.freeze([]), unexpectedFiles: 0, links: 0, identityChanges: 0 });
+      return inspectArtifacts(enumerateAfterClose);
+    }, summary };
+  Object.defineProperty(capability, 'ready', { value: ready, enumerable: false });
+  return Object.freeze(capability);
 }
