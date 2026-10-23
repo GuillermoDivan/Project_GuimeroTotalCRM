@@ -59,6 +59,7 @@ if (parentPort) {
   finally {
     let closeFailed = false;
     lifetime.seal(); // Prevent a not-yet-entered producer from bootstrapping after stop.
+    if (run) try { await lifetime.awaitStopReady(); } catch { closeFailed = true; }
     try { await closeFrontendBuilder(run, stopState); } catch { closeFailed = true; }
     try { await lifetime.awaitClosed(); } catch { closeFailed = true; }
     // Attempt independent owned cleanup even if BuilderRun.stop failed; retain that failure permanently.

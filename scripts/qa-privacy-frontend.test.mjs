@@ -201,6 +201,43 @@ test('QA51-F1: worker protocol carries explicit injection and child retains any 
   const summary = child('builder-failure'); summary.failed = true;
   assert.throws(() => validateFrontendChild(summary, 'builder-failure', { code: 1, signal: null }), /REJECTED/);
 });
+test('QA52-F1: installed scheduleTarget/BuilderRun STOP reaches a real entered handler and observes its own output terminal', async () => {
+  // Finite in-memory control builder via native Architect, not application/Vitest and not a fake STOP Subject.
+  const require = createRequire(new URL('../frontend/package.json', import.meta.url));
+  const { Architect, createBuilder } = require('@angular-devkit/architect');
+  const { TestingArchitectHost } = require('@angular-devkit/architect/testing');
+  for (const scenario of ['builder-failure', 'builder-stop', 'schema-error']) {
+    const lifetime = new FrontendBuilderLifetime(); let bootstraps = 0;
+    const host = new TestingArchitectHost(), target = { project: 'qa52', target: 'control' };
+    host.addBuilder('qa52:control', createBuilder(lifetime.wrapExecute(async function* () { bootstraps++; yield { success: true }; })),
+      'Finite QA52 control only', { type: 'object', additionalProperties: false });
+    host.addTarget(target, 'qa52:control');
+    const run = await new Architect(host).scheduleTarget(target, scenario === 'schema-error' ? { unexpected: true } : {});
+    const subscription = lifetime.observeJob(run.output);
+    try {
+      lifetime.seal(); await lifetime.awaitStopReady(1000);
+      assert.equal(lifetime.snapshot().closeVerified, false); // Readiness is not a CLOSED proof.
+      await closeFrontendBuilder(run, {}); await lifetime.awaitClosed(1000);
+      const state = lifetime.snapshot();
+      assert.equal(bootstraps, 0); assert.equal(state.started, false); assert.equal(state.outputs, 0); assert.equal(state.jobOutputs, 0);
+      assert.equal(subscription.closed, true); assert.equal(state.jobClosed, true); assert.equal(state.closeVerified, true);
+      assert.equal(state.producerFailed, scenario === 'schema-error');
+      const summary = child(scenario === 'schema-error' ? 'builder-failure' : scenario); summary.lifecycle = state;
+      if (scenario === 'schema-error') assert.throws(() => validateFrontendChild(summary, 'builder-failure', { code: 1, signal: null }), /REJECTED/);
+      else validateFrontendChild(summary, scenario, { code: scenario === 'builder-stop' ? 130 : 1, signal: null });
+    } finally { subscription.unsubscribe(); lifetime.restore(); }
+  }
+});
+test('QA52-F1: stop readiness never invents entry or terminal, times out closed=false, and preserves a pre-entry error', async () => {
+  const lifetime = new FrontendBuilderLifetime(), job = observedJob(lifetime); lifetime.seal();
+  await assert.rejects(lifetime.awaitStopReady(1), /STOP_NOT_READY/);
+  assert.equal(lifetime.snapshot().jobClosed, false); assert.equal(lifetime.snapshot().closeVerified, false);
+  job.error(new Error('unexpected pre-entry failure'));
+  await lifetime.awaitStopReady(1000);
+  assert.equal(lifetime.snapshot().producerFailed, true); assert.equal(lifetime.snapshot().closeVerified, false);
+  const summary = child('builder-failure'); summary.lifecycle = lifetime.snapshot();
+  assert.throws(() => validateFrontendChild(summary, 'builder-failure', { code: 1, signal: null }), /REJECTED/);
+});
 test('AR37-F1: resolved stop does not settle a real owned close promise that is still pending', async () => {
   const lifetime = new FrontendBuilderLifetime(), job = observedJob(lifetime), closing = deferredValue(), began = deferredValue(); let closes = 0;
   const instance = { logger: { error() {} }, close: async () => { closes++; began.resolve(); await closing.promise; } };
