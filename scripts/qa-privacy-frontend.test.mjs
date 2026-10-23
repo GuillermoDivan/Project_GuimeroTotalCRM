@@ -101,6 +101,17 @@ test('native auxiliary guard tracks creation-returned handles and rejects unregi
   } finally { f.guard.restore(); }
   assert.equal(f.childProcess.spawn, f.spawn); assert.equal(f.synchronizations(), 2);
 });
+test('QA53-F1: privacy resolver avoids Windows realpath shell discovery without weakening the native launch guard', async () => {
+  const config = await readFile(new URL('../frontend/vitest.privacy.config.ts', import.meta.url), 'utf8');
+  assert.match(config, /resolve:\s*\{\s*preserveSymlinks:\s*true\s*\}/);
+  const require = createRequire(new URL('../frontend/package.json', import.meta.url));
+  const { resolveConfig } = require('vite'); // Installed configuration API only, no server/test execution.
+  const resolved = await resolveConfig({ configFile: false, logLevel: 'silent', resolve: { preserveSymlinks: true } }, 'serve');
+  assert.equal(resolved.resolve.preserveSymlinks, true);
+  const fixture = nativeFixture();
+  try { assert.throws(() => fixture.childProcess.exec('net use'), /UNREGISTERED/); assert.equal(fixture.effects(), 0); }
+  finally { fixture.guard.restore(); }
+});
 test('exit without process stream-close remains unconfirmed; no PID, terminate or signal fallback', async () => {
   const f = nativeFixture(); try { const process = f.childProcess.spawn(); process.emit('exit', 0); await assert.rejects(f.guard.drain(1), /UNCONFIRMED/); assert.equal(f.guard.summary().closed, false); }
   finally { f.guard.restore(); }
