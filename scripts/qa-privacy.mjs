@@ -23,7 +23,19 @@ function stderrCodes(bytes) {
   return [...codes].sort();
 }
 
-const modes = ['detector', 'auth-mail', 'regression', 'conflicts', 'not-found', 'other-not-found', 'sql-errors', 'sql-warnings', 'warning-access', 'warning-traversal', 'capture-controls', 'wire-components', 'wire-framing', 'runtime-admission', 'runtime-diagnostics', 'perimeter-config', 'perimeter-mvc', 'perimeter-body-unit', 'perimeter-policy-mvc', 'perimeter-body-wire', 'perimeter-replay-wire', 'perimeter-contract-wire', 'perimeter-contract-edge', 'perimeter-lifecycle'];
+const modes = ['detector', 'auth-mail', 'regression', 'conflicts', 'not-found', 'other-not-found', 'sql-errors', 'sql-warnings', 'warning-access', 'warning-traversal', 'capture-controls', 'wire-components', 'wire-framing', 'runtime-admission', 'runtime-diagnostics', 'browser-protocol', 'perimeter-config', 'perimeter-mvc', 'perimeter-body-unit', 'perimeter-policy-mvc', 'perimeter-body-wire', 'perimeter-replay-wire', 'perimeter-contract-wire', 'perimeter-contract-edge', 'perimeter-lifecycle'];
+export function browserProtocolEntries() {
+  return [
+    { id: 'PB00', className: 'com.Guimero.GestionTotal.BusinessBrowserProtocolTest', method: 'privateFramesRejectForeignIdentityNonceOperationsLimitsAndPartialData' },
+    ...[
+      ['PB01', 'retrospectiveRegistrationDetectsEcmaUriAndBenignCaptureIsClean'],
+      ['PB02', 'authenticatedFramesRejectWrongFieldsValuesAndFramingWithoutRegistering'],
+      ['PB03', 'sequencePhaseClosureAndCaseArePrivateStickyCapabilities'],
+      ['PB04', 'sequenceAndRegistrationBoundsDoNotResetOperationBudgets'],
+      ['PB05', 'pureSelectorHasOnlyLiteralProtocolMethods'],
+    ].map(([id, method]) => ({ id, className: 'com.Guimero.GestionTotal.PrivacyBrowserProtocolTest', method })),
+  ];
+}
 export function notFoundEntries() {
   return ['a19MissingCompany', 'a20MissingClient', 'a21MissingResponsible', 'a22MissingCompanyReference']
     .map((method, i) => ({ id: `A${19 + i}`, className: 'com.Guimero.GestionTotal.Services.DiagnosticPrivacyTest', method }));
@@ -96,15 +108,16 @@ async function dependencyHash(file) {
 // Intentionally no app/runtime/browser command, arbitrary selector, Maven flag or download switch.
 export async function detector(javaHome, mode = 'detector') {
   if (!modes.includes(mode)) throw new Error('CLOSED_SELECTOR_ONLY');
-  const perimeter = perimeterEntries(mode);
+  const perimeter = perimeterEntries(mode), protocol = mode === 'browser-protocol' ? browserProtocolEntries() : null;
   const manifestPath = 'backend/src/test/resources/privacy-selectors.json';
   const manifests = JSON.parse(await readFile(await owned(path.join(root, manifestPath)), 'utf8'));
-  const entries = mode === 'detector' ? [] : mode === 'conflicts' ? manifests['auth-mail'].filter(entry => ['A11', 'A12'].includes(entry.id)) : mode === 'wire-framing' ? manifests['wire-components'].filter(entry => entry.id === 'W07') : manifests[mode];
-  const count = perimeter ? perimeter.length : mode === 'other-not-found' ? 5 : ['runtime-diagnostics', 'not-found'].includes(mode) ? 4 : mode === 'detector' || mode === 'runtime-admission' ? 8 : mode === 'regression' ? 17 : ['conflicts', 'sql-warnings', 'warning-access', 'warning-traversal'].includes(mode) ? 2 : ['capture-controls', 'sql-errors'].includes(mode) ? 3 : mode === 'wire-components' ? 7 : mode === 'wire-framing' ? 1 : 24;
+  const entries = protocol ?? (mode === 'detector' ? [] : mode === 'conflicts' ? manifests['auth-mail'].filter(entry => ['A11', 'A12'].includes(entry.id)) : mode === 'wire-framing' ? manifests['wire-components'].filter(entry => entry.id === 'W07') : manifests[mode]);
+  const count = protocol ? protocol.length : perimeter ? perimeter.length : mode === 'other-not-found' ? 5 : ['runtime-diagnostics', 'not-found'].includes(mode) ? 4 : mode === 'detector' || mode === 'runtime-admission' ? 8 : mode === 'regression' ? 17 : ['conflicts', 'sql-warnings', 'warning-access', 'warning-traversal'].includes(mode) ? 2 : ['capture-controls', 'sql-errors'].includes(mode) ? 3 : mode === 'wire-components' ? 7 : mode === 'wire-framing' ? 1 : 24;
   const selector = mode === 'detector' ? 'D01-D08' : mode;
   const allowedClasses = new Set(['SqlWarningTraversalTest', 'PrivacyRuntimeDiagnosticsTest', 'PrivacyRuntimeAdmissionTest', 'PrivacySmtpWireTest', 'PrivacyWindowTest', 'Services.DiagnosticPrivacyTest', 'Security.RateLimiting.RateLimitPrivacyTest',
     'Services.AuthServiceTest', 'Services.UserServiceTest', 'Services.EmailVerificationServiceTest', 'Services.ContactNotificationServiceTest'].map(name => `com.Guimero.GestionTotal.${name}`));
-  const expectedIds = mode === 'auth-mail' ? [...Array.from({ length: 18 }, (_, i) => `A${String(i + 1).padStart(2, '0')}`), ...Array.from({ length: 6 }, (_, i) => `M${String(i + 1).padStart(2, '0')}`)]
+  if (protocol) for (const entry of protocol) allowedClasses.add(entry.className);
+  const expectedIds = protocol ? protocol.map(entry => entry.id) : mode === 'auth-mail' ? [...Array.from({ length: 18 }, (_, i) => `A${String(i + 1).padStart(2, '0')}`), ...Array.from({ length: 6 }, (_, i) => `M${String(i + 1).padStart(2, '0')}`)]
     : mode === 'not-found' ? ['A19', 'A20', 'A21', 'A22']
     : mode === 'other-not-found' ? ['A23', 'A24', 'A25', 'A26', 'A27']
     : mode === 'sql-errors' ? ['S01', 'S02', 'S03']
@@ -163,6 +176,8 @@ export async function detector(javaHome, mode = 'detector') {
       .map(name => `backend/src/main/java/com/Guimero/GestionTotal/${name}.java`)];
   sources.push('backend/src/main/java/com/Guimero/GestionTotal/Observability/SqlDiagnosticPrivacyContributor.java',
     'backend/src/main/resources/META-INF/services/org.hibernate.service.spi.ServiceContributor');
+  if (protocol) sources.push(...['BusinessBrowserProtocol', 'BusinessBrowserProtocolTest', 'PrivacyBrowserProtocolTest']
+    .map(name => `backend/src/test/java/com/Guimero/GestionTotal/${name}.java`));
   if (perimeter) sources.push('backend/src/test/java/com/Guimero/GestionTotal/HttpPerimeterConfigTest.java',
     'scripts/qa-perimeter-temporaries.mjs', 'backend/src/test/java/com/Guimero/GestionTotal/PerimeterTemporaryFiles.java',
     'scripts/qa-perimeter-temporaries.test.mjs',

@@ -5,17 +5,19 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { root } from './qa-runtime.mjs';
-import { perimeterEntries, detector } from './qa-privacy.mjs';
+import { perimeterEntries, browserProtocolEntries, detector, notFoundEntries, otherNotFoundEntries, sqlErrorEntries, sqlWarningEntries, warningAccessEntries, warningTraversalEntries } from './qa-privacy.mjs';
 const manifestPath = 'backend/src/test/resources/privacy-selectors.json';
 const manifest = JSON.parse(await readFile(path.join(root, manifestPath), 'utf8'));
 const source = await readFile(path.join(root, 'scripts/qa-privacy.mjs'), 'utf8');
 const java = await readFile(path.join(root, 'backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java'), 'utf8');
 const modes = JSON.parse(source.match(/const modes = (\[[^;]+\]);/)[1].replaceAll("'", '"'));
 const entries = { 'perimeter-config': 4, 'perimeter-mvc': 20, 'perimeter-body-unit': 11, 'perimeter-policy-mvc': 5, 'perimeter-body-wire': 2, 'perimeter-replay-wire': 2, 'perimeter-contract-wire': 2, 'perimeter-contract-edge': 2, 'perimeter-lifecycle':2 };
+const laterEntries = { 'not-found': [notFoundEntries, 4], 'other-not-found': [otherNotFoundEntries, 5],
+  'sql-errors': [sqlErrorEntries, 3], 'sql-warnings': [sqlWarningEntries, 2], 'warning-access': [warningAccessEntries, 2], 'warning-traversal': [warningTraversalEntries, 2] };
 const prefix = source.slice(source.indexOf('  if (!modes.includes(mode))'), source.indexOf('  const home = await owned(wrapperHome());'));
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-const admit = new AsyncFunction('mode', 'modes', 'perimeterEntries', 'readFile', 'owned', 'path', 'root', prefix + '\nreturn count;');
-const count = (mode, data = manifest) => admit(mode, modes, perimeterEntries, async () => JSON.stringify(data), async value => value, path, root);
+const admit = new AsyncFunction('mode', 'modes', 'perimeterEntries', 'browserProtocolEntries', 'notFoundEntries', 'otherNotFoundEntries', 'sqlErrorEntries', 'sqlWarningEntries', 'warningAccessEntries', 'warningTraversalEntries', 'readFile', 'owned', 'path', 'root', prefix + '\nreturn count;');
+const count = (mode, data = manifest) => admit(mode, modes, perimeterEntries, browserProtocolEntries, notFoundEntries, otherNotFoundEntries, sqlErrorEntries, sqlWarningEntries, warningAccessEntries, warningTraversalEntries, async () => JSON.stringify(data), async value => value, path, root);
 // Stable content baseline of the original eight modes / 87 ordered bindings, NOT a Git OID.
 // Normalize JSON object-key order only; retain every field, value, type and array position.
 // Never derive the expected digest from the manifest under test or the moving HEAD.
@@ -27,7 +29,7 @@ const canonical = value => Array.isArray(value) ? value.map(canonical)
 const historicalBytes = data => Buffer.from(JSON.stringify(canonical(Object.fromEntries(historicalModes.map(mode => [mode, data[mode]])))), 'utf8');
 const assertHistoricalBaseline = data => assert.equal(createHash('sha256').update(historicalBytes(data)).digest('hex'), historicalSha256);
 test('historical manifest bindings match a stable closed content baseline', t => {
-  assert.deepEqual(Object.keys(manifest).sort(), [...new Set([...historicalModes, ...Object.keys(entries)])].sort());
+  assert.deepEqual(Object.keys(manifest).sort(), [...new Set([...historicalModes, ...Object.keys(entries), ...Object.keys(laterEntries)])].sort());
   assertHistoricalBaseline(manifest);
   t.diagnostic(`historical modes=8 bindings=87 canonicalBytes=${historicalBytes(manifest).length} sha256=${historicalSha256}`);
 });
@@ -64,6 +66,16 @@ test('historical content baseline catches same-size method substitutions beyond 
 test('nine exact ordered perimeter selections admitted', async () => {
   for (const [mode, size] of Object.entries(entries)) { assert.deepEqual(manifest[mode], perimeterEntries(mode)); assert.equal(await count(mode), size); }
 });
+test('six later backend namespaces retain exact closed bindings and reject changed inventories', async () => {
+  for (const [mode, [expected, size]] of Object.entries(laterEntries)) {
+    const original = manifest[mode];
+    assert.deepEqual(original, expected()); assert.equal(await count(mode), size);
+    const variants = [original.slice(1), [...original, original[0]], [original[0], ...original.slice(0, -1)], [...original].reverse()];
+    for (const field of ['id', 'className', 'method']) variants.push(original.map((row, i) => i ? row : { ...row, [field]: 'changed' }));
+    variants.push(original.map((row, i) => i ? row : { ...row, extra: true }));
+    for (const rows of variants) await assert.rejects(count(mode, { ...manifest, [mode]: rows }), /CLOSED_MANIFEST_BINDING_CHANGED/);
+  }
+});
 test('all perimeter selections reject omission extra duplicate reorder and altered binding', async () => {
   for (const mode of Object.keys(entries)) {
     const original = manifest[mode];
@@ -92,4 +104,15 @@ test('Java literal B bindings match JSON and retain method-only serial discovery
 });
 test('unknown selection rejects before resource admission', async () => {
   await assert.rejects(detector('unused', 'perimeter-arbitrary'), /CLOSED_SELECTOR_ONLY/);
+});
+test('pure browser-protocol selector has six literal Java bindings, five new methods plus unchanged legacy regression', async () => {
+  const expected = browserProtocolEntries();
+  assert.deepEqual(expected.map(entry => entry.id), ['PB00','PB01','PB02','PB03','PB04','PB05']);
+  const bindings = [...java.matchAll(/new Selection\("(PB\d+)", "([^"]+)", "([^"]+)"\)/g)]
+    .map(([, id, className, method]) => ({ id, className, method }));
+  assert.deepEqual(bindings, expected); assert.equal(await count('browser-protocol'), 6);
+  assert.ok(!Object.hasOwn(manifest, 'browser-protocol')); // This pure selector is literal, not a new business/runtime catalogue.
+  const tests = await readFile(path.join(root, 'backend/src/test/java/com/Guimero/GestionTotal/PrivacyBrowserProtocolTest.java'), 'utf8');
+  assert.deepEqual([...tests.matchAll(/@Test void (\w+)\(/g)].map(match => match[1]), expected.slice(1).map(entry => entry.method));
+  await assert.rejects(detector('unused', 'browser-protocol --unhold'), /CLOSED_SELECTOR_ONLY/);
 });

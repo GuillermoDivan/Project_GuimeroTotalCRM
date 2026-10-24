@@ -48,4 +48,57 @@ final class BusinessBrowserProtocol {
             return op;
         }
     }
+
+    enum PrivacyFlow { AUTH_MAIL, SESSION, CONTACT_LIMIT }
+    enum PrivacyPhase { INPUTS, TOKENS }
+    /** Private session capability; caller fixes the expected case/phase, never a frame or a JSON acknowledgement. */
+    static PrivacyRegistration privacyOperation(Binding binding, PrivacyCanaries registry, PrivacyFlow flow, PrivacyPhase phase) {
+        return new PrivacyRegistration(binding, registry, flow, phase);
+    }
+    static final class PrivacyRegistration {
+        private static final Set<String> FIELDS = Set.of("run","resource","operation","session","nonce","op","caseId","phase","seq","kind","value");
+        private final Binding binding;
+        private final PrivacyCanaries registry;
+        private final PrivacyFlow flow;
+        private PrivacyPhase phase;
+        private final int[] counts = new int[PrivacyCanaries.Kind.values().length];
+        private int sequence;
+        private boolean invalid, closed;
+        private PrivacyRegistration(Binding binding, PrivacyCanaries registry, PrivacyFlow flow, PrivacyPhase phase) {
+            if (binding == null || registry == null || flow == null || phase == null) throw rejected();
+            this.binding = binding; this.registry = registry; this.flow = flow; this.phase = phase;
+        }
+        private static IllegalStateException rejected() { return new IllegalStateException("PRIVACY_BROWSER_PROTOCOL_INVALID"); }
+        private void require(boolean condition) { if (!condition) throw rejected(); }
+        synchronized Map<String,Object> readRegister(InputStream input, Socket socket) {
+            try {
+                require(!invalid && !closed && sequence < 256);
+                JsonNode node = read(input, socket); // Real strict framing/duplicates/trailing, <=4096 bytes before parse.
+                binding.authenticate(node, FIELDS);
+                require(node.path("op").isTextual() && node.path("op").asText().equals("register-known"));
+                require(node.path("caseId").isTextual() && node.path("caseId").asText().equals(flow.name())
+                        && node.path("phase").isTextual() && node.path("phase").asText().equals(phase.name()));
+                require(node.path("seq").isIntegralNumber() && node.path("seq").canConvertToInt() && node.path("seq").intValue() == sequence + 1);
+                require(node.path("kind").isTextual() && node.path("value").isTextual());
+                var kind = PrivacyCanaries.Kind.valueOf(node.path("kind").textValue());
+                String value = node.path("value").textValue(); require(PrivacyCanaries.validValue(value));
+                registry.register(kind, value); // Commit before counters/ACK; a rejected registration is never replay-acknowledged.
+                sequence++; counts[kind.ordinal()]++;
+                return Map.of("schema",1,"ok",true,"seq",sequence,"kind",kind.name(),"counts",counts());
+            } catch (Exception failure) { invalid = true; throw rejected(); } // No raw exception/message/cause/frame retained or exported.
+        }
+        private Map<String,Integer> counts() {
+            var result = new LinkedHashMap<String,Integer>();
+            for (var kind : PrivacyCanaries.Kind.values()) result.put(kind.name(), counts[kind.ordinal()]);
+            return Collections.unmodifiableMap(result);
+        }
+        synchronized void expectTokens() {
+            try { require(!invalid && !closed && phase == PrivacyPhase.INPUTS); phase = PrivacyPhase.TOKENS; }
+            catch (Exception failure) { invalid = true; throw rejected(); }
+        }
+        synchronized void closeRegistration() {
+            try { require(!invalid && !closed && Arrays.stream(counts).allMatch(count -> count > 0)); closed = true; }
+            catch (Exception failure) { invalid = true; closed = true; throw rejected(); }
+        }
+    }
 }
