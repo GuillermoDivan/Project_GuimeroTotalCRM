@@ -2,15 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { OriginalOutputCapture, owned, root, cache, shaFile, environment } from './qa-runtime.mjs';
-import { installPrivacyBrowserNativeGuard, preparePrivacyBrowserFiles, openOwnedPrivacyBrowser } from './qa-privacy-browser-child.mjs';
+import { OriginalOutputCapture, owned, root, cache, shaFile, environment, hash as createTestHash } from './qa-runtime.mjs';
+import { installPrivacyBrowserNativeGuard, preparePrivacyBrowserFiles, openOwnedPrivacyBrowser, observePrivacyBrowserNativeSink, retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdir, lstat, realpath, open, rename, symlink, link, rm } from 'node:fs/promises';
 import { samePhysicalPath } from './qa-path-identity.mjs';
-import { privacyBrowserControlScope, privacyBrowserControls, projectPrivacyBrowserBootstrap, privacyBrowserCanaries, projectPrivacyBrowserControlEnd, startPrivacyBrowserControlActor } from './qa-privacy-browser.mjs';
+import { privacyBrowserControlScope, privacyBrowserControls, projectPrivacyBrowserBootstrap, privacyBrowserCanaries, projectPrivacyBrowserControlEnd, startPrivacyBrowserControlActor,
+  privacyBrowserControlOutcome, privacyBrowserControlExit, privacyBrowserFailureMatches, projectPrivacyBrowserReceiptBytes, privacyBrowserSourceMatches, privacyBrowserCampaignComplete, runPrivacyBrowserControls } from './qa-privacy-browser.mjs';
 import { DirectResources } from './qa-process-effects.mjs';
 import { privateMessages } from './qa-business-browser-child.mjs';
+import { main as qaMain } from './qa.mjs';
+import { finalizeRun, cancellationState } from './qa-finalizer.mjs';
+import { FrontendReservationOwner as ReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
 
 // Native modules/process/streams below are explicit Node fakes. No real spawn, Worker, signal or browser.
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -727,5 +731,155 @@ test('parent reader installation failure never triggers launch rollback or relea
     const result = await actor.done;
     assert.ok(result.childClosed && result.stdoutEof && result.stderrEof && result.disposed && controller.disposeCalls === 1
       && result.code === 'OBSERVER_INSTALL' && !result.transportComplete && !result.expectedEarlyOutcome && controller.kills === 0, 'CONTROL_READER_FAILURE_RETAGGED_OR_HUNG');
+  });
+});
+
+// N4 metadata and native-stimulus API seams ONLY. No Chromium may be activated by this Node test bundle.
+function nativeEndFixture(scenario) {
+  const positive = scenario.endsWith('-positive'), target = scenario.startsWith('weberror') ? 'weberror' : scenario.startsWith('requestfailed') ? 'requestfailed' : 'console';
+  return { ...earlyEnd({ ...bootstrapData(), scenario }), layer: 'NATIVE_CHROMIUM_CONTROL',
+    status: scenario === 'failure' ? 'EXPECTED_FAILURE' : scenario === 'cancel' ? 'EXPECTED_CANCEL' : positive ? 'EXPECTED_LEAK' : 'CLEAN_CONTROL',
+    code: scenario === 'failure' ? 'INJECTED_FAILURE' : scenario === 'cancel' ? 'BOUND_CANCEL' : 'OBSERVED', cancelled: scenario === 'cancel', browserLaunches: 1, networkServers: 1,
+    capture: { state: positive ? 'LEAK' : 'CLEAN', captureSafe: !positive, sourceComplete: true, events: 1, bytes: 512, secretsComplete: true,
+      sinks: Object.fromEntries(['console','weberror','requestfailed'].map(key => [key, { state: key === target ? positive ? 'LEAK' : 'CLEAN' : 'EMPTY', count: key === target ? 1 : 0 }])) },
+    artifacts: { state: 'EMPTY', artifactSafe: true, observed: true, files: 0, unexpectedFiles: 0, links: 0, identityChanges: 0 },
+    owner: { closed: true, environmentRestored: true, guardOK: true, processSettled: true, stdoutEof: true, stderrEof: true, httpClosed: true,
+      sourceBound: true, receiptBound: true, emitted: true, observed: true, sharedUsable: target === 'console', injected: scenario === 'failure', ready: scenario === 'cancel', stopObserved: scenario === 'cancel' } };
+}
+
+test('N4 native END outcomes preserve positive LEAK/false and require all physical observations, never just expected flags', () => {
+  for (const scenario of privacyBrowserControls.slice(2)) {
+    const end = nativeEndFixture(scenario), projected = projectPrivacyBrowserControlEnd(end), exit = privacyBrowserControlExit(projected);
+    assert.ok(Object.isFrozen(projected) && privacyBrowserControlOutcome(projected, exit, scenario === 'cancel' ? 1 : 0, scenario === 'cancel'), 'NATIVE_END_EXPECTED_SHAPE');
+    if (scenario.endsWith('-positive')) assert.ok(projected.capture.state === 'LEAK' && projected.capture.captureSafe === false, 'NATIVE_LEAK_RELABELED_CLEAN');
+    for (const field of ['closed','environmentRestored','guardOK','processSettled','stdoutEof','stderrEof','httpClosed','sourceBound','receiptBound','emitted','observed']) {
+      assert.ok(!privacyBrowserControlOutcome({ ...end, owner: { ...end.owner, [field]: false } }, exit, scenario === 'cancel' ? 1 : 0, scenario === 'cancel'), 'NATIVE_END_MISSING_REAL_BARRIER');
+    }
+    assert.ok(!privacyBrowserControlOutcome({ ...end, artifacts: { ...end.artifacts, state: 'FOUND', files: 1, artifactSafe: false } }, exit, 1, true), 'NATIVE_END_ARTIFACT_IGNORED');
+    assert.ok(!privacyBrowserControlOutcome(end, exit === 0 ? 1 : 0, 1, true), 'NATIVE_END_EXIT_RELAXED');
+  }
+  const negative = nativeEndFixture('console-negative');
+  assert.ok(!privacyBrowserControlOutcome({ ...negative, capture: { ...negative.capture, state: 'LEAK', captureSafe: false } }, 0), 'NATIVE_NEGATIVE_LEAK_FORGIVEN');
+});
+
+test('N4 cancel needs parent READY once and accepted bound STOP; failure needs exact private error identity', () => {
+  const cancel = nativeEndFixture('cancel');
+  assert.ok(!privacyBrowserControlOutcome(cancel, 130, 0, true) && !privacyBrowserControlOutcome(cancel, 130, 2, true)
+    && !privacyBrowserControlOutcome(cancel, 130, 1, false), 'NATIVE_CANCEL_FROM_EXIT_OR_EXTERNAL_SIGNAL');
+  const error = new Error('synthetic-identity');
+  assert.ok(privacyBrowserFailureMatches(error, error) && !privacyBrowserFailureMatches(new Error('synthetic-identity'), error)
+    && !privacyBrowserFailureMatches({}, {}) && !privacyBrowserControlOutcome({ ...nativeEndFixture('failure'), owner: { ...nativeEndFixture('failure').owner, injected: false } }, 1), 'NATIVE_FAILURE_IDENTITY_FORGIVEN');
+});
+
+test('N4 receipt bytes hash precedes parse and source snapshot requires exact current hash with all tooling anchors, dirty allowed', () => {
+  const receipt = { schema: 2, node: '24.14.1', npm: '11.11.0', lockSha256: '1'.repeat(64), installationSha256: '2'.repeat(64),
+    browser: { executable: 'browsers/own-reference', executableSha256: '3'.repeat(64) } };
+  const bytes = Buffer.from(JSON.stringify(receipt));
+  assert.ok(projectPrivacyBrowserReceiptBytes(bytes, createTestHash(bytes)).schema === 2, 'NATIVE_RECEIPT_VALID_BYTES');
+  for (const [input, expected] of [[Buffer.from('{invalid-json'), '0'.repeat(64)], [bytes, '0'.repeat(64)], [Buffer.alloc(65537), '0'.repeat(64)]]) {
+    let error; try { projectPrivacyBrowserReceiptBytes(input, expected); } catch (failure) { error = failure; }
+    assert.ok(error?.message === 'PRIVACY_BROWSER_RECEIPT_BINDING' && error.cause === undefined, 'NATIVE_RECEIPT_HASH_NOT_BOUND');
+  }
+  const source = { sha256: 'a'.repeat(64), dirty: true, files: ['qa-privacy-browser.mjs','qa-privacy-browser-child.mjs','qa-privacy-browser.test.mjs','qa-privacy-browser-capture.mjs'].map(file => ({ file: 'scripts/' + file })) };
+  assert.ok(privacyBrowserSourceMatches(source, source.sha256) && !privacyBrowserSourceMatches(source, 'b'.repeat(64))
+    && !privacyBrowserSourceMatches({ ...source, files: source.files.slice(1) }, source.sha256), 'NATIVE_SOURCE_INCOMPLETE_OR_WRONG_HASH');
+});
+
+test('N4 campaign requires exactly ten ordered unique live actor outcomes, no zero, partial, duplicate or skipped acceptance', () => {
+  const actors = privacyBrowserControls.map(scenario => ({ scenario, transportComplete: true, expectedControlOutcome: true }));
+  assert.ok(privacyBrowserCampaignComplete(actors) && !privacyBrowserCampaignComplete([]) && !privacyBrowserCampaignComplete(actors.slice(0, 9))
+    && !privacyBrowserCampaignComplete([...actors.slice(0, 9), actors[0]]) && !privacyBrowserCampaignComplete(actors.map((actor, index) => index === 8 ? { ...actor, transportComplete: false } : actor)), 'NATIVE_CAMPAIGN_PLACEHOLDER_ACCEPTED');
+});
+
+test('N4 CLI and public campaign reject any argument before admission or launch', async () => {
+  for (const args of [['privacy-browser-controls','--unhold'], ['privacy-browser-controls','--downloads'], ['privacy-browser-controls','--selector','console-negative']]) {
+    let rejected = false; try { await qaMain(args); } catch (error) { rejected = error.message === 'privacy-browser-controls accepts no arguments or flags'; }
+    assert.ok(rejected, 'NATIVE_CLI_FREE_FLAGS_ACCEPTED');
+  }
+  let rejected = false; try { await runPrivacyBrowserControls({ fake: true }); } catch (error) { rejected = error.message === 'PRIVACY_BROWSER_CONTROLS_NO_ARGS'; }
+  assert.ok(rejected, 'NATIVE_CAMPAIGN_FREE_ARGUMENT_ACCEPTED');
+});
+
+test('N4 native stimulus seam waits actual fake event, drains own handles before borrowed use and returns tokens only as private functional data', async () => {
+  const canaries = privacyBrowserCanaries('ab'.repeat(16));
+  for (const sink of ['console','weberror','requestfailed']) {
+    const context = new EventEmitter(), page = new EventEmitter(); let drained = false, borrowedUses = 0, failures = 0;
+    const wait = (emitter, name, predicate = () => true) => new Promise(resolve => { const listener = value => { if (predicate(value)) { emitter.off(name, listener); resolve(value); } }; emitter.on(name, listener); });
+    context.waitForEvent = (name, predicate) => wait(context, name, predicate); page.waitForEvent = (name, predicate) => wait(page, name, predicate);
+    page.context = () => context; page.goto = async () => {};
+    page.evaluate = async (_fn, value) => { if (typeof value === 'string') { failures++; page.emit('requestfailed', { url: () => value }); return; }
+      return { access: value.access, refresh: value.refresh, verification: value.verification }; };
+    page.addScriptTag = async () => { if (sink === 'weberror') context.emit('weberror', {}); else { const borrowed = { evaluate: async fn => { assert.ok(drained, 'NATIVE_BORROWED_BEFORE_OWN_DISPOSAL'); borrowedUses++; return fn(new Error('ordinary')); } };
+      const message = { args: () => ['ordinary', borrowed] }; context.emit('console', message); page.emit('console', message); } };
+    const owner = { page: () => page, drain: async () => { drained = true; } }, fixture = { origin: 'http://127.0.0.1:12345', failureObserved: () => failures === 1 };
+    const result = await observePrivacyBrowserNativeSink({ owner, fixture, canaries, sink, positive: false });
+    assert.ok(result.emitted && result.observed && drained && result.tokens.access === canaries.access && (sink !== 'console' || result.sharedUsable && borrowedUses === 1), 'NATIVE_STIMULUS_SEAM_INCOMPLETE');
+  }
+});
+
+test('N4 reused finalizer releases a proven reservation before final write and does not convert missing cleanup to PASS', async () => {
+  const owner = new ReservationOwner(), order = [], handle = { stat: async () => ({ dev: 1, ino: 2 }), close: async () => { order.push('fd-close'); } };
+  await owner.acquire(async () => handle, 'private-seam'); const manifest = { result: 'INCOMPLETO' };
+  const code = await finalizeRun({ manifest, state: cancellationState(), originalExitCode: 0, cleanup: async () => ({ verified: true }), privacy: async () => ({ verified: true }),
+    release: () => owner.release(true, async binding => { order.push('remove'); await binding.close(); }),
+    persist: async () => { assert.ok(owner.snapshot().removalVerified && owner.snapshot().fdClosed, 'NATIVE_PERSIST_BEFORE_RELEASE'); order.push('persist'); }, dispose: () => {} });
+  assert.ok(code === 0 && order.join(',') === 'remove,fd-close,persist', 'NATIVE_FINALIZATION_ORDER');
+  const incomplete = { result: 'INCOMPLETO' };
+  const failed = await finalizeRun({ manifest: incomplete, state: cancellationState(), originalExitCode: 0, cleanup: async () => ({ verified: false }), privacy: async () => ({ verified: true }),
+    release: async () => {}, persist: async () => {}, dispose: () => {} });
+  assert.ok(failed !== 0 && incomplete.result === 'INCOMPLETO', 'NATIVE_FINALIZER_MISSING_CLEANUP_ACCEPTED');
+});
+
+test('N4 native END projects only exact nested bounded data, never accessors, raw metadata or proxy authority', () => {
+  const valid = nativeEndFixture('console-positive'); let touched = false;
+  const accessor = { ...valid.owner }; Object.defineProperty(accessor, 'closed', { get() { touched = true; return true; } });
+  for (const input of [{ ...valid, owner: accessor }, { ...valid, owner: { ...valid.owner, raw: 'synthetic' } },
+    { ...valid, capture: { ...valid.capture, events: 769 } }, { ...valid, artifacts: { ...valid.artifacts, files: 10001 } },
+    { ...valid, capture: { ...valid.capture, sinks: { ...valid.capture.sinks, console: { state: 'LEAK', count: 257 } } } },
+    { ...valid, owner: new Proxy(valid.owner, { ownKeys() { touched = true; return []; } }) }]) {
+    let rejected = false; try { projectPrivacyBrowserControlEnd(input); } catch (error) { rejected = error.message === 'PRIVACY_BROWSER_END_INVALID'; }
+    assert.ok(rejected, 'NATIVE_END_OPEN_NESTED_DATA');
+  }
+  assert.ok(!touched && JSON.stringify(projectPrivacyBrowserControlEnd(valid)).length < 4096, 'NATIVE_END_GETTER_OR_UNBOUNDED');
+});
+
+test('N4 direct lifetime retains a referenced timer while work is pending, then releases it on fulfilment or rejection', async () => {
+  const timers = () => process.getActiveResourcesInfo().filter(name => name === 'Timeout').length;
+  const before = timers(); let settle;
+  const work = new Promise(resolve => { settle = resolve; }), held = retainPrivacyBrowserLifetime(work);
+  try { assert.ok(timers() === before + 1, 'NATIVE_ENTRY_UNREFERENCED_PENDING_PROMISE'); } finally { settle(7); }
+  assert.ok(await held === 7 && timers() === before, 'NATIVE_ENTRY_TIMER_NOT_RELEASED');
+  const error = new Error('synthetic-lifetime-failure'); let caught;
+  try { await retainPrivacyBrowserLifetime(Promise.reject(error)); } catch (failure) { caught = failure; }
+  assert.ok(caught === error && timers() === before, 'NATIVE_ENTRY_REJECTION_OR_TIMER_LOST');
+});
+
+class NativeControlController extends FakeControlController {
+  stop(capability) { return this.stopWork ??= super.stop(capability); }
+  launch(capability, create, install) {
+    return super.launch(capability, create, (child, acknowledge) => {
+      install(child, acknowledge);
+      child.send = (bootstrap, done) => {
+        done(); const binding = this.binding(capability);
+        void Promise.resolve().then(async () => {
+          const ack = phase => `CRM_QA_CONTROL run=${bootstrap.runId} resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=${child.pid} phase=${phase}\n`;
+          child.stdout.write(ack('BOUND'));
+          for (let index = 0; index < Number(this.mode); index++) child.stdout.write(`CRM_QA_PRIVACY_BROWSER_READY run=${bootstrap.runId} actor=${bootstrap.actorId}\n`);
+          if (this.stopWork) await this.stopWork;
+          child.stdout.write(ack('CLOSED'));
+          child.stdout.write('CRM_QA_PRIVACY_BROWSER_END ' + JSON.stringify({ ...nativeEndFixture('cancel'), runId: bootstrap.runId, actorId: bootstrap.actorId }) + '\n');
+          this.finish(130);
+        }).catch(() => this.finish(1));
+      };
+    });
+  }
+}
+test('N4 parent fake native cancel accepts one bound READY/STOP and rejects missing or duplicate READY without Chrome', async () => {
+  for (const count of [0, 1, 2]) await withControlRun(async ({ directory, runId, track }) => {
+    const controller = new NativeControlController(runId, String(count)), bootstrap = { ...bootstrapData(), runId, actorId: randomUUID(), scenario: 'cancel' };
+    const actor = await startPrivacyBrowserControlActor({ controller, directory, env: environment(undefined, runId), bootstrap }); track(actor);
+    const result = await actor.done;
+    assert.ok(result.expectedControlOutcome === (count === 1) && result.disposed && result.childClosed && result.stdoutEof && result.stderrEof && controller.kills === 0,
+      'NATIVE_CANCEL_PROTOCOL_NOT_BOUND');
   });
 });

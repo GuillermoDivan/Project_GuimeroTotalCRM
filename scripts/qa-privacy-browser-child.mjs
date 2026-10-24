@@ -1,4 +1,4 @@
-// Import-safe N0 guard only. No CLI entry, launcher, Playwright import, filesystem owner or process creation here.
+// Import-safe browser owner and fixed FD-bound native controls; runtime entry only under direct execution.
 import { syncBuiltinESMExports, createRequire } from 'node:module';
 import childProcessModule from 'node:child_process';
 import workerThreadsModule from 'node:worker_threads';
@@ -6,6 +6,8 @@ import { Buffer } from 'node:buffer';
 import { OriginalOutputCapture, owned, root, cache, frontend, shaFile } from './qa-runtime.mjs';
 import path from 'node:path';
 import { mkdir, lstat, realpath, opendir } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
+import http from 'node:http';
 import { samePhysicalPath } from './qa-path-identity.mjs';
 import { requireProcessEffectsActive } from './qa-process-effects.mjs';
 import { PrivacyBrowserCapture, assertPrivacyArtifactOptions } from './qa-privacy-browser-capture.mjs';
@@ -13,7 +15,7 @@ import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { fileURLToPath } from 'node:url';
 import { openControlReceiver } from './qa-process-effects.mjs';
 import { privateMessages } from './qa-business-browser-child.mjs';
-import { projectPrivacyBrowserBootstrap, projectPrivacyBrowserControlEnd, privacyBrowserCanaries, privacyBrowserControlScope } from './qa-privacy-browser.mjs';
+import { projectPrivacyBrowserBootstrap, projectPrivacyBrowserControlEnd, privacyBrowserCanaries, privacyBrowserControlScope, privacyBrowserSourceBinding, readPrivacyBrowserControlReceipt, privacyBrowserFailureMatches } from './qa-privacy-browser.mjs';
 
 const activeGuards = new WeakSet();
 const fileCapabilities = new WeakSet(), browserFileClaims = new WeakSet();
@@ -369,6 +371,9 @@ export function openOwnedPrivacyBrowser(config, dependencies = {}) {
   };
   void ready.catch(() => { void close(); }); // Retain failed prefixes and attempt cleanup even if caller only awaits ready.
   const capability = { page: () => { if (!opened || stopping || code !== 'OK') throw new Error('PRIVACY_BROWSER_OWNER_NOT_READY'); return page; },
+    drain: async () => { if (!attachment) throw new Error('PRIVACY_BROWSER_OWNER_NOT_READY'); const observed = await attachment.drain();
+      if (observed.pending || observed.code !== 'OK') { fail('SOURCE'); throw new Error('PRIVACY_BROWSER_SOURCE_INCOMPLETE'); } return observed; },
+    awaitClosed: () => { close(); return closeWork; }, // Actual private lifetime, not the bounded close observation.
     capture: () => capture, close, checkArtifacts: async () => { await close();
       if (!closeSettled || code !== 'OK' || !environmentRestored) return Object.freeze({ schema: 1, scope: 'OWN', state: 'INCOMPLETE', code, artifactSafe: false, observed: false,
         scopes: Object.freeze([]), unexpectedFiles: 0, links: 0, identityChanges: 0 });
@@ -378,10 +383,151 @@ export function openOwnedPrivacyBrowser(config, dependencies = {}) {
   return Object.freeze(capability);
 }
 
-// Direct Node-FD entry ONLY. N3b deliberately implements no receipt/actor-FS/browser/control-matrix body.
+function nativePrivacyFixture(canaries, positive, sink) {
+  const sockets = new Set(), closed = new Set(), intentional = new WeakSet(); let failureObserved = false, stopped = false, closing, code = 'OK';
+  const server = http.createServer((request, response) => {
+    request.on('error', () => { if (!intentional.has(request.socket) && !stopped) code = 'HTTP'; });
+    response.on('error', () => { if (!intentional.has(request.socket) && !stopped) code = 'HTTP'; });
+    try {
+      const url = new URL(request.url, 'http://127.0.0.1');
+      if (url.pathname === '/fail') { if (!sockets.has(request.socket)) throw new Error(); intentional.add(request.socket); failureObserved = true; request.socket.destroy(); return; }
+      if (url.pathname === '/emit.js') {
+        const error = positive ? `new Error(${JSON.stringify(canaries.body)})` : 'new Error("ordinary-native-error")';
+        const script = sink === 'weberror' ? `throw ${error};` : positive
+          ? `const error=new Error('ordinary-native-error');Object.defineProperty(error,'privateDetail',{value:${JSON.stringify(canaries.body)}});error.cause=new Error(${JSON.stringify(canaries.password)});console.error('native-control',error,${JSON.stringify(canaries)});`
+          : `console.log('ordinary-native-control',new Error('ordinary-native-error'),{message:'ordinary-value'});`;
+        response.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'no-store' }); response.end(script); return;
+      }
+      if (url.pathname === '/favicon.ico') { response.writeHead(204); response.end(); return; }
+      if (url.pathname !== '/start') throw new Error();
+      response.writeHead(200, { 'Content-Type': 'text/html', 'Cache-Control': 'no-store' }); response.end('<!doctype html><title>Native privacy control</title>');
+    } catch { code = 'HTTP'; response.destroy(); }
+  }); // Retain server BEFORE any listen await.
+  server.on('error', () => { code = 'HTTP'; });
+  server.on('connection', socket => { sockets.add(socket); if (sockets.size > 64) { code = 'HTTP'; socket.destroy(); }
+    socket.once('close', () => closed.add(socket)); socket.on('error', () => { if (!intentional.has(socket) && !stopped) code = 'HTTP'; }); });
+  const close = () => closing ??= (async () => { stopped = true; await ready.catch(() => {});
+    const ended = new Promise((resolve, reject) => { server.close(error => error && (server.listening || sockets.size !== closed.size) ? reject(error) : resolve()); });
+    for (const socket of sockets) socket.destroy(); await ended;
+    await Promise.all([...sockets].map(socket => closed.has(socket) ? Promise.resolve() : new Promise(resolve => socket.once('close', resolve))));
+    if (server.listening || closed.size !== sockets.size) throw new Error('PRIVACY_HTTP_CLOSE');
+  })();
+  const ready = Promise.resolve().then(() => new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); })).then(() => {
+    if ([8080, 4200].includes(server.address().port)) throw new Error('PRIVACY_HTTP_PORT');
+  });
+  void ready.catch(() => {});
+  return { ready, get origin() { return `http://127.0.0.1:${server.address().port}`; }, close, healthy: () => code === 'OK', failureObserved: () => failureObserved };
+}
+
+/** Fixed native stimulus through live private refs; Node tests may supply transparent page/event fakes, never a CLI script. */
+export async function observePrivacyBrowserNativeSink({ owner, fixture, canaries, sink, positive }) {
+  const page = owner.page(), context = page.context(); let emitted = false, observed = false, sharedUsable = false;
+  await page.goto(fixture.origin + '/start');
+  const tokens = await page.evaluate(values => { window.__privacyControlInputs = { email: values.email, password: values.password, body: values.body };
+    window.__privacyControlTokens = { access: values.access, refresh: values.refresh, verification: values.verification }; return window.__privacyControlTokens; }, canaries);
+  if (sink === 'console') {
+    let pageMessage, contextMessage, borrowed;
+    const pageListener = message => { pageMessage = message; borrowed = message.args()[1]; };
+    const contextListener = message => { contextMessage = message; };
+    page.on('console', pageListener); context.on('console', contextListener);
+    try { const event = page.waitForEvent('console'); await page.addScriptTag({ url: fixture.origin + '/emit.js' + (positive ? '?token=' + canaries.verification : '') }); emitted = true; await event; observed = true;
+      await owner.drain(); sharedUsable = contextMessage === pageMessage && contextMessage?.args()[1] === borrowed
+        && await borrowed.evaluate(value => value instanceof Error && typeof value.message === 'string');
+    } finally { page.off('console', pageListener); context.off('console', contextListener); }
+  } else if (sink === 'weberror') {
+    const event = context.waitForEvent('weberror'); await page.addScriptTag({ url: fixture.origin + '/emit.js' + (positive ? '?token=' + canaries.verification : '') }); emitted = true; await event; observed = true; await owner.drain();
+  } else if (sink === 'requestfailed') {
+    const url = fixture.origin + '/fail' + (positive ? '?token=' + canaries.refresh : ''), event = page.waitForEvent('requestfailed', request => request.url() === url);
+    await page.evaluate(async target => { try { await fetch(target); } catch { /* Own retained socket, not API business. */ } }, url); emitted = true;
+    await event; observed = fixture.failureObserved(); await owner.drain();
+  } else throw new Error('PRIVACY_BROWSER_STIMULUS');
+  return { emitted, observed, sharedUsable, tokens }; // Functional private RAM, never a runtime report.
+}
+
+async function nativePrivacyControl(config, receiver, output, protocol) {
+  const canaries = privacyBrowserCanaries(config.nonce), positive = config.scenario.endsWith('-positive');
+  const sink = config.scenario.startsWith('weberror') ? 'weberror' : config.scenario.startsWith('requestfailed') ? 'requestfailed' : 'console';
+  let owner, files, fixture, httpClosed = false, sourceBound = false, receiptBound = false, emitted = false, observed = false, sharedUsable = false, injected = false, ready = false, stopObserved = false;
+  let status = positive ? 'EXPECTED_LEAK' : 'CLEAN_CONTROL', resultCode = 'OBSERVED', exitCode = 0, captureReport = null, artifacts = null;
+  const injection = new Error('PRIVACY_CONTROL_INJECTED_IDENTITY');
+  let watching = true, watcher, controlHealthy = true;
+  try {
+    if (process.versions.node !== '24.14.1') throw new Error();
+    await privacyBrowserSourceBinding(config.sourceSha256); sourceBound = true;
+    const binding = await readPrivacyBrowserControlReceipt(config.receiptSha256), receipt = binding.receipt;
+    if (await shaFile(path.join(frontend, 'package-lock.json')) !== receipt.lockSha256) throw new Error();
+    for (const name of ['@angular/cli','@angular/build','vitest','@vitest/coverage-v8','@playwright/test','playwright','playwright-core']) {
+      const pkg = JSON.parse(await readFile(await owned(path.join(frontend, 'node_modules', name, 'package.json')), 'utf8'));
+      if (pkg.version !== receipt.installed[name]) throw new Error();
+    }
+    const chromium = JSON.parse(await readFile(path.join(frontend, 'node_modules/playwright-core/browsers.json'), 'utf8')).browsers.find(item => item.name === 'chromium');
+    if (chromium.revision !== receipt.revision || chromium.browserVersion !== receipt.browser.chromium) throw new Error(); receiptBound = true;
+    if (await receiver.stopped() || !await receiver.bootstrapAllowed()) throw new Error();
+    const actorDir = path.join(root, 'reports', 'privacy-browser', config.runId, 'actor-' + config.actorId); files = await preparePrivacyBrowserFiles(actorDir);
+    fixture = nativePrivacyFixture(canaries, positive, sink); await fixture.ready; // Keep the HTTP prefix before any listen settlement/failure.
+    const browserEnv = {}; for (const key of 'PATH Path SystemRoot SYSTEMROOT WINDIR windir SystemDrive ComSpec COMSPEC HOME USERPROFILE APPDATA LOCALAPPDATA LANG LC_ALL PLAYWRIGHT_BROWSERS_PATH'.split(' ')) if (typeof process.env[key] === 'string') browserEnv[key] = process.env[key];
+    owner = openOwnedPrivacyBrowser({ files, outputCapture: output, executable: binding.executable, executableSha256: receipt.browser.executableSha256,
+      env: browserEnv, origin: fixture.origin, stopGate: async () => !await receiver.stopped() && await receiver.bootstrapAllowed() });
+    for (const kind of ['email','password','body']) owner.capture().registerSecret(kind, canaries[kind]);
+    watcher = (async () => { while (watching) { if (await receiver.stopped()) { stopObserved = true; void owner.close(); return; } await new Promise(resolve => setTimeout(resolve, 25)); } })().catch(() => { controlHealthy = false; void owner.close(); });
+    await owner.ready;
+    const observation = await observePrivacyBrowserNativeSink({ owner, fixture, canaries, sink, positive });
+    emitted = observation.emitted; observed = observation.observed; sharedUsable = observation.sharedUsable; const tokens = observation.tokens;
+    for (const kind of ['access','refresh','verification']) { if (tokens[kind] !== canaries[kind]) throw new Error(); owner.capture().registerSecret(kind, tokens[kind]); }
+    if (!fixture.healthy() || !emitted || !observed || sink === 'console' && !sharedUsable) throw new Error();
+    if (config.scenario === 'failure') { injected = true; throw injection; }
+    if (config.scenario === 'cancel') {
+      ready = true; protocol(`CRM_QA_PRIVACY_BROWSER_READY run=${config.runId} actor=${config.actorId}\n`);
+      const deadline = performance.now() + 15000;
+      while (!await receiver.stopped()) { if (performance.now() > deadline) throw new Error(); await new Promise(resolve => setTimeout(resolve, 25)); }
+      stopObserved = true; status = 'EXPECTED_CANCEL'; resultCode = 'BOUND_CANCEL'; exitCode = 130;
+    } else if (stopObserved || await receiver.stopped()) throw new Error();
+  } catch (error) {
+    if (privacyBrowserFailureMatches(error, injection)) { status = 'EXPECTED_FAILURE'; resultCode = 'INJECTED_FAILURE'; exitCode = 1; }
+    else { status = 'INCOMPLETE'; resultCode = sourceBound && receiptBound ? 'CONTROL' : 'BINDING'; exitCode = 1; }
+  } finally {
+    watching = false; if (watcher) await watcher;
+    if (!controlHealthy) { status = 'INCOMPLETE'; resultCode = 'CONTROL'; exitCode = 1; }
+    if (owner) await owner.close();
+    if (fixture) { try { await fixture.close(); httpClosed = true; } catch { status = 'INCOMPLETE'; resultCode = 'CONTROL'; exitCode = 1; } }
+    if (fixture && !fixture.healthy()) { status = 'INCOMPLETE'; resultCode = 'CONTROL'; exitCode = 1; }
+    if (fixture && !httpClosed) await retainPrivacyBrowserLifetime(); // No FD CLOSED/Raw EOF while an owned network prefix remains uncertain.
+    if (owner) { await owner.awaitClosed(); if (!owner.summary().closeSettled || !owner.summary().environmentRestored) await retainPrivacyBrowserLifetime(); }
+    if (owner && httpClosed) {
+      try {
+      owner.capture().sealSecrets(); const report = owner.capture().evaluate();
+      captureReport = { state: report.state, captureSafe: report.captureSafe, sourceComplete: report.sourceComplete, events: report.events, bytes: report.bytes,
+        secretsComplete: report.secrets.complete, sinks: Object.fromEntries(nativeControlSinks().map(name => [name, { state: report.sinks[name].state, count: report.sinks[name].count }])) };
+      const artifact = await owner.checkArtifacts(); artifacts = { state: artifact.state, artifactSafe: artifact.artifactSafe, observed: artifact.observed,
+        files: artifact.scopes.reduce((sum, count) => sum + count, 0), unexpectedFiles: artifact.unexpectedFiles, links: artifact.links, identityChanges: artifact.identityChanges };
+      // C4's bounded observation is not the lifetime of N1's cached readonly enumeration or its retained Dir handles.
+      if (owner.summary().code === 'OK') await files.enumerate();
+      if (files.summary().openDirs || files.summary().uncertainDirs) await retainPrivacyBrowserLifetime();
+      } catch { status = 'INCOMPLETE'; resultCode = 'CONTROL'; exitCode = 1; }
+    }
+  }
+  const physical = owner?.summary(), guard = physical?.guard;
+  if (!physical?.closeSettled || physical.code !== 'OK' || !physical.environmentRestored || !guard?.restored || guard.code !== 'OK'
+      || !guard.observedSettled || !guard.stdoutEof || !guard.stderrEof || !httpClosed || !captureReport?.sourceComplete || !captureReport.secretsComplete
+      || captureReport.state !== (positive ? 'LEAK' : 'CLEAN') || captureReport.captureSafe !== !positive || captureReport.sinks[sink].count < 1
+      || artifacts?.state !== 'EMPTY' || !artifacts.artifactSafe || !artifacts.observed) { status = 'INCOMPLETE'; resultCode = 'CONTROL'; exitCode = 1; }
+  return { layer: 'NATIVE_CHROMIUM_CONTROL', status, code: resultCode, exitCode, cancelled: status === 'EXPECTED_CANCEL', browserLaunches: guard?.effectiveCreationAttempted ? 1 : 0,
+    networkServers: fixture ? 1 : 0, capture: captureReport, artifacts, owner: { closed: !!physical?.closeSettled && physical.code === 'OK', environmentRestored: !!physical?.environmentRestored,
+      guardOK: !!guard?.restored && guard.code === 'OK' && guard.blockedAttempts === 0, processSettled: !!guard?.observedSettled, stdoutEof: !!guard?.stdoutEof, stderrEof: !!guard?.stderrEof,
+      httpClosed, sourceBound, receiptBound, emitted, observed, sharedUsable, injected, ready, stopObserved } };
+}
+const nativeControlSinks = () => ['console','weberror','requestfailed'];
+
+// A pending Promise alone does not keep Node alive. Keep this exact entry/receiver reachable until actual settlement.
+export async function retainPrivacyBrowserLifetime(work = new Promise(() => {})) {
+  const hold = setInterval(() => {}, 1000);
+  try { return await work; } finally { clearInterval(hold); }
+}
+
+// Direct FD-bound entry; only fixed control identities, never CLI-provided JS/executables/ports.
 async function privacyBrowserNodeEntry() {
   const output = new OriginalOutputCapture(8 * 1024 * 1024), protocol = process.stdout.write.bind(process.stdout), slots = [];
-  let receiver, config, input, messages = 0, code = null, fdClosed = false, outputSafe = false, status = 'INCOMPLETE', exitCode = 1;
+  let receiver, config, input, native, messages = 0, code = null, fdClosed = false, outputSafe = false, status = 'INCOMPLETE', exitCode = 1;
   const fail = value => { if (code === null) code = value; };
   for (const channel of ['stdout', 'stderr']) {
     const stream = process[channel], original = Object.getOwnPropertyDescriptor(stream, 'write');
@@ -416,11 +562,11 @@ async function privacyBrowserNodeEntry() {
         catch (error) { rejected = error instanceof Error && error.message === 'PRIVACY_BROWSER_ARTIFACT_OPTIONS'; }
         if (!rejected) { fail('INVALID_OPTIONS_MISSED'); throw new Error(); }
         status = 'EXPECTED_REJECTION';
-      } else status = 'NOT_IMPLEMENTED'; // Eight valid identities remain incomplete, not fabricated native rows.
+      } else { native = await nativePrivacyControl(config, receiver, output, protocol); status = native.status; exitCode = native.exitCode; }
     }
     await new Promise(resolve => setImmediate(resolve));
     if (messages !== 1 || !input.healthy()) fail('IPC');
-    if (config.scenario !== 'prebound-stop' && await receiver.stopped()) fail('UNEXPECTED_STOP');
+    if (config.scenario !== 'prebound-stop' && !native?.cancelled && await receiver.stopped()) fail('UNEXPECTED_STOP');
   } catch { fail(config ? 'CONTROL' : 'BOOTSTRAP'); }
   finally {
     if (process.connected) {
@@ -440,7 +586,9 @@ async function privacyBrowserNodeEntry() {
     if (fdClosed) ack('CLOSED'); // Real original receiver FD close completed BEFORE the acknowledgement.
     if (config) {
       if (code !== null || !fdClosed || !outputSafe) { status = 'INCOMPLETE'; exitCode = 1; }
-      const end = projectPrivacyBrowserControlEnd({ schema: 1, scope: privacyBrowserControlScope, layer: 'NODE_FD_TRANSPORT_ONLY', runId: config.runId,
+      const nativeFields = native ? { ...native } : null; if (nativeFields) { delete nativeFields.exitCode; if (code !== null) { nativeFields.status = 'INCOMPLETE'; nativeFields.code = code; nativeFields.cancelled = false; } }
+      const end = projectPrivacyBrowserControlEnd(nativeFields ? { schema: 1, scope: privacyBrowserControlScope, runId: config.runId, actorId: config.actorId, scenario: config.scenario,
+        ...nativeFields, outputSafe, fdClosed } : { schema: 1, scope: privacyBrowserControlScope, layer: 'NODE_FD_TRANSPORT_ONLY', runId: config.runId,
         actorId: config.actorId, scenario: config.scenario, status, code: code ?? (status === 'EXPECTED_STOP' ? 'PREBOUND_STOP' : status === 'EXPECTED_REJECTION' ? 'INVALID_OPTIONS' : 'NOT_IMPLEMENTED'),
         cancelled: status === 'EXPECTED_STOP', browserLaunches: 0, networkServers: 0, capture: null, artifacts: null, outputSafe, fdClosed });
       protocol('CRM_QA_PRIVACY_BROWSER_END ' + JSON.stringify(end) + '\n');
@@ -449,5 +597,5 @@ async function privacyBrowserNodeEntry() {
   return exitCode;
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  void privacyBrowserNodeEntry().then(code => { process.exitCode = code; }, () => { process.exitCode = 1; });
+  void retainPrivacyBrowserLifetime(privacyBrowserNodeEntry()).then(code => { process.exitCode = code; }, () => { process.exitCode = 1; });
 }

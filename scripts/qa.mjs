@@ -724,6 +724,11 @@ async function e2eRun(processes, config, directory, real) {
   }
 }
 export async function main(args = process.argv.slice(2)) {
+  if (args[0] === 'privacy-browser-controls') {
+    if (args.length !== 1) throw new Error('privacy-browser-controls accepts no arguments or flags');
+    const { runPrivacyBrowserControls } = await import('./qa-privacy-browser.mjs');
+    return runPrivacyBrowserControls(); // Dedicated gate, never legacy unhold/frontend/e2e/all.
+  }
   if (PROCESS_RUNNERS_PAUSED) throw Object.assign(new Error('P0 safety review required; no real runner or cleanup started'), { code: 'PROCESS_SAFETY_REVIEW_REQUIRED' });
   const config = options([...args]);
   if (config.command === 'privacy-frontend') {
