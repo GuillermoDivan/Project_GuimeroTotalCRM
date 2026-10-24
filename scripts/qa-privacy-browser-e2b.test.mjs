@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import net from 'node:net';
+import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, openPrivacyBrowserChannel } from './qa-privacy-browser-e2b-worker.mjs';
+import { privateFrames } from './qa-business-browser-child.mjs';
 
-// Transparent Node protocol/C2 fakes only. No Java, broker, TCP, browser, app or real credential claim.
+// A4 section uses Node protocol/C2 fakes. A5 REAL Node TCP controls are labelled below; no Java/app/real credentials.
 const values = Object.freeze({ email: 'remember-user@example.invalid', password: 'Remember-fixture!+/#', body: 'Remember private body ñ',
   access: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJyZW1lbWJlciJ9.c2ludGhldGljLXNpZ25hdHVyZQ',
   refresh: '9wRn4gT_v3rC5ZsX2nL6yQK8hE1oI0pB', verification: '26c02ffe-32c6-499f-a738-31f3e86e346c' });
@@ -189,4 +192,181 @@ test('request sequence is bounded at 256 independently of C3 value deduplication
   assert.ok(cap.status().seq === 256 && cap.status().counts.EMAIL === 256 && source.capture.secretSummary().values === 1, 'REMEMBER_REQUEST_COUNTS_DEDUPED');
   await rejected(() => cap.remember('email', values.email));
   assert.ok(fake.state.sends === 256 && !cap.status().complete, 'REMEMBER_SEQUENCE_OVERFLOW_SENT');
+});
+
+// A5 REAL Node TCP transport when QA runs this bundle; peer below simulates Java protocol, never Java/app ownership.
+const packet = value => { const bytes = Buffer.from(JSON.stringify(value)), head = Buffer.alloc(4); head.writeUInt32BE(bytes.length); return Buffer.concat([head, bytes]); };
+const channelRejected = async work => { let error; try { await work(); } catch (failure) { error = failure; }
+  assert.ok(fixed(error, 'PRIVACY_BROWSER_CHANNEL_INVALID'), 'CHANNEL_FAILURE_NOT_FIXED'); };
+async function withPeer(mode, action) {
+  const peers = new Set(), closed = new Set(), joins = [], jobs = [], registered = deferred();
+  const stats = { registrations: 0, terminals: 0, auth: 0, listenerClosed: false, registered: registered.promise };
+  const server = net.createServer({ allowHalfOpen: true }, peer => {
+    peers.add(peer); joins.push(new Promise(resolve => peer.once('close', () => { closed.add(peer); resolve(); })));
+    peer.on('error', () => {}); peer.on('end', () => { if (mode !== 'no-terminal-eof' && !peer.writableEnded) peer.end(); });
+    if (mode === 'reset') { peer.destroy(); return; }
+    const frames = privateFrames(peer), counts = Object.fromEntries(keys.map(key => [key, 0]));
+    jobs.push((async () => {
+      for (;;) {
+        const request = await frames.next(500);
+        assert.ok(Object.keys(binding()).every(key => request[key] === binding()[key]), 'NODE_PEER_BINDING_MISMATCH');
+        if (Object.keys(request).length === 5) { stats.auth++; await frames.send({ schema: 1, ok: true }); continue; }
+        if (request.op === 'register-known') {
+          stats.registrations++; registered.resolve(); counts[request.kind]++;
+          if (mode === 'unexpected-eof') { peer.end(); return; }
+          if (mode === 'no-register-ack') continue;
+          if (mode === 'oversize') { peer.write(Buffer.from([0,0,16,1])); continue; }
+          const ack = { schema: 1, ok: true, seq: request.seq, kind: request.kind, counts: { ...counts } };
+          if (mode === 'bad-count') ack.counts[request.kind]++;
+          const bytes = packet(ack);
+          if (mode === 'idle-ack') stats.unsolicited = () => peer.write(bytes);
+          if (mode === 'duplicate-register') peer.write(Buffer.concat([bytes, bytes]));
+          else if (mode === 'trailing-partial') peer.write(Buffer.concat([bytes, Buffer.from([0,0])]));
+          else if (mode === 'partial') { peer.write(bytes.subarray(0,2)); await new Promise(resolve => setImmediate(resolve)); peer.write(bytes.subarray(2)); }
+          else peer.write(bytes);
+          continue;
+        }
+        assert.ok(request.op === 'browser-closed' && Object.keys(request).length === 7, 'NODE_PEER_UNCLOSED_TERMINAL'); stats.terminals++;
+        if (mode === 'no-terminal-ack') continue;
+        const ack = { schema: 1, ok: true, caseId: mode === 'bad-terminal' ? 'FOREIGN' : request.caseId, closed: true };
+        if (mode === 'duplicate-terminal') peer.write(Buffer.concat([packet(ack), packet(ack)])); else await frames.send(ack);
+        if (mode !== 'no-terminal-eof') peer.end(); return;
+      }
+    })().catch(error => { if (error?.code === 'ERR_ASSERTION') stats.assertionFailed = true; peer.destroy(); }));
+  });
+  server.on('error', () => {});
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  let channel, client, clientClosed;
+  const open = (extra = {}) => channel = openPrivacyBrowserChannel({ binding: binding(), flow: 'AUTH_MAIL', port: server.address().port,
+    admitPeer: async () => true, afterBrowserClosed: async () => true, observationMs: 150, ...extra }, {
+    createConnection(options) { client = net.createConnection(options); clientClosed = new Promise(resolve => client.once('close', resolve)); return client; },
+  });
+  try { await action({ open, stats, client: () => client }); }
+  finally {
+    if (channel) await channel.close(); if (clientClosed) await clientClosed;
+    for (const peer of peers) if (!closed.has(peer)) peer.destroy();
+    await Promise.all(joins); await Promise.all(jobs);
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())); stats.listenerClosed = true;
+    assert.ok(closed.size === peers.size && !server.listening && !stats.assertionFailed
+      && (!channel || !channel.summary().socketObserved || channel.summary().socketClosed), 'NODE_TCP_FIXTURE_CLEANUP_UNVERIFIED');
+  }
+}
+
+test('A5 privateFrames snapshot exposes actual queue buffer EOF and pending read without changing legacy healthy semantics', async () => {
+  const stream = new PassThrough(), frames = privateFrames(stream), initial = frames.sourceStatus();
+  assert.ok(Object.isFrozen(initial) && Object.keys(initial).sort().join() === 'bufferedBytes,ended,failed,pendingRead,queuedCount,schema', 'FRAMER_SNAPSHOT_OPEN_FIELDS');
+  stream.write(packet({ ok: true })); assert.ok(frames.sourceStatus().queuedCount === 1 && frames.healthy(), 'FRAMER_LEGACY_QUEUE_SEMANTICS_CHANGED');
+  await frames.next(100); const waiting = frames.next(100); assert.ok(frames.sourceStatus().pendingRead, 'FRAMER_PENDING_NOT_OBSERVED');
+  const bytes = packet({ ok: true }); stream.write(bytes.subarray(0,2));
+  assert.ok(frames.sourceStatus().bufferedBytes === 2, 'FRAMER_PARTIAL_BUFFER_NOT_OBSERVED'); stream.write(bytes.subarray(2)); await waiting;
+  await new Promise(resolve => { stream.once('end', resolve); stream.end(); });
+  assert.ok(frames.sourceStatus().ended && frames.healthy(), 'FRAMER_LEGACY_EOF_SEMANTICS_CHANGED');
+});
+
+test('A5 REAL Node peer transfers six typed registrations, C2 positive or negative, terminal ACK and all original socket barriers', async () => {
+  for (const positive of [false, true]) await withPeer('normal', async ({ open, stats }) => {
+    const source = sourceFixture(positive); let remember;
+    const owner = open({ afterBrowserClosed: async () => source.closes() === 1 && remember.status().complete });
+    assert.ok(JSON.stringify(owner) === '{}' && !owner.summary().attempted, 'CHANNEL_CREATED_BEFORE_CAPABILITY'); await owner.ready;
+    const wire = owner.wire(); assert.ok(Object.keys(wire).sort().join() === 'healthy,next,send', 'CHANNEL_FRAMER_STATUS_EXPOSED_TO_REMEMBER');
+    await wire.send(binding()); const auth = await wire.next(5000); assert.ok(auth.schema === 1 && auth.ok === true, 'NODE_FAKE_PEER_SETUP_ACK');
+    remember = createPrivacyBrowserRemember({ wire, capture: source.capture, binding: binding(), flow: 'AUTH_MAIL' });
+    await all(remember); await source.close(); remember.seal();
+    const first = owner.finish(), second = owner.finish(); assert.ok(first === second, 'CHANNEL_FINISH_NOT_UNIFIED'); await first;
+    const s = owner.summary();
+    assert.ok(s.complete && s.connected && s.writeFinished && s.peerEnded && s.socketClosed && !s.hadError && s.terminalAck
+      && s.source.ended && !s.source.failed && s.source.queuedCount === 0 && s.source.bufferedBytes === 0 && !s.source.pendingRead
+      && remember.status().complete && stats.registrations === 6 && stats.terminals === 1 && stats.auth === 1, 'CHANNEL_PHYSICAL_FINISH_NOT_PROVEN');
+    assert.ok(source.capture.evaluate().state === (positive ? 'LEAK' : 'CLEAN') && !('authenticated' in s) && !('port' in s), 'CHANNEL_NODE_PROOF_RELABELLED_JAVA_OR_E2B');
+  });
+});
+
+test('A5 REAL peer duplicate ACK partial extras EOF bad count and oversized frames fail; terminal errors or absent EOF never become complete', async () => {
+  for (const mode of ['duplicate-register','trailing-partial','unexpected-eof','bad-count','oversize','idle-ack','no-terminal-ack','no-terminal-eof','bad-terminal','duplicate-terminal','reset']) {
+    await withPeer(mode, async ({ open, stats, client }) => {
+      const owner = open();
+      if (mode === 'reset') { try { await owner.ready; } catch { /* Ready may precede the real peer reset. */ } await owner.close(); assert.ok(!owner.summary().complete, 'CHANNEL_RESET_ACCEPTED'); return; }
+      await owner.ready;
+      const source = sourceFixture(), remember = createPrivacyBrowserRemember({ wire: owner.wire(), capture: source.capture, binding: binding(), flow: 'AUTH_MAIL' });
+      if (mode === 'idle-ack') {
+        await remember.remember('email', values.email); const closed = new Promise(resolve => client().once('close', resolve)); stats.unsolicited(); await closed;
+        assert.ok(owner.summary().code === 'SOURCE' && remember.status().code === 'INVALID' && stats.terminals === 0, 'CHANNEL_IDLE_ACK_NOT_REJECTED'); return;
+      }
+      if (['duplicate-register','trailing-partial','unexpected-eof','bad-count','oversize'].includes(mode)) {
+        await rejected(() => remember.remember('email', values.email)); await owner.close();
+        assert.ok(!remember.status().complete && !owner.summary().complete && stats.terminals === 0, 'CHANNEL_BAD_ACK_ACCEPTED_OR_TERMINAL_SENT');
+      } else {
+        await all(remember); await source.close(); remember.seal(); await channelRejected(() => owner.finish());
+        assert.ok(!owner.summary().complete && stats.terminals === 1, 'CHANNEL_BAD_TERMINAL_ACCEPTED');
+      }
+    });
+  }
+});
+
+test('A5 afterBrowserClosed false and an in-flight registration both prevent any terminal send on REAL own sockets', async () => {
+  await withPeer('normal', async ({ open, stats }) => { const owner = open({ afterBrowserClosed: async () => false }); await owner.ready;
+    await channelRejected(() => owner.finish()); assert.ok(stats.terminals === 0 && !owner.summary().terminalAck, 'CHANNEL_BROWSER_GATE_IGNORED'); });
+  await withPeer('no-register-ack', async ({ open, stats }) => {
+    const owner = open(); await owner.ready; const source = sourceFixture(), remember = createPrivacyBrowserRemember({ wire: owner.wire(), capture: source.capture, binding: binding(), flow: 'AUTH_MAIL' });
+    const pending = remember.remember('email', values.email).then(() => false, error => fixed(error)); await stats.registered;
+    await channelRejected(() => owner.finish()); assert.ok(await pending && stats.terminals === 0, 'CHANNEL_FINISH_DURING_TRANSACTION');
+  });
+});
+
+test('A5 REAL fragmented ACKs are valid in-flight, clean expected EOF preserves sealed registration, and late errors revoke current completion', async () => {
+  await withPeer('partial', async ({ open, client }) => {
+    const source = sourceFixture(), owner = open({ observationMs: 500 }); await owner.ready;
+    const remember = createPrivacyBrowserRemember({ wire: owner.wire(), capture: source.capture, binding: binding(), flow: 'AUTH_MAIL' });
+    await all(remember); await source.close(); remember.seal(); await owner.finish();
+    assert.ok(owner.summary().complete && remember.status().complete, 'CHANNEL_PARTIAL_OR_EXPECTED_EOF_INVALIDATED_SEAL');
+    client().emit('error', new Error('synthetic-late-private-channel'));
+    assert.ok(!owner.summary().complete && !remember.status().complete && owner.summary().hadError, 'CHANNEL_CACHED_CLEAN_AFTER_LATE_ERROR');
+  });
+});
+
+function socketFake(fault) {
+  const socket = new EventEmitter(); socket.writableEnded = false; socket.destroyed = false; const on = socket.on;
+  let thrown = false;
+  socket.on = function(event, listener) { if (!thrown && event === fault) { thrown = true; throw new Error('synthetic-observer-install'); } return on.call(this, event, listener); };
+  socket.end = () => { socket.writableEnded = true; queueMicrotask(() => socket.emit('finish')); return socket; };
+  socket.destroy = () => { socket.destroyed = true; queueMicrotask(() => socket.emit('close', false)); return socket; };
+  socket.write = (_bytes, done) => { done?.(); return true; }; return socket;
+}
+const channelOptions = extra => ({ binding: binding(), flow: 'AUTH_MAIL', port: 45123, admitPeer: async () => true, afterBrowserClosed: async () => true, observationMs: 20, ...extra });
+
+test('A5 admission reference precedes any factory; denial early cancellation and malformed config are zero-attempt, factory throw remains UNKNOWN', async () => {
+  let calls = 0, gates = 0;
+  const denied = openPrivacyBrowserChannel(channelOptions({ admitPeer: async () => { gates++; return false; } }), { createConnection() { calls++; return socketFake(); } });
+  assert.ok(gates === 0 && calls === 0 && JSON.stringify(denied) === '{}', 'CHANNEL_GATE_BEFORE_CAPABILITY'); await channelRejected(() => denied.ready);
+  assert.ok(gates === 1 && calls === 0 && !denied.summary().attempted, 'CHANNEL_NETWORK_AFTER_DENIED_GATE');
+  let liveGates = 0; const socket = socketFake();
+  const revoked = openPrivacyBrowserChannel(channelOptions({ admitPeer: async () => ++liveGates === 1 }), {
+    createConnection() { queueMicrotask(() => socket.emit('connect')); return socket; },
+  });
+  await channelRejected(() => revoked.ready);
+  assert.ok(liveGates === 2 && revoked.summary().connected && revoked.summary().socketClosed && !revoked.summary().complete, 'CHANNEL_GATE_NOT_RECHECKED_AFTER_CONNECT');
+  const gate = deferred(), early = openPrivacyBrowserChannel(channelOptions({ admitPeer: () => gate.promise }), { createConnection() { calls++; return socketFake(); } });
+  await early.close(); gate.resolve(true); await channelRejected(() => early.ready); assert.ok(calls === 0 && !early.summary().attempted, 'CHANNEL_CREATE_AFTER_CLOSE');
+  const unknown = openPrivacyBrowserChannel(channelOptions(), { createConnection() { calls++; throw new Error('synthetic-private-creation'); } });
+  await channelRejected(() => unknown.ready); await unknown.close();
+  assert.ok(calls === 1 && unknown.summary().creationUnknown && unknown.summary().pending && !unknown.summary().socketClosed, 'CHANNEL_THROW_FABRICATED_ZERO_EFFECT');
+  let accepted = false; try { openPrivacyBrowserChannel(channelOptions({ admitPeer: true })); accepted = true; } catch { /* Data is not the peer capability. */ }
+  assert.ok(!accepted, 'CHANNEL_JSON_GATE_GRANTED_AUTHORITY');
+});
+
+test('A5 observer install failures retain the exact fake socket, attempt other observers and never manufacture EOF or close on timeout', async () => {
+  for (const fault of ['connect','data','close']) {
+    const socket = socketFake(fault); let same = false;
+    const owner = openPrivacyBrowserChannel(channelOptions(), { createConnection(options) { same = options.host === '127.0.0.1' && options.allowHalfOpen === true; return socket; } });
+    await channelRejected(() => owner.ready); await owner.close(); const s = owner.summary();
+    assert.ok(same && s.socketObserved && s.code === 'OBSERVER' && socket.destroyed && !s.peerEnded && !s.complete
+      && s.socketClosed === (fault !== 'close'), 'CHANNEL_OBSERVER_ROLLBACK_OR_FALSE_EOF');
+  }
+});
+
+test('A5 close cleanup of REAL socket is independent and never substitutes terminal ACK or after-browser proof', async () => {
+  await withPeer('normal', async ({ open, stats }) => {
+    const owner = open(); await owner.ready; const first = owner.close(); assert.ok(first === owner.close(), 'CHANNEL_CLOSE_NOT_UNIFIED'); await first;
+    assert.ok(owner.summary().socketClosed && !owner.summary().terminalAck && !owner.summary().complete && stats.terminals === 0, 'CHANNEL_EARLY_CLOSE_BECAME_FINISH');
+  });
 });

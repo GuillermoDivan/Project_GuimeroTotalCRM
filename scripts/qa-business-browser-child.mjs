@@ -55,6 +55,7 @@ export function privateFrames(stream) {
       if(failed||ended||pending){reject(new Error('BUSINESS_PRIVATE_CHANNEL_STATE'));return;}const deadline=setTimeout(()=>{pending=null;reject(new Error('BUSINESS_PRIVATE_CHANNEL_TIMEOUT'));},timeout);
       pending={resolve:value=>{clearTimeout(deadline);resolve(value);},reject:error=>{clearTimeout(deadline);reject(error);}};
     }), healthy:()=>!failed&&!buffer.length,
+    sourceStatus:()=>Object.freeze({schema:1,ended,failed,queuedCount:queued.length,bufferedBytes:buffer.length,pendingRead:!!pending}),
   };
 }
 export async function startBusinessBrowserChild({controller,directory,env,run,operation,resource,caseId,controlMode='NONE'}) {
