@@ -9,6 +9,11 @@ import { mkdir, lstat, realpath, opendir } from 'node:fs/promises';
 import { samePhysicalPath } from './qa-path-identity.mjs';
 import { requireProcessEffectsActive } from './qa-process-effects.mjs';
 import { PrivacyBrowserCapture, assertPrivacyArtifactOptions } from './qa-privacy-browser-capture.mjs';
+import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
+import { fileURLToPath } from 'node:url';
+import { openControlReceiver } from './qa-process-effects.mjs';
+import { privateMessages } from './qa-business-browser-child.mjs';
+import { projectPrivacyBrowserBootstrap, projectPrivacyBrowserControlEnd, privacyBrowserCanaries, privacyBrowserControlScope } from './qa-privacy-browser.mjs';
 
 const activeGuards = new WeakSet();
 const fileCapabilities = new WeakSet(), browserFileClaims = new WeakSet();
@@ -371,4 +376,78 @@ export function openOwnedPrivacyBrowser(config, dependencies = {}) {
     }, summary };
   Object.defineProperty(capability, 'ready', { value: ready, enumerable: false });
   return Object.freeze(capability);
+}
+
+// Direct Node-FD entry ONLY. N3b deliberately implements no receipt/actor-FS/browser/control-matrix body.
+async function privacyBrowserNodeEntry() {
+  const output = new OriginalOutputCapture(8 * 1024 * 1024), protocol = process.stdout.write.bind(process.stdout), slots = [];
+  let receiver, config, input, messages = 0, code = null, fdClosed = false, outputSafe = false, status = 'INCOMPLETE', exitCode = 1;
+  const fail = value => { if (code === null) code = value; };
+  for (const channel of ['stdout', 'stderr']) {
+    const stream = process[channel], original = Object.getOwnPropertyDescriptor(stream, 'write');
+    const write = function(value, encoding, callback) {
+      try { output.write(channel, Buffer.isBuffer(value) ? value : Buffer.from(value, typeof encoding === 'string' ? encoding : 'utf8')); } catch { fail('OUTPUT'); }
+      const done = typeof encoding === 'function' ? encoding : callback; if (done) queueMicrotask(done); return !output.failed;
+    };
+    slots.push({ stream, original, write }); Object.defineProperty(stream, 'write', { value: write, configurable: true, writable: true });
+  }
+  const countMessage = () => { if (++messages !== 1) fail('IPC'); };
+  process.on('message', countMessage); input = privateMessages(process); // BEFORE BOUND or waiting for bootstrap.
+  const ack = phase => protocol(`CRM_QA_CONTROL run=${process.env.CRM_QA_RUN_ID} resource=${process.env.CRM_QA_CONTROL_RESOURCE} controlHash=${receiver.controlHash} receiver=${process.pid} phase=${phase}\n`);
+  try {
+    if (process.argv.length !== 2 || Number(process.versions.node.split('.')[0]) !== 24 || !process.connected
+        || process.env.CRM_QA_CHECKOUT_ROOT !== await realpath(root) || await realpath(process.cwd()) !== await realpath(root)) throw new Error();
+    receiver = await openControlReceiver(process.env.CRM_QA_STOP_FILE, process.env.CRM_QA_RUN_ID, process.env.CRM_QA_CONTROL_RESOURCE, process.env.CRM_QA_CONTROL_HASH, owned);
+    ack('BOUND');
+    config = projectPrivacyBrowserBootstrap(await input.next(5000));
+    if (config.runId !== process.env.CRM_QA_RUN_ID) { fail('CONTROL'); throw new Error(); }
+    const stopped = await receiver.stopped();
+    if (config.scenario === 'prebound-stop') {
+      if (!stopped) { fail('CONTROL'); throw new Error(); }
+      status = 'EXPECTED_STOP'; exitCode = 130;
+    } else {
+      if (stopped || !await receiver.bootstrapAllowed()) { fail('UNEXPECTED_STOP'); throw new Error(); }
+      if (config.scenario === 'invalid-config') {
+        const actorDir = path.join(root, 'reports', 'privacy-browser', config.runId, 'actor-' + config.actorId); // Derive only; NEVER mkdir here.
+        const launch = { executablePath: 'not-launched', headless: true, artifactsDir: path.join(actorDir, 'artifacts'), host: '127.0.0.1', port: 0, env: {}, args: [] };
+        const context = { baseURL: 'http://127.0.0.1:1', acceptDownloads: false, serviceWorkers: 'block' };
+        assertPrivacyArtifactOptions(launch, context); let rejected = false;
+        try { assertPrivacyArtifactOptions({ ...launch, recordVideo: false }, context); }
+        catch (error) { rejected = error instanceof Error && error.message === 'PRIVACY_BROWSER_ARTIFACT_OPTIONS'; }
+        if (!rejected) { fail('INVALID_OPTIONS_MISSED'); throw new Error(); }
+        status = 'EXPECTED_REJECTION';
+      } else status = 'NOT_IMPLEMENTED'; // Eight valid identities remain incomplete, not fabricated native rows.
+    }
+    await new Promise(resolve => setImmediate(resolve));
+    if (messages !== 1 || !input.healthy()) fail('IPC');
+    if (config.scenario !== 'prebound-stop' && await receiver.stopped()) fail('UNEXPECTED_STOP');
+  } catch { fail(config ? 'CONTROL' : 'BOOTSTRAP'); }
+  finally {
+    if (process.connected) {
+      const disconnected = new Promise(resolve => process.once('disconnect', resolve));
+      try { process.disconnect(); await disconnected; } catch { fail('IPC'); }
+    }
+    if (messages !== 1 || !input.healthy()) fail('IPC'); process.off('message', countMessage);
+    if (receiver) { try { await receiver.close(); fdClosed = true; } catch { fail('FD_CLOSE'); } }
+    try {
+      for (const slot of slots) if (slot.stream.write !== slot.write) throw new Error();
+      output.end('stdout'); output.end('stderr'); if (!output.verified()) throw new Error();
+      if (config) for (const channel of ['stdout', 'stderr']) { const text = output.text(channel);
+        for (const value of [config.nonce, ...Object.values(privacyBrowserCanaries(config.nonce))]) for (const variant of knownSecretVariants(value)) if (text.includes(variant)) throw new Error(); }
+      outputSafe = true;
+    } catch { fail('OUTPUT'); }
+    for (const slot of slots) { if (slot.stream.write === slot.write) { if (slot.original) Object.defineProperty(slot.stream, 'write', slot.original); else delete slot.stream.write; } }
+    if (fdClosed) ack('CLOSED'); // Real original receiver FD close completed BEFORE the acknowledgement.
+    if (config) {
+      if (code !== null || !fdClosed || !outputSafe) { status = 'INCOMPLETE'; exitCode = 1; }
+      const end = projectPrivacyBrowserControlEnd({ schema: 1, scope: privacyBrowserControlScope, layer: 'NODE_FD_TRANSPORT_ONLY', runId: config.runId,
+        actorId: config.actorId, scenario: config.scenario, status, code: code ?? (status === 'EXPECTED_STOP' ? 'PREBOUND_STOP' : status === 'EXPECTED_REJECTION' ? 'INVALID_OPTIONS' : 'NOT_IMPLEMENTED'),
+        cancelled: status === 'EXPECTED_STOP', browserLaunches: 0, networkServers: 0, capture: null, artifacts: null, outputSafe, fdClosed });
+      protocol('CRM_QA_PRIVACY_BROWSER_END ' + JSON.stringify(end) + '\n');
+    }
+  }
+  return exitCode;
+}
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  void privacyBrowserNodeEntry().then(code => { process.exitCode = code; }, () => { process.exitCode = 1; });
 }

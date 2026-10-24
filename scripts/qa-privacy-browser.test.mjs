@@ -2,13 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { OriginalOutputCapture, owned, root, cache, shaFile } from './qa-runtime.mjs';
+import { OriginalOutputCapture, owned, root, cache, shaFile, environment } from './qa-runtime.mjs';
 import { installPrivacyBrowserNativeGuard, preparePrivacyBrowserFiles, openOwnedPrivacyBrowser } from './qa-privacy-browser-child.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdir, lstat, realpath, open, rename, symlink, link, rm } from 'node:fs/promises';
 import { samePhysicalPath } from './qa-path-identity.mjs';
-import { privacyBrowserControlScope, privacyBrowserControls, projectPrivacyBrowserBootstrap, privacyBrowserCanaries } from './qa-privacy-browser.mjs';
+import { privacyBrowserControlScope, privacyBrowserControls, projectPrivacyBrowserBootstrap, privacyBrowserCanaries, projectPrivacyBrowserControlEnd, startPrivacyBrowserControlActor } from './qa-privacy-browser.mjs';
+import { DirectResources } from './qa-process-effects.mjs';
+import { privateMessages } from './qa-business-browser-child.mjs';
 
 // Native modules/process/streams below are explicit Node fakes. No real spawn, Worker, signal or browser.
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -569,4 +571,161 @@ test('N3a canaries have exactly six finite fictitious RAM-only classes and inval
     assert.ok(error instanceof Error && error.message === 'PRIVACY_BROWSER_CANARIES_INVALID' && error.cause === undefined, 'BOOTSTRAP_CANARY_REJECTION');
   }
   assert.ok(!touched, 'BOOTSTRAP_CANARY_COERCED');
+});
+
+const earlyEnd = (bootstrap, overrides = {}) => ({ schema: 1, scope: privacyBrowserControlScope, layer: 'NODE_FD_TRANSPORT_ONLY',
+  runId: bootstrap.runId, actorId: bootstrap.actorId, scenario: bootstrap.scenario,
+  status: bootstrap.scenario === 'prebound-stop' ? 'EXPECTED_STOP' : bootstrap.scenario === 'invalid-config' ? 'EXPECTED_REJECTION' : 'NOT_IMPLEMENTED',
+  code: bootstrap.scenario === 'prebound-stop' ? 'PREBOUND_STOP' : bootstrap.scenario === 'invalid-config' ? 'INVALID_OPTIONS' : 'NOT_IMPLEMENTED',
+  cancelled: bootstrap.scenario === 'prebound-stop', browserLaunches: 0, networkServers: 0, capture: null, artifacts: null, outputSafe: true, fdClosed: true, ...overrides });
+async function withControlRun(action) {
+  let directory, identity, actor;
+  try {
+    const base = path.join(root, 'reports', 'privacy-browser'); await owned(base);
+    for (const location of [path.join(root, 'reports'), base]) { try { await mkdir(location); } catch (error) { if (error.code !== 'EEXIST') throw error; } }
+    const runId = new Date().toISOString().replace(/\D/g, '') + '-' + randomUUID(); directory = path.join(base, runId);
+    await mkdir(directory); identity = await lstat(directory, { bigint: true });
+    assert.ok(identity.isDirectory() && !identity.isSymbolicLink() && samePhysicalPath(directory, await realpath(directory)), 'CONTROL_TEST_RUN_IDENTITY');
+    await action({ directory, runId, track: value => { actor = value; } });
+  } catch (error) { if (error.code === 'ERR_ASSERTION') throw error; throw new Error('PRIVACY_BROWSER_CONTROL_TEST_IO'); }
+  finally {
+    if (actor) { await actor.close(); await actor.dispose(); assert.ok(actor.evidence().disposed, 'CONTROL_TEST_NOT_DISPOSED'); }
+    if (identity) { try { const current = await lstat(directory, { bigint: true });
+      if (current.isSymbolicLink() || !current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino || !samePhysicalPath(directory, await realpath(directory))) throw new Error();
+      await rm(directory, { recursive: true, force: false });
+    } catch { throw new Error('CONTROL_TEST_CLEANUP_UNVERIFIED'); } }
+  }
+}
+
+test('N3b END projection is finite, layer-specific and never labels null browser evidence CLEAN', () => {
+  for (const scenario of privacyBrowserControls) {
+    const input = earlyEnd({ ...bootstrapData(), scenario }), result = projectPrivacyBrowserControlEnd(input);
+    assert.ok(Object.isFrozen(result) && result.capture === null && result.artifacts === null && result.browserLaunches === 0
+      && result.networkServers === 0 && result.layer === 'NODE_FD_TRANSPORT_ONLY' && !('passed' in result), 'CONTROL_END_BROWSER_AUTHORITY');
+  }
+  const valid = earlyEnd({ ...bootstrapData(), scenario: 'invalid-config' });
+  for (const input of [{ ...valid, scope: 'E2B' }, { ...valid, capture: { state: 'CLEAN' } }, { ...valid, fdClosed: false }, { ...valid, status: 'PASS' },
+    { ...valid, browserLaunches: NaN }, { ...valid, code: 'synthetic-private-message' }, { ...valid, pid: 123 }, { ...valid, status: 'EXPECTED_STOP', code: 'PREBOUND_STOP', cancelled: true }]) {
+    let error; try { projectPrivacyBrowserControlEnd(input); } catch (failure) { error = failure; }
+    assert.ok(error instanceof Error && error.message === 'PRIVACY_BROWSER_END_INVALID' && error.cause === undefined, 'CONTROL_END_OPEN_OR_WRONG_OUTCOME');
+  }
+});
+
+test('N3b invalid bootstrap is rejected before even prepare or a fake Node launch', async () => {
+  let effects = 0; const controller = { prepare() { effects++; }, launch() { effects++; } };
+  let error; try { await startPrivacyBrowserControlActor({ controller, directory: 'synthetic', env: {}, bootstrap: { ...bootstrapData(), executable: 'forbidden' } }); } catch (failure) { error = failure; }
+  assert.ok(error?.message === 'PRIVACY_BROWSER_BOOTSTRAP_INVALID' && effects === 0, 'CONTROL_BOOTSTRAP_AFTER_EFFECT');
+});
+
+test('Node-FD REAL early controls bind the original control FD, close and EOF then dispose without actor files or Chrome', async () => {
+  for (const scenario of ['prebound-stop', 'invalid-config']) await withControlRun(async ({ directory, runId, track }) => {
+    const controller = new DirectResources({ runId, guard: owned, checkoutRoot: root });
+    const bootstrap = { ...bootstrapData(), runId, actorId: randomUUID(), scenario };
+    const actor = await startPrivacyBrowserControlActor({ controller, directory, env: environment(undefined, runId), bootstrap }); track(actor);
+    const result = await actor.done; await actor.dispose(); const resource = controller.summary().resources[0];
+    assert.ok(result.transportComplete && result.expectedEarlyOutcome && result.disposed && result.exitCode === (scenario === 'prebound-stop' ? 130 : 1)
+      && resource.verified && resource.bindings === 1 && resource.closures === 1 && resource.disposed, 'CONTROL_REAL_FD_TRANSPORT');
+    assert.ok(result.end.fdClosed && result.end.outputSafe && result.end.capture === null && result.end.artifacts === null
+      && result.end.browserLaunches === 0 && result.end.networkServers === 0 && JSON.stringify(actor) === '{}', 'CONTROL_ZERO_BROWSER_MISCLASSIFIED');
+    let absent = false; try { await lstat(path.join(directory, 'actor-' + bootstrap.actorId)); } catch (error) { absent = error.code === 'ENOENT'; }
+    assert.ok(absent, 'CONTROL_EARLY_CREATED_BROWSER_ACTOR');
+  });
+});
+
+test('private IPC is bounded and rejects oversize, queued extras and receive timeout without native process effects', async () => {
+  const endpoint = () => Object.assign(new EventEmitter(), { connected: true, send(_value, done) { done(); }, disconnect() { this.connected = false; this.emit('disconnect'); } });
+  const oversized = endpoint(), invalid = privateMessages(oversized), waiting = invalid.next(5);
+  oversized.emit('message', { material: 'x'.repeat(4097) }); let rejected = false;
+  try { await waiting; } catch (error) { rejected = error.message === 'BUSINESS_PRIVATE_MESSAGE_REJECTED'; }
+  assert.ok(rejected && !oversized.connected && !invalid.healthy(), 'CONTROL_IPC_OVERSIZE');
+  const queued = endpoint(), queue = privateMessages(queued); for (let count = 0; count < 3; count++) queued.emit('message', { schema: 1 });
+  assert.ok(!queue.healthy() && !queued.connected, 'CONTROL_IPC_EXTRA_QUEUE');
+  const idle = endpoint(); let timed = false; try { await privateMessages(idle).next(1); } catch (error) { timed = error.message === 'BUSINESS_PRIVATE_CHANNEL_TIMEOUT'; }
+  assert.ok(timed, 'CONTROL_IPC_RECEIVE_TIMEOUT'); idle.disconnect();
+});
+
+class FakeControlController extends DirectResources {
+  constructor(runId, mode) { super({ runId, guard: owned, checkoutRoot: root }); this.mode = mode; this.kills = 0; }
+  async launch(capability, _create, install) {
+    return super.launch(capability, () => {
+      const child = Object.assign(new EventEmitter(), { pid: 31337, connected: true, stdout: new PassThrough(), stderr: new PassThrough() });
+      this.child = child;
+      child.kill = () => { this.kills++; throw new Error('FAKE_SIGNAL_NOT_ALLOWED'); };
+      child.disconnect = () => { child.connected = false; child.emit('disconnect'); };
+      child.send = (bootstrap, done) => {
+        if (this.mode === 'send-timeout') { done(new Error('synthetic-send-timeout')); return; }
+        if (this.mode.startsWith('install-')) { done(); return; } // Tests retain the live fake prefix until explicit close/EOF.
+        done(); const control = this.binding(capability);
+        queueMicrotask(() => {
+          const ack = phase => `CRM_QA_CONTROL run=${bootstrap.runId} resource=${control.CRM_QA_CONTROL_RESOURCE} controlHash=${control.CRM_QA_CONTROL_HASH} receiver=${child.pid} phase=${phase}\n`;
+          child.stdout.write(ack('BOUND'));
+          if (this.mode === 'unknown') child.stdout.write('SYNTHETIC_UNKNOWN_PROTOCOL\n');
+          if (this.mode === 'utf8') child.stdout.write(Buffer.from([0xc3, 0x28]));
+          if (this.mode === 'overflow') child.stdout.write(Buffer.alloc(8 * 1024 * 1024 + 1));
+          if (this.mode === 'early-close') { child.stdout.emit('close'); return; }
+          if (this.mode !== 'missing-closed') child.stdout.write(ack('CLOSED'));
+          child.stdout.write('CRM_QA_PRIVACY_BROWSER_END ' + JSON.stringify(earlyEnd(bootstrap)) + '\n');
+          this.finish(this.mode === 'wrong-exit' ? 0 : 1);
+        });
+      };
+      return child;
+    }, install);
+  }
+  finish(code = 1) { this.child.stdout.end(); this.child.stderr.end(); this.child.emit('exit', code, null);
+    setImmediate(() => { this.child.emit('close', code, null); this.child.disconnect(); }); }
+}
+
+test('parent fake transport rejects raw output, UTF8, overflow, missing CLOSED and wrong exit before accepting any END data', async () => {
+  for (const mode of ['unknown', 'utf8', 'overflow', 'missing-closed', 'wrong-exit']) await withControlRun(async ({ directory, runId, track }) => {
+    const controller = new FakeControlController(runId, mode), bootstrap = { ...bootstrapData(), runId, actorId: randomUUID(), scenario: 'invalid-config' };
+    const actor = await startPrivacyBrowserControlActor({ controller, directory, env: environment(undefined, runId), bootstrap }); track(actor);
+    const result = await actor.done;
+    assert.ok(!result.transportComplete && !result.expectedEarlyOutcome && result.code !== 'OK' && controller.kills === 0 && result.disposed, 'CONTROL_BAD_TRANSPORT_ACCEPTED');
+  });
+});
+
+test('parent fake interrupted EOF or send timeout retains the FD until actual fake close and EOF, with only cooperative STOP', async () => {
+  for (const mode of ['early-close', 'send-timeout']) await withControlRun(async ({ directory, runId, track }) => {
+    const controller = new FakeControlController(runId, mode), bootstrap = { ...bootstrapData(), runId, actorId: randomUUID(), scenario: 'invalid-config' };
+    const actor = await startPrivacyBrowserControlActor({ controller, directory, env: environment(undefined, runId), bootstrap }); track(actor);
+    try { await tick(); const before = actor.evidence();
+      assert.ok(!before.disposed && !before.transportComplete && controller.summary().resources[0].disposed === false && controller.kills === 0, 'CONTROL_TIMEOUT_OR_EOF_FAKE_CLOSED');
+      await actor.stop(); assert.ok(!actor.evidence().disposed, 'CONTROL_STOP_IS_DISPOSAL');
+    } finally { controller.finish(); }
+    const result = await actor.done;
+    assert.ok(result.disposed && !result.transportComplete && !result.expectedEarlyOutcome && controller.kills === 0, 'CONTROL_LATE_FINISH_RETAGGED');
+  });
+});
+
+class ReaderFaultController extends FakeControlController {
+  constructor(runId, mode) { super(runId, mode); this.disposeCalls = 0; this.stderrAttempts = 0; }
+  async dispose(capability) { this.disposeCalls++; return super.dispose(capability); }
+  async launch(capability, create, install) {
+    return super.launch(capability, create, (child, acknowledge) => {
+      const stdoutOn = child.stdout.on, stdoutOnce = child.stdout.once, childOnce = child.once, stderrOn = child.stderr.on;
+      stdoutOn.call(child.stdout, 'data', () => {}); // Independent test consumer keeps the actual PassThrough flowing, not a manufactured EOF.
+      let failed = false; const thisMode = this.mode;
+      child.stdout.on = function(event, callback) { if (!failed && event === 'data' && this === child.stdout && thisMode === 'install-data') { failed = true; throw new Error('synthetic-private-reader'); } return stdoutOn.call(this, event, callback); };
+      child.stdout.once = function(event, callback) { if (!failed && event === 'end' && thisMode === 'install-end') { failed = true; throw new Error('synthetic-private-eof-hook'); } return stdoutOnce.call(this, event, callback); };
+      child.once = function(event, callback) { if (!failed && event === 'close' && thisMode === 'install-close') { failed = true; throw new Error('synthetic-private-close-hook'); } return childOnce.call(this, event, callback); };
+      child.stderr.on = (event, callback) => { this.stderrAttempts++; return stderrOn.call(child.stderr, event, callback); };
+      install(child, acknowledge); // Old N3b escaped here and DirectResources disposed the FD BEFORE fake close/EOF.
+    });
+  }
+}
+
+test('parent reader installation failure never triggers launch rollback or releases the FD before actual fake close and readable EOF', async () => {
+  for (const mode of ['install-data', 'install-close', 'install-end']) await withControlRun(async ({ directory, runId, track }) => {
+    const controller = new ReaderFaultController(runId, mode), bootstrap = { ...bootstrapData(), runId, actorId: randomUUID(), scenario: 'invalid-config' };
+    const actor = await startPrivacyBrowserControlActor({ controller, directory, env: environment(undefined, runId), bootstrap }); track(actor);
+    try {
+      await tick(); const before = actor.evidence();
+      assert.ok(before.code === 'OBSERVER_INSTALL' && !before.childClosed && !before.stdoutEof && !before.stderrEof && !before.disposed
+        && controller.disposeCalls === 0 && controller.summary().resources[0].disposed === false && controller.stderrAttempts > 0, 'CONTROL_INSTALL_FAILURE_PREMATURE_RELEASE');
+      assert.ok(controller.child.listenerCount('exit') > 0 && controller.child.stderr.listenerCount('data') > 0 && controller.kills === 0, 'CONTROL_OTHER_OBSERVERS_SKIPPED');
+    } finally { controller.finish(); }
+    const result = await actor.done;
+    assert.ok(result.childClosed && result.stdoutEof && result.stderrEof && result.disposed && controller.disposeCalls === 1
+      && result.code === 'OBSERVER_INSTALL' && !result.transportComplete && !result.expectedEarlyOutcome && controller.kills === 0, 'CONTROL_READER_FAILURE_RETAGGED_OR_HUNG');
+  });
 });
