@@ -1,6 +1,7 @@
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
+  resolve: { preserveSymlinks: true }, // The owned copy rejects links; avoid Vite's Windows `net use` discovery without allowing shell launches.
   test: {
     environment: 'jsdom',
     pool: 'threads', maxWorkers: 1, fileParallelism: false, isolate: true,

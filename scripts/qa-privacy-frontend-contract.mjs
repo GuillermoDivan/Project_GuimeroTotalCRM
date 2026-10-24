@@ -3,6 +3,10 @@ export const privacyFrontendSuite = 'CRM052 frontend privacy mock-jsdom';
 export const privacyFrontendCases = Object.freeze(Array.from({ length: 25 }, (_, i) => `F${String(i + 1).padStart(2, '0')}`));
 export const privacyFrontendModes = Object.freeze(['prebound-stop', 'builder-failure', 'builder-stop', 'units']);
 export function frontendCheck(value, code = 'PRIVACY_FRONTEND_ASSERTION') { if (!value) throw new Error(code); }
+export function frontendCaseFullName(id) {
+  frontendCheck(privacyFrontendCases.includes(id), 'PRIVACY_FRONTEND_CASE_IDENTITY');
+  return `${privacyFrontendSuite} > ${id}`;
+}
 export function frontendCanaries(nonce) {
   frontendCheck(typeof nonce === 'string' && /^[a-f0-9]{32}$/.test(nonce), 'PRIVACY_FRONTEND_NONCE');
   return Object.freeze({ email: `p${nonce}@example.invalid`, password: `Pw-${nonce}!`, username: `u${nonce.slice(0, 12)}`,

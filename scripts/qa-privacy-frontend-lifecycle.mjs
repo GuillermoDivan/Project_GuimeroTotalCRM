@@ -27,7 +27,7 @@ export class FrontendBuilderLifetime {
     this.started = false; this.sealed = false; this.iteratorClosed = false; this.iteratorFailed = false;
     this.outputs = 0; this.outputFailed = false; this.terminalSuccess = false; this.loggerErrors = 0;
     this.jobClosed = false; this.jobFailed = false; this.jobOutputs = 0; this.instances = [];
-    this.finished = deferred(); this.jobFinished = deferred(); this.closeVerified = false;
+    this.finished = deferred(); this.jobFinished = deferred(); this.jobEntered = deferred(); this.closeVerified = false;
     this.vitestLoggerOriginal = new FrontendDiagnosticCapture(1048576); // Arguments/cause/headers retained in RAM, never serialized.
   }
   bindVitest(instance) {
@@ -59,6 +59,7 @@ export class FrontendBuilderLifetime {
   }
   wrapExecute(execute) {
     return (...args) => {
+      this.jobEntered.resolve(); // Actual createBuilder handler entry: its inbound STOP listener is already installed.
       if (this.sealed) {
         // Architect createBuilder applies defaultIfEmpty({success:false}) to a completed empty producer.
         // Stay silent until its subscription is torn down by stop, instead of manufacturing a failed output.
@@ -105,6 +106,11 @@ export class FrontendBuilderLifetime {
       error: () => { this.jobFailed = true; this.jobClosed = true; this.jobFinished.resolve(); },
       complete: () => { this.jobClosed = true; this.jobFinished.resolve(); },
     });
+  }
+  async awaitStopReady(timeoutMs = 15000) {
+    // scheduleTarget can return while the job is queued; STOP is a non-replayed Subject message then.
+    // A pre-entry terminal (including error) also releases this wait, without clearing its sticky failure.
+    await bounded(Promise.race([this.jobEntered.promise, this.jobFinished.promise]), timeoutMs, 'PRIVACY_FRONTEND_JOB_STOP_NOT_READY');
   }
   logger(level) { if (level === 'error' || level === 'fatal') this.loggerErrors++; }
   seal() {

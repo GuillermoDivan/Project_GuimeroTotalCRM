@@ -168,7 +168,7 @@ export class UsersView implements OnInit, OnDestroy {
           if (error.status === 429) return;
           console.error('No se pudo eliminar el usuario.');
           this.showToast(
-            `Error al eliminar usuario ${error.error?.message ?? ''}`.trim(),
+            'Error al eliminar usuario',
             'error'
           );
         },
@@ -184,7 +184,7 @@ export class UsersView implements OnInit, OnDestroy {
       error: (error) => {
         if (error.status === 429) return;
         console.error('No se pudo ocultar el usuario.');
-        this.showToast(`Error al ocultar usuario ${error.error?.message ?? ''}`.trim(), 'error');
+        this.showToast('Error al ocultar usuario', 'error');
       },
     });
   }

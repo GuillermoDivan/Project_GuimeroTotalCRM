@@ -9,14 +9,15 @@ import { BROWSER_FIXTURES_PAUSED, FIXTURE_PHASE, requireRunnerPhase } from './qa
 import { browserProbe } from './qa-browser-probe.mjs';
 import { OriginalOutputCapture } from './qa-runtime.mjs';
 import { projectVitestCases } from './vitest-reporter.mjs';
+import { projectPrivacyFrontendCases } from './qa-privacy-frontend-reporter.mjs';
 import { installFrontendNativeGuard } from './qa-privacy-frontend-native.mjs';
-import { FrontendDiagnosticCapture, frontendCanaries, privacyFrontendCases, privacyFrontendSuite, validateFrontendReport, validateFrontendChild, projectFrontendChild, closeFrontendBuilder } from './qa-privacy-frontend-contract.mjs';
+import { FrontendDiagnosticCapture, frontendCanaries, privacyFrontendCases, privacyFrontendSuite, frontendCaseFullName, validateFrontendReport, validateFrontendChild, projectFrontendChild, closeFrontendBuilder } from './qa-privacy-frontend-contract.mjs';
 import { FrontendBuilderLifetime, FrontendFailureInjection, FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
 
 const nonce = 'a'.repeat(32), values = Object.values(frontendCanaries(nonce));
 const digest = value => createHash('sha256').update(value).digest('hex');
 const report = () => ({ schema: 1, layer: 'CRM052_FRONTEND_MOCK_JSDOM', runId: 'fixture-run', reason: 'passed', errors: 0, captureSafe: true,
-  cases: privacyFrontendCases.map(id => ({ id, identity: digest(`${privacyFrontendSuite} ${id}`), result: 'passed', durationMs: 1 })) });
+  cases: privacyFrontendCases.map(id => ({ id, identity: digest(frontendCaseFullName(id)), result: 'passed', durationMs: 1 })) });
 test('native-only source is an explicit include, not a legacy implicit spec or a skipped test', async () => {
   const config = JSON.parse(await readFile(new URL('../frontend/tsconfig.privacy.json', import.meta.url), 'utf8'));
   assert.deepEqual(config.include, ['src/**/*.d.ts', 'src/app/diagnostic-privacy.native.ts']);
@@ -69,6 +70,26 @@ test('existing safe reporter projection contains no assertion errors, titles or 
   const projected = projectVitestCases(modules); assert.deepEqual(Object.keys(projected[0]).sort(), ['durationMs', 'identity', 'result']);
   assert.equal(JSON.stringify(projected).includes(values[0]), false);
 });
+test('QA54-F2: reporter matches exact native full names and parent identities for all 25 cases, rejecting foreign or incomplete inventories', () => {
+  const tests = privacyFrontendCases.map(id => ({ name: id, fullName: `${privacyFrontendSuite} > ${id}`,
+    result: () => ({ state: 'passed' }), diagnostic: () => ({ duration: 1 }) }));
+  const project = rows => projectPrivacyFrontendCases([{ children: { allTests: () => rows } }]);
+  const cases = project(tests);
+  assert.deepEqual(cases.map(row => row.id), [...privacyFrontendCases]);
+  assert.equal(cases.every(row => row.identity === digest(frontendCaseFullName(row.id))), true);
+  assert.equal(cases[5].identity, '23129c7d8a96fe82203f19bc284e156bb6e23b687c21c69ba90cfca8bb64071f');
+  assert.equal(cases[6].identity, 'dade57896166a497430ae75d5e1b6103ecacef7f167bd824fcdd886e708768d8');
+  validateFrontendReport({ ...report(), cases }, 'fixture-run');
+  for (const mutate of [rows => rows.pop(), rows => rows.push({ ...rows[0] }), rows => { rows[1] = { ...rows[0] }; },
+    rows => { rows[0].fullName = `Foreign > F01`; }, rows => { rows[0].fullName = `${privacyFrontendSuite} F01`; },
+    rows => { rows[0].fullName = `${privacyFrontendSuite} > nested > F01`; }, rows => { rows[0].name = 'F26'; },
+    rows => { rows[0].result = () => ({ state: 'failed', errors: [{ message: values[0] }] }); }]) {
+    const changed = tests.map(row => ({ ...row })); mutate(changed); const rejected = project(changed);
+    assert.throws(() => validateFrontendReport({ ...report(), cases: rejected }, 'fixture-run'), /REJECTED/);
+    assert.equal(JSON.stringify(rejected).includes(values[0]), false);
+  }
+  assert.throws(() => frontendCaseFullName('INVALID'), /CASE_IDENTITY/);
+});
 test('builder shutdown is awaited exactly once under competing cancellation/failure paths', async () => {
   let calls = 0, finish; const run = { stop: () => { calls++; return new Promise(resolve => { finish = resolve; }); } }, state = {};
   const first = closeFrontendBuilder(run, state); const second = closeFrontendBuilder(run, state);
@@ -100,6 +121,17 @@ test('native auxiliary guard tracks creation-returned handles and rejects unregi
     assert.throws(() => f.childProcess.spawn(), /ADMISSION/);
   } finally { f.guard.restore(); }
   assert.equal(f.childProcess.spawn, f.spawn); assert.equal(f.synchronizations(), 2);
+});
+test('QA53-F1: privacy resolver avoids Windows realpath shell discovery without weakening the native launch guard', async () => {
+  const config = await readFile(new URL('../frontend/vitest.privacy.config.ts', import.meta.url), 'utf8');
+  assert.match(config, /resolve:\s*\{\s*preserveSymlinks:\s*true\s*\}/);
+  const require = createRequire(new URL('../frontend/package.json', import.meta.url));
+  const { resolveConfig } = require('vite'); // Installed configuration API only, no server/test execution.
+  const resolved = await resolveConfig({ configFile: false, logLevel: 'silent', resolve: { preserveSymlinks: true } }, 'serve');
+  assert.equal(resolved.resolve.preserveSymlinks, true);
+  const fixture = nativeFixture();
+  try { assert.throws(() => fixture.childProcess.exec('net use'), /UNREGISTERED/); assert.equal(fixture.effects(), 0); }
+  finally { fixture.guard.restore(); }
 });
 test('exit without process stream-close remains unconfirmed; no PID, terminate or signal fallback', async () => {
   const f = nativeFixture(); try { const process = f.childProcess.spawn(); process.emit('exit', 0); await assert.rejects(f.guard.drain(1), /UNCONFIRMED/); assert.equal(f.guard.summary().closed, false); }
@@ -199,6 +231,43 @@ test('QA51-F1: worker protocol carries explicit injection and child retains any 
   assert.equal(worker.includes('if (!injection.consume(error)) primary = true'), true);
   assert.equal(childSource.includes('failure || !!drain?.failed ||'), true);
   const summary = child('builder-failure'); summary.failed = true;
+  assert.throws(() => validateFrontendChild(summary, 'builder-failure', { code: 1, signal: null }), /REJECTED/);
+});
+test('QA52-F1: installed scheduleTarget/BuilderRun STOP reaches a real entered handler and observes its own output terminal', async () => {
+  // Finite in-memory control builder via native Architect, not application/Vitest and not a fake STOP Subject.
+  const require = createRequire(new URL('../frontend/package.json', import.meta.url));
+  const { Architect, createBuilder } = require('@angular-devkit/architect');
+  const { TestingArchitectHost } = require('@angular-devkit/architect/testing');
+  for (const scenario of ['builder-failure', 'builder-stop', 'schema-error']) {
+    const lifetime = new FrontendBuilderLifetime(); let bootstraps = 0;
+    const host = new TestingArchitectHost(), target = { project: 'qa52', target: 'control' };
+    host.addBuilder('qa52:control', createBuilder(lifetime.wrapExecute(async function* () { bootstraps++; yield { success: true }; })),
+      'Finite QA52 control only', { type: 'object', additionalProperties: false });
+    host.addTarget(target, 'qa52:control');
+    const run = await new Architect(host).scheduleTarget(target, scenario === 'schema-error' ? { unexpected: true } : {});
+    const subscription = lifetime.observeJob(run.output);
+    try {
+      lifetime.seal(); await lifetime.awaitStopReady(1000);
+      assert.equal(lifetime.snapshot().closeVerified, false); // Readiness is not a CLOSED proof.
+      await closeFrontendBuilder(run, {}); await lifetime.awaitClosed(1000);
+      const state = lifetime.snapshot();
+      assert.equal(bootstraps, 0); assert.equal(state.started, false); assert.equal(state.outputs, 0); assert.equal(state.jobOutputs, 0);
+      assert.equal(subscription.closed, true); assert.equal(state.jobClosed, true); assert.equal(state.closeVerified, true);
+      assert.equal(state.producerFailed, scenario === 'schema-error');
+      const summary = child(scenario === 'schema-error' ? 'builder-failure' : scenario); summary.lifecycle = state;
+      if (scenario === 'schema-error') assert.throws(() => validateFrontendChild(summary, 'builder-failure', { code: 1, signal: null }), /REJECTED/);
+      else validateFrontendChild(summary, scenario, { code: scenario === 'builder-stop' ? 130 : 1, signal: null });
+    } finally { subscription.unsubscribe(); lifetime.restore(); }
+  }
+});
+test('QA52-F1: stop readiness never invents entry or terminal, times out closed=false, and preserves a pre-entry error', async () => {
+  const lifetime = new FrontendBuilderLifetime(), job = observedJob(lifetime); lifetime.seal();
+  await assert.rejects(lifetime.awaitStopReady(1), /STOP_NOT_READY/);
+  assert.equal(lifetime.snapshot().jobClosed, false); assert.equal(lifetime.snapshot().closeVerified, false);
+  job.error(new Error('unexpected pre-entry failure'));
+  await lifetime.awaitStopReady(1000);
+  assert.equal(lifetime.snapshot().producerFailed, true); assert.equal(lifetime.snapshot().closeVerified, false);
+  const summary = child('builder-failure'); summary.lifecycle = lifetime.snapshot();
   assert.throws(() => validateFrontendChild(summary, 'builder-failure', { code: 1, signal: null }), /REJECTED/);
 });
 test('AR37-F1: resolved stop does not settle a real owned close promise that is still pending', async () => {
