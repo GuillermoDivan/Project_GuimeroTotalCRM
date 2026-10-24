@@ -19,11 +19,57 @@ import { projectPrivacyBrowserBootstrap, projectPrivacyBrowserControlEnd, privac
 
 const activeGuards = new WeakSet();
 const fileCapabilities = new WeakSet(), browserFileClaims = new WeakSet();
+const browserOriginalWriters = new WeakMap(); // Private reference binding, never JSON/CLI/env authority.
+
+/** Four physical streams, two exact OriginalOutputCapture instances, ONE raw-byte admission limit. */
+export function createPrivacyBrowserOriginals() {
+  const limit = 8 * 1024 * 1024, wrapper = new OriginalOutputCapture(limit), browser = new OriginalOutputCapture(limit);
+  let bytes = 0, failed = false, browserAttempted = false;
+  const invalidate = () => { failed = true; wrapper.failed = true; browser.failed = true; };
+  const write = (capture, channel, value, encoding = 'utf8') => {
+    try {
+      if (failed || !['stdout', 'stderr'].includes(channel) || capture.channels[channel].ended
+          || !Buffer.isBuffer(value) && typeof value !== 'string') throw new Error();
+      const length = Buffer.isBuffer(value) ? value.length : Buffer.byteLength(value, encoding);
+      if (length > limit - bytes) throw new Error();
+      bytes += length; // Reserve across BOTH producers BEFORE Buffer.from, copying or decoder retention.
+      return OriginalOutputCapture.prototype.write.call(capture, channel, Buffer.isBuffer(value) ? value : Buffer.from(value, encoding));
+    } catch { invalidate(); throw new Error('PRIVACY_BROWSER_ORIGINALS_INCOMPLETE'); }
+  };
+  const end = (capture, channel) => {
+    try { return OriginalOutputCapture.prototype.end.call(capture, channel); }
+    catch { invalidate(); throw new Error('PRIVACY_BROWSER_ORIGINALS_INCOMPLETE'); }
+  };
+  browserOriginalWriters.set(browser, Object.freeze({ fail: invalidate, attempt: () => { browserAttempted = true; },
+    write: (channel, value) => write(browser, channel, value), end: channel => end(browser, channel) }));
+  return Object.freeze({ browserCapture: () => browser,
+    writeWrapper: (channel, value, encoding) => write(wrapper, channel, value, encoding), endWrapper: channel => end(wrapper, channel),
+    healthy: () => !failed, summary: () => Object.freeze({ bytes, limit, failed, browserAttempted,
+      wrapperBytes: wrapper.bytes, browserBytes: browser.bytes,
+      wrapperStdoutEof: wrapper.channels.stdout.ended, wrapperStderrEof: wrapper.channels.stderr.ended,
+      browserStdoutEof: browser.channels.stdout.ended, browserStderrEof: browser.channels.stderr.ended }),
+    check: nonce => {
+      try {
+        const sources = browserAttempted ? [wrapper, browser] : [wrapper];
+        if (failed || sources.some(source => !source.verified())) throw new Error();
+        const values = nonce === undefined ? [] : [nonce, ...Object.values(privacyBrowserCanaries(nonce))];
+        let leak = false;
+        for (const source of sources) for (const channel of ['stdout', 'stderr']) {
+          const text = source.text(channel);
+          for (const value of values) for (const variant of knownSecretVariants(value)) if (text.includes(variant)) leak = true;
+        }
+        if (leak) throw new Error();
+        return true;
+      } catch { invalidate(); return false; } // Swallowed producer errors or a later check can NEVER bless a retained prefix.
+    } });
+}
+
 export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, runtimeProcess, capture, executable, syncExports = syncBuiltinESMExports }) {
   const slots = [], readers = [];
   let code = 'OK', blockedAttempts = 0, record = null, restored = false, finished = false, claimed = false;
   const captureWrite = OriginalOutputCapture.prototype.write;
-  const fail = value => { if (code === 'OK') code = value; };
+  const originalWriter = browserOriginalWriters.get(capture);
+  const fail = value => { if (code === 'OK') code = value; originalWriter?.fail(); };
   const reject = value => { fail(value); blockedAttempts = Math.min(1024, blockedAttempts + 1); throw new Error('PRIVACY_BROWSER_NATIVE_REJECTED'); };
   const settled = () => !!record?.handle && record.exited && record.closed && record.eof.stdout && record.eof.stderr;
   let resolveSettlement;
@@ -67,13 +113,14 @@ export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, 
       const stream = handle[channel], decoder = new TextDecoder('utf-8', { fatal: true });
       if (!stream || typeof stream.on !== 'function') { fail('OBSERVER'); continue; }
       listen(stream, 'error', () => fail('OUTPUT_ERROR'));
-      listen(stream, 'end', () => { record.eof[channel] = true; try { decoder.decode(); } catch { fail('OUTPUT_UTF8'); } notifySettlement(); });
+      listen(stream, 'end', () => { record.eof[channel] = true; try { decoder.decode(); originalWriter?.end(channel); } catch { fail('OUTPUT_UTF8'); } notifySettlement(); });
       listen(stream, 'close', () => { if (!record.eof[channel]) fail('OUTPUT_EOF'); });
       listen(stream, 'data', bytes => {
         try {
           if (!Buffer.isBuffer(bytes) || record.eof[channel] || capture.limit !== limit) throw new Error();
           record.bytes[channel] = Math.min(limit + 1, record.bytes[channel] + bytes.length);
-          captureWrite.call(capture, channel, bytes); decoder.decode(bytes, { stream: true });
+          if (originalWriter) originalWriter.write(channel, bytes); else captureWrite.call(capture, channel, bytes);
+          decoder.decode(bytes, { stream: true });
         } catch { fail('CAPTURE'); } // Originals stay RAM-only; reader exceptions never export their detail.
       });
     }
@@ -111,6 +158,7 @@ export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, 
     spawnSlot = plan(childProcess, 'spawn', function(...args) {
       if (!validSpawn(args)) return reject('SPAWN_REJECTED');
       record = { effectiveCreationAttempted: true, handle: null, exited: false, closed: false, eof: { stdout: false, stderr: false }, bytes: { stdout: 0, stderr: 0 }, errors: 0 }; // UNKNOWN BEFORE invoking native creation.
+      originalWriter?.attempt();
       try {
         record.handle = Reflect.apply(spawnSlot.original.value, this, args); // FIRST instruction on native return retains the exact reference.
       } catch { fail('SPAWN_ERROR'); throw new Error('PRIVACY_BROWSER_NATIVE_REJECTED'); }
@@ -419,6 +467,13 @@ function nativePrivacyFixture(canaries, positive, sink) {
   return { ready, get origin() { return `http://127.0.0.1:${server.address().port}`; }, close, healthy: () => code === 'OK', failureObserved: () => failureObserved };
 }
 
+/** Actual N4 wire gate; private factory/retention refs also let Node tests prove zero downstream effects. */
+export async function admitPrivacyBrowserFixture(files, createFixture, retainFixture) {
+  if (!fileCapabilities.has(files) || browserFileClaims.has(files) || files.summary().state !== 'READY'
+      || await files.verify() !== true || files.summary().state !== 'READY') throw new Error('PRIVACY_BROWSER_FILES_ADMISSION');
+  retainFixture(createFixture()); // No await between the final physical gate and retention, before listen's microtask.
+}
+
 /** Fixed native stimulus through live private refs; Node tests may supply transparent page/event fakes, never a CLI script. */
 export async function observePrivacyBrowserNativeSink({ owner, fixture, canaries, sink, positive }) {
   const page = owner.page(), context = page.context(); let emitted = false, observed = false, sharedUsable = false;
@@ -464,9 +519,10 @@ async function nativePrivacyControl(config, receiver, output, protocol) {
     if (chromium.revision !== receipt.revision || chromium.browserVersion !== receipt.browser.chromium) throw new Error(); receiptBound = true;
     if (await receiver.stopped() || !await receiver.bootstrapAllowed()) throw new Error();
     const actorDir = path.join(root, 'reports', 'privacy-browser', config.runId, 'actor-' + config.actorId); files = await preparePrivacyBrowserFiles(actorDir);
-    fixture = nativePrivacyFixture(canaries, positive, sink); await fixture.ready; // Keep the HTTP prefix before any listen settlement/failure.
+    await admitPrivacyBrowserFixture(files, () => nativePrivacyFixture(canaries, positive, sink), value => { fixture = value; });
+    await fixture.ready; // Keep the HTTP prefix before any listen settlement/failure.
     const browserEnv = {}; for (const key of 'PATH Path SystemRoot SYSTEMROOT WINDIR windir SystemDrive ComSpec COMSPEC HOME USERPROFILE APPDATA LOCALAPPDATA LANG LC_ALL PLAYWRIGHT_BROWSERS_PATH'.split(' ')) if (typeof process.env[key] === 'string') browserEnv[key] = process.env[key];
-    owner = openOwnedPrivacyBrowser({ files, outputCapture: output, executable: binding.executable, executableSha256: receipt.browser.executableSha256,
+    owner = openOwnedPrivacyBrowser({ files, outputCapture: output.browserCapture(), executable: binding.executable, executableSha256: receipt.browser.executableSha256,
       env: browserEnv, origin: fixture.origin, stopGate: async () => !await receiver.stopped() && await receiver.bootstrapAllowed() });
     for (const kind of ['email','password','body']) owner.capture().registerSecret(kind, canaries[kind]);
     watcher = (async () => { while (watching) { if (await receiver.stopped()) { stopObserved = true; void owner.close(); return; } await new Promise(resolve => setTimeout(resolve, 25)); } })().catch(() => { controlHealthy = false; void owner.close(); });
@@ -526,14 +582,14 @@ export async function retainPrivacyBrowserLifetime(work = new Promise(() => {}))
 
 // Direct FD-bound entry; only fixed control identities, never CLI-provided JS/executables/ports.
 async function privacyBrowserNodeEntry() {
-  const output = new OriginalOutputCapture(8 * 1024 * 1024), protocol = process.stdout.write.bind(process.stdout), slots = [];
+  const output = createPrivacyBrowserOriginals(), protocol = process.stdout.write.bind(process.stdout), slots = [];
   let receiver, config, input, native, messages = 0, code = null, fdClosed = false, outputSafe = false, status = 'INCOMPLETE', exitCode = 1;
   const fail = value => { if (code === null) code = value; };
   for (const channel of ['stdout', 'stderr']) {
     const stream = process[channel], original = Object.getOwnPropertyDescriptor(stream, 'write');
     const write = function(value, encoding, callback) {
-      try { output.write(channel, Buffer.isBuffer(value) ? value : Buffer.from(value, typeof encoding === 'string' ? encoding : 'utf8')); } catch { fail('OUTPUT'); }
-      const done = typeof encoding === 'function' ? encoding : callback; if (done) queueMicrotask(done); return !output.failed;
+      try { output.writeWrapper(channel, value, typeof encoding === 'string' ? encoding : 'utf8'); } catch { fail('OUTPUT'); }
+      const done = typeof encoding === 'function' ? encoding : callback; if (done) queueMicrotask(done); return output.healthy();
     };
     slots.push({ stream, original, write }); Object.defineProperty(stream, 'write', { value: write, configurable: true, writable: true });
   }
@@ -577,9 +633,7 @@ async function privacyBrowserNodeEntry() {
     if (receiver) { try { await receiver.close(); fdClosed = true; } catch { fail('FD_CLOSE'); } }
     try {
       for (const slot of slots) if (slot.stream.write !== slot.write) throw new Error();
-      output.end('stdout'); output.end('stderr'); if (!output.verified()) throw new Error();
-      if (config) for (const channel of ['stdout', 'stderr']) { const text = output.text(channel);
-        for (const value of [config.nonce, ...Object.values(privacyBrowserCanaries(config.nonce))]) for (const variant of knownSecretVariants(value)) if (text.includes(variant)) throw new Error(); }
+      output.endWrapper('stdout'); output.endWrapper('stderr'); if (!output.check(config?.nonce)) throw new Error();
       outputSafe = true;
     } catch { fail('OUTPUT'); }
     for (const slot of slots) { if (slot.stream.write === slot.write) { if (slot.original) Object.defineProperty(slot.stream, 'write', slot.original); else delete slot.stream.write; } }

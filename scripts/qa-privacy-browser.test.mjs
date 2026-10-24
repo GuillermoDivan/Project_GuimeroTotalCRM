@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { OriginalOutputCapture, owned, root, cache, shaFile, environment, hash as createTestHash } from './qa-runtime.mjs';
-import { installPrivacyBrowserNativeGuard, preparePrivacyBrowserFiles, openOwnedPrivacyBrowser, observePrivacyBrowserNativeSink, retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
+import { installPrivacyBrowserNativeGuard, preparePrivacyBrowserFiles, openOwnedPrivacyBrowser, observePrivacyBrowserNativeSink, retainPrivacyBrowserLifetime,
+  createPrivacyBrowserOriginals, admitPrivacyBrowserFixture } from './qa-privacy-browser-child.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mkdir, lstat, realpath, open, rename, symlink, link, rm } from 'node:fs/promises';
@@ -881,5 +882,112 @@ test('N4 parent fake native cancel accepts one bound READY/STOP and rejects miss
     const result = await actor.done;
     assert.ok(result.expectedControlOutcome === (count === 1) && result.disposed && result.childClosed && result.stdoutEof && result.stderrEof && controller.kills === 0,
       'NATIVE_CANCEL_PROTOCOL_NOT_BOUND');
+  });
+});
+
+function producerFixture() {
+  const originals = createPrivacyBrowserOriginals(), f = fixture();
+  const guard = installPrivacyBrowserNativeGuard({ ...f.input, capture: originals.browserCapture() });
+  f.launch();
+  return { originals, f, guard, close: async () => {
+    await finish(f); const state = guard.restore();
+    for (const channel of ['stdout', 'stderr']) { try { originals.endWrapper(channel); } catch { /* Check remains sticky below. */ } }
+    return state;
+  } };
+}
+
+test('AR54-F1 split canary and nonce are detected in each physical producer/channel despite interleaved ordinary diagnostics', async () => {
+  const nonce = 'bc'.repeat(16), canary = privacyBrowserCanaries(nonce).access;
+  for (const token of [canary, nonce]) for (const producer of ['wrapper', 'browser']) for (const channel of ['stdout', 'stderr']) {
+    const p = producerFixture(), half = Math.floor(token.length / 2);
+    const put = (source, value) => source === 'wrapper' ? p.originals.writeWrapper(channel, value) : p.f.child[channel].write(Buffer.from(value));
+    put(producer, token.slice(0, half)); put(producer === 'wrapper' ? 'browser' : 'wrapper', 'ordinary-diagnostic'); put(producer, token.slice(half));
+    const physical = await p.close();
+    assert.ok(physical.restored && physical.observedSettled && physical.code === 'OK', 'ORIGINALS_TEST_PHYSICAL_CLOSE');
+    assert.ok(!p.originals.check(nonce) && !p.originals.healthy() && !p.originals.check(), 'ORIGINALS_INTERLEAVED_SECRET_OR_NONCE_MISSED');
+  }
+});
+
+test('AR54-F1 independent UTF8 decoders preserve four valid streams that would be invalid if their bytes were interleaved', async () => {
+  const p = producerFixture();
+  for (const channel of ['stdout', 'stderr']) {
+    p.f.child[channel].write(Buffer.from([0xc3])); p.originals.writeWrapper(channel, Buffer.from([0xe2]));
+    p.f.child[channel].write(Buffer.from([0xb1])); p.originals.writeWrapper(channel, Buffer.from([0x82, 0xac]));
+  }
+  const physical = await p.close(), state = p.originals.summary();
+  assert.ok(physical.restored && physical.code === 'OK' && p.originals.check('bd'.repeat(16)) && state.bytes === 10
+    && state.wrapperStdoutEof && state.wrapperStderrEof && state.browserStdoutEof && state.browserStderrEof, 'ORIGINALS_UTF8_PRODUCERS_MERGED');
+  assert.ok(Object.getPrototypeOf(p.originals.browserCapture()) === OriginalOutputCapture.prototype
+    && !Object.hasOwn(p.originals.browserCapture(), 'write'), 'ORIGINALS_BROWSER_CAPTURE_API_CHANGED');
+});
+
+test('AR54-F1 one global 8MiB admission rejects before either producer copies an overflowing chunk and cannot bless a prefix', async () => {
+  for (const overflowProducer of ['wrapper', 'browser']) {
+    const p = producerFixture(), chunk = Buffer.alloc(4 * 1024 * 1024, 0x78);
+    p.originals.writeWrapper('stdout', chunk); p.f.child.stderr.write(chunk);
+    const before = p.originals.summary();
+    if (overflowProducer === 'wrapper') rejected(() => p.originals.writeWrapper('stderr', 'x'), 'PRIVACY_BROWSER_ORIGINALS_INCOMPLETE');
+    else p.f.child.stdout.write(Buffer.from('x')); // Guard catches the callback error; ledger failure must survive that catch.
+    const after = p.originals.summary(); await p.close();
+    assert.ok(before.bytes === 8 * 1024 * 1024 && after.bytes === before.bytes && after.wrapperBytes === before.wrapperBytes
+      && after.browserBytes === before.browserBytes && after.failed && !p.originals.check('be'.repeat(16)), 'ORIGINALS_GLOBAL_OVERFLOW_RETAINED_OR_PREFIX_CLEAN');
+    assert.ok(p.guard.summary().observedSettled && p.guard.summary().restored && p.f.effects.kill === 0, 'ORIGINALS_OVERFLOW_FORCED_CLEANUP');
+  }
+  const empty = createPrivacyBrowserOriginals(); empty.writeWrapper('stdout', Buffer.alloc(8 * 1024 * 1024, 0x78));
+  rejected(() => empty.writeWrapper('stdout', 'x'), 'PRIVACY_BROWSER_ORIGINALS_INCOMPLETE');
+  assert.ok(empty.summary().browserBytes === 0 && !empty.check('bf'.repeat(16)), 'ORIGINALS_EMPTY_BROWSER_ERASED_WRAPPER_FAILURE');
+});
+
+test('AR54-F1 per-producer EOF is required and a late EOF cannot erase an incomplete original observation', async () => {
+  const p = producerFixture(); p.originals.endWrapper('stdout'); p.originals.endWrapper('stderr');
+  p.f.child.stdout.end(); p.f.child.emit('exit', 0, null); p.f.child.emit('close', 0, null); await tick();
+  const before = p.originals.summary();
+  assert.ok(before.wrapperStdoutEof && before.wrapperStderrEof && before.browserStdoutEof && !before.browserStderrEof
+    && !p.originals.check('ca'.repeat(16)), 'ORIGINALS_MISSING_PHYSICAL_EOF_ACCEPTED');
+  p.f.child.stderr.end(); await tick(); p.guard.restore();
+  assert.ok(!p.originals.check() && p.guard.summary().observedSettled, 'ORIGINALS_LATE_EOF_CLEARED_INCOMPLETE');
+  const wrapperMissing = producerFixture(); await finish(wrapperMissing.f); wrapperMissing.guard.restore(); wrapperMissing.originals.endWrapper('stdout');
+  assert.ok(!wrapperMissing.originals.check('cb'.repeat(16)) && !wrapperMissing.originals.summary().wrapperStderrEof, 'ORIGINALS_BROWSER_EOF_SUBSTITUTED_WRAPPER_EOF');
+});
+
+test('AR54-F1 swallowed UTF8/write failures remain unsafe independently of physical owner closure', async () => {
+  for (const producer of ['wrapper', 'browser']) {
+    const p = producerFixture();
+    if (producer === 'wrapper') { try { p.originals.writeWrapper('stderr', Buffer.from([0xc3, 0x28])); } catch { /* Simulate wrapper callback catch. */ } }
+    else p.f.child.stderr.write(Buffer.from([0xc3, 0x28]));
+    await p.close();
+    assert.ok(p.guard.summary().restored && p.guard.summary().observedSettled && !p.originals.check('cc'.repeat(16))
+      && p.originals.summary().failed, 'ORIGINALS_SWALLOWED_ERROR_ACCEPTED');
+  }
+});
+
+test('AR54-F2 actual N4 file gate rejects collision, retained prefix drift and forged READY before HTTP factory/listen or browser', async () => {
+  for (const mode of ['collision', 'verify-false', 'forged']) await withBrowserFiles(async ({ actorDir, fixtureDir }) => {
+    let files, identity, factory = 0, listen = 0, browser = 0, retained;
+    if (mode === 'collision') { await mkdir(actorDir); identity = await lstat(actorDir); files = await preparePrivacyBrowserFiles(actorDir); }
+    else if (mode === 'verify-false') {
+      files = await preparePrivacyBrowserFiles(actorDir); identity = await lstat(actorDir);
+      assert.ok(files.summary().state === 'READY', 'FILES_GATE_FIXTURE_NOT_READY');
+      await rename(files.paths().tmpDir, path.join(fixtureDir, 'retained-prefix')); await mkdir(path.join(actorDir, 'tmp'));
+    } else files = { summary: () => ({ state: 'READY' }), verify: async () => true };
+    let rejected = false;
+    try {
+      await admitPrivacyBrowserFixture(files, () => { factory++; return { ready: Promise.resolve().then(() => { listen++; }) }; }, value => { retained = value; });
+      await retained.ready; browser++;
+    } catch (error) { rejected = error.message === 'PRIVACY_BROWSER_FILES_ADMISSION' && error.cause === undefined; }
+    assert.ok(rejected && factory === 0 && listen === 0 && browser === 0 && retained === undefined, 'FILES_GATE_NETWORK_OR_BROWSER_AFTER_REJECTION');
+    if (identity) { const current = await lstat(actorDir); assert.ok(current.dev === identity.dev && current.ino === identity.ino, 'FILES_GATE_DELETED_OR_ADOPTED_PREFIX'); }
+    if (mode === 'verify-false') assert.ok((await lstat(path.join(fixtureDir, 'retained-prefix'))).isDirectory() && files.summary().state === 'INCOMPLETE', 'FILES_GATE_DRIFT_IGNORED_OR_PREFIX_REMOVED');
+  });
+});
+
+test('AR54-F2 genuine physically verified READY retains the fixture before its fake listen microtask', async () => {
+  await withBrowserFiles(async ({ actorDir }) => {
+    const files = await preparePrivacyBrowserFiles(actorDir); let retained, factories = 0, listens = 0;
+    await admitPrivacyBrowserFixture(files, () => { factories++; return { ready: Promise.resolve().then(() => {
+      assert.ok(retained !== undefined, 'FILES_GATE_LISTEN_BEFORE_RETENTION'); listens++;
+    }) }; }, value => { retained = value; });
+    await retained.ready;
+    assert.ok(factories === 1 && listens === 1 && files.summary().state === 'READY', 'FILES_GATE_GENUINE_READY_REJECTED');
   });
 });
