@@ -20,6 +20,7 @@ import { projectPrivacyBrowserBootstrap, projectPrivacyBrowserControlEnd, privac
 const activeGuards = new WeakSet();
 const fileCapabilities = new WeakSet(), browserFileClaims = new WeakSet();
 const browserOriginalWriters = new WeakMap(); // Private reference binding, never JSON/CLI/env authority.
+const matchRegistryOriginal = PrivacyBrowserCapture.prototype.matchOriginal; // Capture the class intrinsic, not a caller override/callback.
 
 /** Four physical streams, two exact OriginalOutputCapture instances, ONE raw-byte admission limit. */
 export function createPrivacyBrowserOriginals() {
@@ -48,6 +49,18 @@ export function createPrivacyBrowserOriginals() {
       wrapperBytes: wrapper.bytes, browserBytes: browser.bytes,
       wrapperStdoutEof: wrapper.channels.stdout.ended, wrapperStderrEof: wrapper.channels.stderr.ended,
       browserStdoutEof: browser.channels.stdout.ended, browserStderrEof: browser.channels.stderr.ended }),
+    checkRegistry: registry => {
+      try {
+        const sources = browserAttempted ? [wrapper, browser] : [wrapper];
+        if (failed || sources.some(source => !source.verified())) throw new Error();
+        let unsafe = false;
+        for (const source of sources) for (const channel of ['stdout', 'stderr']) {
+          // One existing physical original at a time. No second catalogue, material array or cached clean verdict.
+          if (matchRegistryOriginal.call(registry, source.text(channel)) !== 'NOMATCH') unsafe = true;
+        }
+        if (unsafe) throw new Error(); return true;
+      } catch { invalidate(); return false; }
+    },
     check: nonce => {
       try {
         const sources = browserAttempted ? [wrapper, browser] : [wrapper];

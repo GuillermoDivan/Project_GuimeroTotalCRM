@@ -16,6 +16,7 @@ import { privateMessages } from './qa-business-browser-child.mjs';
 import { main as qaMain } from './qa.mjs';
 import { finalizeRun, cancellationState } from './qa-finalizer.mjs';
 import { FrontendReservationOwner as ReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
+import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 
 // Native modules/process/streams below are explicit Node fakes. No real spawn, Worker, signal or browser.
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -990,4 +991,66 @@ test('AR54-F2 genuine physically verified READY retains the fixture before its f
     await retained.ready;
     assert.ok(factories === 1 && listens === 1 && files.summary().state === 'READY', 'FILES_GATE_GENUINE_READY_REJECTED');
   });
+});
+
+// A1 explicit Node fakes, not runtime credentials or a browser/app integration test.
+const registryRuntimeValues = { email: 'registry-user@example.invalid', password: 'Fixture-Pw!+/#', body: 'Fixture-private-body',
+  access: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLWEifQ.ZnV0dXJlLXJ1bnRpbWUtc2lnbmF0dXJl',
+  refresh: '9wRn4gT_v3rC5ZsX2nL6yQK8hE1oI0pB', verification: '26c02ffe-32c6-499f-a738-31f3e86e346c' };
+async function registryForOriginals({ seal = true, omit, diagnostic = 'ordinary-context-diagnostic' } = {}) {
+  const registry = new PrivacyBrowserCapture(), context = new EventEmitter();
+  context.pages = () => []; context.close = async () => { context.emit('close'); };
+  const attachment = registry.attach(context);
+  context.emit('console', { args: () => [], text: () => diagnostic, type: () => 'log',
+    location: () => ({ url: 'http://127.0.0.1/ordinary', line: 0, column: 0 }) });
+  await attachment.close();
+  for (const [kind, value] of Object.entries(registryRuntimeValues)) if (kind !== omit) registry.registerSecret(kind, value);
+  if (seal) registry.sealSecrets(); return registry;
+}
+
+test('A1 collector matches runtime registry values and variants captured earlier in all four split interleaved physical streams', async () => {
+  for (const value of [registryRuntimeValues.access, registryRuntimeValues.refresh, registryRuntimeValues.verification]) {
+    for (const variant of knownSecretVariants(value)) for (const producer of ['wrapper', 'browser']) for (const channel of ['stdout', 'stderr']) {
+      const p = producerFixture(), half = Math.floor(variant.length / 2);
+      const put = (source, text) => source === 'wrapper' ? p.originals.writeWrapper(channel, text) : p.f.child[channel].write(Buffer.from(text));
+      put(producer, variant.slice(0, half)); put(producer === 'wrapper' ? 'browser' : 'wrapper', 'ordinary-other-producer'); put(producer, variant.slice(half));
+      await p.close(); const registry = await registryForOriginals(); // Register only AFTER these originals were captured and closed.
+      assert.ok(p.originals.check('db'.repeat(16)) && !p.originals.checkRegistry(registry) && !p.originals.healthy(), 'ORIGINALS_REAL_VALUE_HIDDEN_BY_NONCE_OR_INTERLEAVING');
+    }
+  }
+});
+
+test('A1 collector uses genuine private-field registry intrinsic, never a forged proxy callback or overridden public matcher', async () => {
+  const genuine = await registryForOriginals(); let called = false;
+  const overridden = await registryForOriginals(); Object.defineProperty(overridden, 'matchOriginal', { get() { called = true; return () => 'NOMATCH'; } });
+  const prototypeFake = Object.create(PrivacyBrowserCapture.prototype); prototypeFake.matchOriginal = () => { called = true; return 'NOMATCH'; };
+  const proxy = new Proxy(genuine, { get() { called = true; return () => 'NOMATCH'; } });
+  for (const registry of [undefined, { matchOriginal() { called = true; return 'NOMATCH'; } }, prototypeFake, proxy, overridden]) {
+    const p = producerFixture(); p.originals.writeWrapper('stdout', registryRuntimeValues.refresh); await p.close();
+    assert.ok(!p.originals.checkRegistry(registry) && !p.originals.check('dc'.repeat(16)), 'ORIGINALS_FAKE_REGISTRY_BYPASS');
+  }
+  assert.ok(!called, 'ORIGINALS_CALLED_UNTRUSTED_MATCHER');
+});
+
+test('A1 genuine nonempty NOMATCH remains independent of C3 positive LEAK, but invalidation revokes collector state without clean cache', async () => {
+  const registry = await registryForOriginals({ diagnostic: registryRuntimeValues.access }), p = producerFixture();
+  p.originals.writeWrapper('stderr', 'ordinary-wrapper-diagnostic'); p.f.child.stdout.write(Buffer.from('ordinary-browser-diagnostic')); await p.close();
+  assert.ok(registry.evaluate().state === 'LEAK' && !registry.evaluate().captureSafe && p.originals.checkRegistry(registry), 'ORIGINALS_C3_LEAK_CONFUSED_WITH_STDIO');
+  registry.registerSecret('access', 'late-private-token');
+  assert.ok(!p.originals.checkRegistry(registry) && !p.originals.check('dd'.repeat(16)), 'ORIGINALS_CACHED_CLEAN_AFTER_REGISTRY_INVALID');
+  for (const invalid of [await registryForOriginals({ seal: false }), await registryForOriginals({ omit: 'verification' }), new PrivacyBrowserCapture()]) {
+    const other = producerFixture(); await other.close();
+    assert.ok(!other.originals.checkRegistry(invalid), 'ORIGINALS_EMPTY_STDIO_ERASED_INVALID_REGISTRY');
+  }
+});
+
+test('A1 registry comparison cannot bypass global 8MiB admission or missing physical EOF', async () => {
+  const registry = await registryForOriginals(), overflow = producerFixture();
+  overflow.originals.writeWrapper('stdout', Buffer.alloc(8 * 1024 * 1024, 0x78)); overflow.f.child.stderr.write(Buffer.from('x')); await overflow.close();
+  assert.ok(overflow.originals.summary().bytes === 8 * 1024 * 1024 && !overflow.originals.checkRegistry(registry), 'ORIGINALS_REGISTRY_MULTIPLIED_RAW_BUDGET');
+  const pending = producerFixture(); pending.originals.endWrapper('stdout'); pending.originals.endWrapper('stderr'); pending.f.child.stdout.end();
+  pending.f.child.emit('exit', 0, null); pending.f.child.emit('close', 0, null); await tick();
+  try { assert.ok(!pending.originals.checkRegistry(registry), 'ORIGINALS_REGISTRY_ACCEPTED_MISSING_EOF'); }
+  finally { pending.f.child.stderr.end(); await tick(); pending.guard.restore(); }
+  assert.ok(!pending.originals.checkRegistry(registry), 'ORIGINALS_REGISTRY_ERASED_INCOMPLETE');
 });

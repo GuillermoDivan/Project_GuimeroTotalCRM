@@ -839,3 +839,64 @@ test('artifact reservation uses the same private ledger and refuses enumeration 
   let called = false; const result = await capture.checkPrivacyArtifacts(async () => { called = true; return artifactFrame(); });
   assert.ok(!called && result.code === 'ARTIFACT_BUDGET' && !result.artifactSafe && result.state === 'INCOMPLETE', 'ARTIFACT_MINTED_ANOTHER_BUDGET');
 });
+
+// A1: runtime-shaped synthetic credentials, deliberately unrelated to the N4 nonce; never actual HTTP/JWT credentials.
+const runtimeValues = { ...registryFixtures,
+  access: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLWEifQ.ZnV0dXJlLXJ1bnRpbWUtc2lnbmF0dXJl',
+  refresh: '9wRn4gT_v3rC5ZsX2nL6yQK8hE1oI0pB', verification: '26c02ffe-32c6-499f-a738-31f3e86e346c' };
+async function closedRuntimeRegistry(text = 'ordinary-original') {
+  const capture = new PrivacyBrowserCapture(), context = new FakeBrowserContext(), attachment = capture.attach(context);
+  context.emit('console', fakeConsole([], text)); await attachment.close();
+  for (const [kind, value] of Object.entries(runtimeValues)) capture.registerSecret(kind, value);
+  capture.sealSecrets(); return capture;
+}
+
+test('A1 matcher finds every known variant of runtime-shaped JWT refresh and verification registered after original capture', async () => {
+  for (const value of [runtimeValues.access, runtimeValues.refresh, runtimeValues.verification]) for (const variant of knownSecretVariants(value)) {
+    const capture = await closedRuntimeRegistry(variant);
+    assert.ok(capture.matchOriginal('ordinary-prefix ' + variant + ' ordinary-suffix') === 'MATCH'
+      && capture.evaluate().state === 'LEAK', 'REGISTRY_ORIGINAL_RETROSPECTIVE_VARIANT_MISSED');
+  }
+});
+
+test('A1 matcher is read-only, closed enum-only and distinct from a C3 LEAK verdict', async () => {
+  const capture = await closedRuntimeRegistry(runtimeValues.access), before = JSON.stringify(capture.secretSummary());
+  for (let count = 0; count < 3; count++) {
+    assert.ok(capture.matchOriginal('ordinary-unrelated-diagnostic') === 'NOMATCH' && capture.matchOriginal(runtimeValues.access) === 'MATCH', 'REGISTRY_ORIGINAL_ENUM');
+  }
+  assert.ok(JSON.stringify(capture.secretSummary()) === before && capture.evaluate().state === 'LEAK' && !capture.evaluate().captureSafe
+    && JSON.stringify(capture) === '{}', 'REGISTRY_ORIGINAL_QUERY_MUTATED_OR_RELABELED_C3');
+  assert.ok(capture.matchOriginal('') === 'NOMATCH' && new PrivacyBrowserCapture().matchOriginal('') === 'INCOMPLETE', 'REGISTRY_EMPTY_TEXT_BYPASSED_VALID_STATE');
+});
+
+test('A1 missing kinds unsealed source-incomplete and postseal-invalid registries never return NOMATCH', async () => {
+  const missing = new PrivacyBrowserCapture(); missing.registerSecret('access', runtimeValues.access); missing.sealSecrets();
+  const unsealed = registeredFixture(), sourceMissing = registeredFixture(); sourceMissing.sealSecrets();
+  const late = await closedRuntimeRegistry(); late.registerSecret('refresh', 'additional-private-value');
+  const invalidSource = await closedRuntimeRegistry(); invalidSource.attach(new FakeBrowserContext());
+  for (const capture of [missing, unsealed, sourceMissing, late, invalidSource]) {
+    assert.ok(capture.matchOriginal('ordinary-unrelated-diagnostic') === 'INCOMPLETE' && capture.matchOriginal('') === 'INCOMPLETE', 'REGISTRY_ORIGINAL_INVALID_STATE_NOMATCH');
+  }
+});
+
+test('A1 original matcher rejects nonprimitive getter proxy malformed Unicode and overlimit text without exposing material or calling hooks', async () => {
+  const capture = await closedRuntimeRegistry(); let touched = false;
+  const object = { toString() { touched = true; return 'ordinary'; }, get text() { touched = true; return 'ordinary'; } };
+  const proxy = new Proxy(object, { get() { touched = true; throw new Error('synthetic-hook'); } });
+  for (const value of [undefined, null, 7, Symbol('synthetic'), () => {}, object, proxy, new String('ordinary'), '\ud800',
+    'x'.repeat(8 * 1024 * 1024 + 1), 'é'.repeat(4 * 1024 * 1024 + 1)]) {
+    assert.ok(capture.matchOriginal(value) === 'INCOMPLETE', 'REGISTRY_ORIGINAL_UNSUPPORTED_INPUT_NOMATCH');
+  }
+  for (const receiver of [undefined, {}, Object.create(PrivacyBrowserCapture.prototype), new Proxy(capture, { get() { touched = true; throw new Error('synthetic-hook'); } })]) {
+    assert.ok(PrivacyBrowserCapture.prototype.matchOriginal.call(receiver, 'ordinary') === 'INCOMPLETE', 'REGISTRY_ORIGINAL_FAKE_BRAND_NOMATCH');
+  }
+  assert.ok(!touched && capture.matchOriginal('ordinary-unrelated-diagnostic') === 'NOMATCH', 'REGISTRY_ORIGINAL_COERCED_OR_MUTATED_INPUT');
+});
+
+test('A1 pending source returns INCOMPLETE without mutation and becomes queryable only after actual drain close and seal', async () => {
+  const capture = registeredFixture(), context = new FakeBrowserContext(), gate = deferred(), attachment = capture.attach(context);
+  context.emit('console', fakeConsole([fakeHandle('ordinary-pending', { acquire: () => gate.promise })])); capture.sealSecrets();
+  try { assert.ok(capture.captureSummary().pending === 1 && capture.matchOriginal('ordinary') === 'INCOMPLETE', 'REGISTRY_ORIGINAL_PENDING_ACCEPTED'); }
+  finally { gate.resolve(); await attachment.close(); }
+  assert.ok(capture.captureSummary().sourceComplete && capture.matchOriginal('ordinary-unrelated-diagnostic') === 'NOMATCH', 'REGISTRY_ORIGINAL_QUERY_CHANGED_SOURCE_LIFETIME');
+});
