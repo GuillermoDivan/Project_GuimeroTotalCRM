@@ -22,18 +22,18 @@ const fileCapabilities = new WeakSet(), browserFileClaims = new WeakSet();
 const browserOriginalWriters = new WeakMap(); // Private reference binding, never JSON/CLI/env authority.
 const matchRegistryOriginal = PrivacyBrowserCapture.prototype.matchOriginal; // Capture the class intrinsic, not a caller override/callback.
 
-/** Four physical streams, two exact OriginalOutputCapture instances, ONE raw-byte admission limit. */
+/** Up to six physical streams, fixed wrapper/browser/builder producers, ONE raw-byte admission limit. */
 export function createPrivacyBrowserOriginals() {
   const limit = 8 * 1024 * 1024, wrapper = new OriginalOutputCapture(limit), browser = new OriginalOutputCapture(limit);
-  let bytes = 0, failed = false, browserAttempted = false;
-  const invalidate = () => { failed = true; wrapper.failed = true; browser.failed = true; };
+  let bytes = 0, failed = false, browserAttempted = false, nativePhase = false, builder;
+  const invalidate = () => { failed = true; wrapper.failed = true; browser.failed = true; if (builder) builder.capture.failed = true; };
   const write = (capture, channel, value, encoding = 'utf8') => {
     try {
       if (failed || !['stdout', 'stderr'].includes(channel) || capture.channels[channel].ended
           || !Buffer.isBuffer(value) && typeof value !== 'string') throw new Error();
       const length = Buffer.isBuffer(value) ? value.length : Buffer.byteLength(value, encoding);
       if (length > limit - bytes) throw new Error();
-      bytes += length; // Reserve across BOTH producers BEFORE Buffer.from, copying or decoder retention.
+      bytes += length; // Reserve across ALL producers BEFORE Buffer.from, copying or decoder retention.
       return OriginalOutputCapture.prototype.write.call(capture, channel, Buffer.isBuffer(value) ? value : Buffer.from(value, encoding));
     } catch { invalidate(); throw new Error('PRIVACY_BROWSER_ORIGINALS_INCOMPLETE'); }
   };
@@ -41,18 +41,66 @@ export function createPrivacyBrowserOriginals() {
     try { return OriginalOutputCapture.prototype.end.call(capture, channel); }
     catch { invalidate(); throw new Error('PRIVACY_BROWSER_ORIGINALS_INCOMPLETE'); }
   };
+  const builderSettled = () => !!builder?.worker && builder.installed && builder.exited && builder.eof.stdout && builder.eof.stderr;
+  const builderComplete = () => builderSettled() && builder.code === 'OK' && builder.exitCode === 0 && builder.capture.verified();
+  const captures = () => { const sources = browserAttempted ? [wrapper, browser] : [wrapper]; if (builder?.attempted) sources.push(builder.capture); return sources; };
+  const builderSummary = () => Object.freeze({ scope: 'OWN_BUILDER_STDIO_ONLY', code: builder.code, attempted: builder.attempted,
+    handleObserved: !!builder.worker, creationUnknown: builder.attempted && !builder.worker, notCreated: builder.notCreated,
+    exited: builder.exited, exitCode: builder.exitCode, stdoutEof: builder.eof.stdout, stderrEof: builder.eof.stderr,
+    pending: !builder.notCreated && !builderSettled(), sourceComplete: builderComplete(), bytes: builder.capture.bytes });
+  const startBuilder = createWorker => {
+    const denied = () => failed || nativePhase || browserAttempted || activeGuards.has(childProcessModule)
+      || wrapper.channels.stdout.ended || wrapper.channels.stderr.ended;
+    if (builder || denied() || typeof createWorker !== 'function') throw new Error('PRIVACY_BROWSER_BUILDER_ADMISSION');
+    builder = { capture: new OriginalOutputCapture(limit), worker: null, attempted: false, installed: false, notCreated: false,
+      exited: false, exitCode: null, eof: { stdout: false, stderr: false }, code: 'OK', readers: [] };
+    let resolveSettlement;
+    const settlement = new Promise(resolve => { resolveSettlement = resolve; });
+    const fail = code => { if (builder.code === 'OK') builder.code = code; invalidate(); };
+    const notify = () => { if (builderSettled()) resolveSettlement(builderSummary()); };
+    const listen = (emitter, event, callback, once = false) => {
+      builder.readers.push({ emitter, event, callback }); // Keep the prefix even if installation throws after attaching.
+      try { if (once) emitter.once(event, callback); else emitter.on(event, callback); } catch { fail('OBSERVER'); }
+    };
+    const ready = Promise.resolve().then(() => {
+      if (denied()) { builder.notCreated = true; fail('ADMISSION'); resolveSettlement(builderSummary()); return; }
+      builder.attempted = true; // UNKNOWN before invoking the private factory, never inferred zero effect from its throw.
+      try { builder.worker = createWorker(); } catch { fail('CREATE'); return; } // First instruction retains the exact returned Worker.
+      const worker = builder.worker;
+      listen(worker, 'error', () => fail('WORKER_ERROR'));
+      listen(worker, 'exit', code => { builder.exited = true;
+        builder.exitCode = Number.isInteger(code) && code >= 0 && code <= 255 ? code : null;
+        if (code !== 0) fail('WORKER_EXIT'); notify(); }, true);
+      for (const channel of ['stdout', 'stderr']) {
+        let stream; try { stream = worker[channel]; } catch { fail('OBSERVER'); }
+        listen(stream, 'error', () => fail('STREAM_ERROR'));
+        listen(stream, 'end', () => { builder.eof[channel] = true;
+          try { end(builder.capture, channel); } catch { fail('OUTPUT'); } notify(); }, true);
+        listen(stream, 'close', () => { if (!builder.eof[channel]) fail('EOF'); }, true);
+        listen(stream, 'data', value => { try { write(builder.capture, channel, value); } catch { fail('OUTPUT'); } });
+      }
+      builder.installed = true; notify(); // No message/closed flag/time observation can settle this boundary.
+    }).catch(() => { fail('OBSERVER'); });
+    const capability = {};
+    Object.defineProperties(capability, { ready: { value: ready }, settlement: { value: settlement },
+      workerRef: { value: () => builder.worker }, summary: { value: builderSummary } });
+    return Object.freeze(capability); // JSON {}, no terminate/signals/discard, no functional build PASS.
+  };
   browserOriginalWriters.set(browser, Object.freeze({ fail: invalidate, attempt: () => { browserAttempted = true; },
+    nativePhase: () => { if (builder && !builderComplete()) { invalidate(); throw new Error('PRIVACY_BROWSER_BUILDER_PENDING'); } nativePhase = true; },
     write: (channel, value) => write(browser, channel, value), end: channel => end(browser, channel) }));
-  return Object.freeze({ browserCapture: () => browser,
+  return Object.freeze({ browserCapture: () => browser, startBuilder,
     writeWrapper: (channel, value, encoding) => write(wrapper, channel, value, encoding), endWrapper: channel => end(wrapper, channel),
     healthy: () => !failed, summary: () => Object.freeze({ bytes, limit, failed, browserAttempted,
       wrapperBytes: wrapper.bytes, browserBytes: browser.bytes,
       wrapperStdoutEof: wrapper.channels.stdout.ended, wrapperStderrEof: wrapper.channels.stderr.ended,
-      browserStdoutEof: browser.channels.stdout.ended, browserStderrEof: browser.channels.stderr.ended }),
+      browserStdoutEof: browser.channels.stdout.ended, browserStderrEof: browser.channels.stderr.ended,
+      builderAttempted: builder?.attempted ?? false, builderComplete: !!builderComplete(), builderBytes: builder?.capture.bytes ?? 0,
+      builderStdoutEof: builder?.eof.stdout ?? false, builderStderrEof: builder?.eof.stderr ?? false }),
     checkRegistry: registry => {
       try {
-        const sources = browserAttempted ? [wrapper, browser] : [wrapper];
-        if (failed || sources.some(source => !source.verified())) throw new Error();
+        const sources = captures();
+        if (failed || builder && !builderComplete() || sources.some(source => !source.verified())) throw new Error();
         let unsafe = false;
         for (const source of sources) for (const channel of ['stdout', 'stderr']) {
           // One existing physical original at a time. No second catalogue, material array or cached clean verdict.
@@ -63,8 +111,8 @@ export function createPrivacyBrowserOriginals() {
     },
     check: nonce => {
       try {
-        const sources = browserAttempted ? [wrapper, browser] : [wrapper];
-        if (failed || sources.some(source => !source.verified())) throw new Error();
+        const sources = captures();
+        if (failed || builder && !builderComplete() || sources.some(source => !source.verified())) throw new Error();
         const values = nonce === undefined ? [] : [nonce, ...Object.values(privacyBrowserCanaries(nonce))];
         let leak = false;
         for (const source of sources) for (const channel of ['stdout', 'stderr']) {
@@ -182,6 +230,7 @@ export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, 
     for (const key of ['exec', 'execFile', 'fork', 'spawnSync', 'execSync', 'execFileSync']) plan(childProcess, key, blocked);
     childConstructor = Object.getOwnPropertyDescriptor(childProcess, 'ChildProcess')?.value;
     plan(childConstructor.prototype, 'kill', blocked); plan(workerThreads, 'Worker', blocked); plan(runtimeProcess, 'kill', blocked);
+    originalWriter?.nativePhase(); // Builder must settle BEFORE N0 installation/import, not merely before Chromium spawn.
     activeGuards.add(childProcess); claimed = true; for (const slot of slots) apply(slot); syncExports();
   } catch {
     if (claimed) {
