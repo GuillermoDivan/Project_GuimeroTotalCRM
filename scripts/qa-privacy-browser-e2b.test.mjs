@@ -6,6 +6,11 @@ import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { createPrivacyBrowserRemember, openPrivacyBrowserChannel } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames } from './qa-business-browser-child.mjs';
+import { createPrivacyApplicationBuild, privacyBuildWorkerMode } from './qa-business-browser-build.mjs';
+import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { root } from './qa-runtime.mjs';
 
 // A4 section uses Node protocol/C2 fakes. A5 REAL Node TCP controls are labelled below; no Java/app/real credentials.
 const values = Object.freeze({ email: 'remember-user@example.invalid', password: 'Remember-fixture!+/#', body: 'Remember private body ñ',
@@ -369,4 +374,114 @@ test('A5 close cleanup of REAL socket is independent and never substitutes termi
     const owner = open(); await owner.ready; const first = owner.close(); assert.ok(first === owner.close(), 'CHANNEL_CLOSE_NOT_UNIFIED'); await first;
     assert.ok(owner.summary().socketClosed && !owner.summary().terminalAck && !owner.summary().complete && stats.terminals === 0, 'CHANNEL_EARLY_CLOSE_BECAME_FINISH');
   });
+});
+
+// A7a SDK scheduler/native objects below are explicit Node fakes. No Angular import, real spawn or build.
+function applicationBuildFixture(options={}) {
+  const state={verified:0,loaded:0,schedules:0,executes:0,stops:0,sdkStops:0,spawn:0,workers:0,signals:0,text:[],handles:[],threads:[]};
+  const entered=deferred(),start=deferred();let iterator,observer,stopping=false;
+  class Worker extends EventEmitter { constructor(){super();state.workers++;if(options.throwThread)throw new Error('synthetic-private-thread');state.threads.push(this);} }
+  const cp={spawn(){state.spawn++;if(options.throwSpawn)throw new Error('synthetic-private-process');const handle=new EventEmitter();
+    handle.kill=()=>{state.signals++;};if(options.errorHook){const once=handle.once;handle.once=function(event,callback){if(event==='error')throw new Error('synthetic-install');return once.call(this,event,callback);};}
+    state.handles.push(handle);return handle;}};
+  for(const key of ['exec','execFile','fork','spawnSync','execSync','execFileSync'])cp[key]=()=>{throw new Error('UNEXPECTED_FAKE_EFFECT');};
+  const closeNative=()=>{for(const handle of state.handles)handle.emit('close',0);for(const thread of state.threads)thread.emit('exit',0);};
+  const sdk={stop(){state.sdkStops++;if(options.sdkStop){return options.sdkStop({state,closeNative});}if(options.autoNative!==false)closeNative();return Promise.resolve();}};
+  const directory=path.join(root,'reports','privacy-browser','20261024180000000-11111111-1111-4111-8111-111111111111','application');
+  const dependencies={observationMs:options.observationMs??1000,childProcess:cp,workerThreads:{Worker},synchronize(){},
+    verifyDirectory:async value=>{assert.ok(value===directory,'BUILD_DIRECTORY_REF');state.verified++;},
+    diagnostic:text=>{state.text.push(text);},onFailure(){},loadedEsbuild:()=>state.loaded?(options.loaded??[sdk]):[],
+    async loadSdk(lifetime,diagnostic){state.loaded++;state.lifetime=lifetime;state.diagnostic=diagnostic;
+      const execute=options.execute??(async function*(){yield {success:true};});
+      const wrapped=lifetime.wrapExecute(async function*(...args){state.executes++;yield* execute({state,cp,threads:dependencies.workerThreads,diagnostic},...args);});
+      return {async schedule(){state.schedules++;if(options.schedule)await options.schedule();
+        const run={output:{subscribe(next){observer=next;
+          const enter=async()=>{iterator=wrapped({}, {logger:{error:text=>{diagnostic.failed();diagnostic.text(text);}}});entered.resolve();
+            try{for(;;){const result=await iterator.next();if(result.done){observer.complete();break;}if(!stopping)observer.next(result.value);else break;}}
+            catch{observer.error();}};
+          if(options.queued)void start.promise.then(enter);else queueMicrotask(enter);
+          return {unsubscribe(){}};}},stop(){state.stops++;stopping=true;const closing=iterator?.return();void closing?.catch(()=>{});observer.complete();
+          if(options.stopThrows)throw new Error('synthetic-private-stop');return Promise.resolve();}};
+        return run;}};
+    }};
+  const create=()=>createPrivacyApplicationBuild({directory,privacyBuild:true},dependencies);
+  return {state,cp,dependencies,directory,create,entered:entered.promise,start:()=>start.resolve(),closeNative};
+}
+
+test('A7a worker is import-safe outside parentPort and discriminant invalid shape never falls back or calls SDK', async () => {
+  const f=applicationBuildFixture();assert.ok(f.state.loaded===0&&f.state.spawn===0&&f.state.workers===0,'BUILD_IMPORT_EFFECT');
+  assert.ok(privacyBuildWorkerMode({directory:f.directory})==='BUSINESS'&&privacyBuildWorkerMode({directory:f.directory,privacyBuild:true})==='PRIVACY','BUILD_BRANCH_DISCRIMINANT');
+  for(const config of [{directory:f.directory,privacyBuild:false},{directory:f.directory,privacyBuild:true,nonce:'not-allowed'},{directory:f.directory,privacyBuild:'true'},{directory:'relative',privacyBuild:true}]){
+    let rejected=false;try{createPrivacyApplicationBuild(config,f.dependencies);}catch(error){rejected=error.message==='PRIVACY_APPLICATION_BUILD_INVALID';}assert.ok(rejected,'BUILD_INVALID_FLAG_FALLBACK');
+  }
+  assert.ok(f.state.verified===0&&f.state.loaded===0,'BUILD_ADMISSION_AFTER_SDK');
+  const source=(await readFile(new URL('./qa-business-browser-build.mjs',import.meta.url),'utf8')).replaceAll('\r\n','\n');
+  const marker='async function runBusinessBuild() {\n',begin=source.indexOf(marker)+marker.length,end=source.indexOf('\n}\n\nif(parentPort)',begin);
+  const body=source.slice(begin,end)+'\n';
+  assert.ok(createHash('sha256').update(body).digest('hex')==='6e138ca31d9bf2d98cd14f8b976ca544fecc710d6e9793193117be043bd394ca','BUILD_BUSINESS_BODY_CHANGED');
+  assert.ok(source.includes('const hold=setInterval(')&&source.indexOf('await build.settlement;')<source.indexOf('parentPort.postMessage(state)'),'BUILD_UNKNOWN_ENTRY_MAKES_EOF');
+});
+
+test('A7a early STOP has no SDK effects and queued handler STOP does not bootstrap a late generator', async () => {
+  const early=applicationBuildFixture(),one=early.create();const close=one.close();await one.settlement;await close;
+  assert.ok(one.summary().closed&&!one.summary().complete&&early.state.loaded===0&&early.state.schedules===0,'BUILD_PRECALL_STOP_EFFECT');
+  const queued=applicationBuildFixture({queued:true}),two=queued.create();await two.ready;const stopped=two.close();queued.start();await two.settlement;await stopped;
+  assert.ok(two.summary().closed&&!two.summary().complete&&queued.state.executes===0&&queued.state.stops===1&&queued.state.lifetime.snapshot().vitestCreated===0,'BUILD_QUEUED_STOP_LATE_BOOTSTRAP');
+});
+
+test('A7a observes all real iterator outputs, late false and original logger errors, with zero Vitest valid for build', async () => {
+  for(const mode of ['success','late-false','logger']){
+    const f=applicationBuildFixture({execute:async function*(_refs,_options,context){try{yield {success:true};}finally{
+      if(mode==='late-false')yield {success:false};if(mode==='logger')context.logger.error(values.access);
+    }}}),cap=f.create();await cap.settlement;const result=cap.summary();
+    assert.ok(result.closed&&result.complete===(mode==='success')&&f.state.stops===1&&f.state.lifetime.snapshot().vitestCreated===0,'BUILD_OUTPUT_OR_VITEST_GATE');
+    if(mode==='late-false')assert.ok(result.outputs===2&&!result.complete,'BUILD_LATE_FALSE_FORGIVEN');
+    if(mode==='logger')assert.ok(f.state.text.includes(values.access)&&!JSON.stringify(result).includes(values.access)&&result.loggerErrors>0,'BUILD_LOGGER_ORIGINAL_DISCARDED_OR_EXPORTED');
+  }
+});
+
+test('A7a esbuild stop resolution is not CP close or Worker exit; late native closure remains failed after observation timeout', async () => {
+  for(const kind of ['process','thread']){
+    const f=applicationBuildFixture({observationMs:5,autoNative:false,execute:async function*({cp,threads}){if(kind==='process')cp.spawn('owned',[],{});else new threads.Worker('owned');yield {success:true};}}),cap=f.create();
+    await cap.ready;await f.entered;const observed=await cap.close();
+    assert.ok(!observed.closed&&!observed.complete&&f.state.sdkStops===1&&f.state.signals===0,'BUILD_STOP_MESSAGE_IS_NATIVE_CLOSE');
+    f.closeNative();await cap.settlement;
+    assert.ok(cap.summary().closed&&!cap.summary().complete&&cap.summary().native.closed,'BUILD_TIMEOUT_ERASED_BY_LATE_CLOSE');
+  }
+});
+
+test('A7a fulfilled stop and job terminal cannot replace the actual producer finally/return terminal', async () => {
+  const gate=deferred(),inside=deferred();
+  const f=applicationBuildFixture({observationMs:5,execute:async function*(){try{yield {success:true};}finally{inside.resolve();await gate.promise;yield {success:false};}}}),cap=f.create();
+  await cap.ready;await inside.promise;const observed=await cap.close();
+  try{assert.ok(!observed.closed&&!observed.iteratorClosed&&f.state.stops===1&&f.state.sdkStops===1,'BUILD_JOB_STOP_IS_PRODUCER_TERMINAL');}
+  finally{gate.resolve();}await cap.settlement;
+  assert.ok(cap.summary().closed&&!cap.summary().complete&&cap.summary().iteratorClosed,'BUILD_LATE_PRODUCER_CLOSE_FORGIVEN');
+});
+
+test('A7a independent loaded SDK closers run after stop failure and known errored native references can actually settle', async () => {
+  let first=0,second=0;const native={};
+  const loaded=[{stop(){first++;throw new Error('synthetic-first-sdk');}},{stop(){second++;native.close();}}];
+  const f=applicationBuildFixture({stopThrows:true,loaded,execute:async function*({cp}){const handle=cp.spawn('owned',[],{});native.close=()=>handle.emit('close',0);yield {success:true};}}),cap=f.create();
+  await cap.settlement;assert.ok(first===1&&second===1&&f.state.stops===1&&cap.summary().closed&&!cap.summary().complete,'BUILD_INDEPENDENT_CLOSERS_SKIPPED');
+  const errored=applicationBuildFixture({errorHook:true,observationMs:5,execute:async function*({cp}){cp.spawn('owned',[],{});yield {success:true};}}),other=errored.create();
+  await other.settlement;assert.ok(other.summary().closed&&!other.summary().complete&&other.summary().native.errors>0,'BUILD_KNOWN_OBSERVER_ERROR_RETAINED_FOREVER_OR_PASSED');
+});
+
+test('A7a no-return CP or Worker factory keeps UNKNOWN even when the shared guard marks its errored record closed', async () => {
+  for(const kind of ['process','thread']){
+    const f=applicationBuildFixture({observationMs:5,throwSpawn:kind==='process',throwThread:kind==='thread',execute:async function*({cp,threads}){
+      if(kind==='process')cp.spawn('owned',[],{});else new threads.Worker('owned');yield {success:true};}}),cap=f.create();
+    await cap.ready;const observed=await cap.close();let settled=false;void cap.settlement.then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(observed.native.unknown===1&&!cap.summary().closed&&!cap.summary().complete&&!settled&&f.state.signals===0,'BUILD_UNKNOWN_FACTORY_FABRICATED_CLOSE');
+  }
+});
+
+test('A7a pending schedule return remains retained, attempts independent cleanup, and never gains clean status on late resolution', async () => {
+  const gate=deferred(),f=applicationBuildFixture({observationMs:5,schedule:()=>gate.promise}),cap=f.create();
+  // load/schedule are microtasks; this is a fake observation, not a cleanup permission or an IO clock guarantee.
+  await new Promise(resolve=>setImmediate(resolve));const observed=await cap.close();
+  try{assert.ok(!observed.closed&&f.state.schedules===1&&f.state.sdkStops===1,'BUILD_PENDING_SCHEDULE_LOST_PREFIX_OR_SKIPPED_SDK');}
+  finally{gate.resolve();}await cap.settlement;
+  assert.ok(cap.summary().closed&&!cap.summary().complete&&f.state.executes===0&&f.state.stops===1,'BUILD_LATE_SCHEDULE_CLEANED_TO_PASS');
 });
