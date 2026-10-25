@@ -2,6 +2,16 @@
 import { types } from 'node:util';
 import { Buffer } from 'node:buffer';
 import net from 'node:net';
+import http from 'node:http';
+import { Readable } from 'node:stream';
+import path from 'node:path';
+import * as workerThreads from 'node:worker_threads';
+import { mkdir, lstat, realpath, readdir, open, copyFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { root, frontend, owned } from './qa-runtime.mjs';
+import { samePhysicalPath } from './qa-path-identity.mjs';
+import { frontendReceipt } from './qa-frontend.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 import { privateFrames } from './qa-business-browser-child.mjs';
 
@@ -228,4 +238,244 @@ export function openPrivacyBrowserChannel(options, dependencies = {}) {
   } },
     finish: { value: finish }, close: { value: close }, summary: { value: summary } });
   return Object.freeze(capability); // JSON {}; ready is actual TCP connect only. No Java handler/fixture implemented here.
+}
+
+const applicationInputs=['angular.json','package.json','package-lock.json','tsconfig.json','tsconfig.app.json','src','public','node_modules'];
+const sdkOmissions=new Set(['.bin','.cache','.vite']);
+const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+const fileIdentity=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
+const regular=stat=>{if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1n)throw invalid('PRIVACY_APPLICATION_INVALID');return stat;};
+function applicationSlot(handles){let resolve;const slot={handle:null,closed:false,done:new Promise(done=>{resolve=done;})};slot.resolve=resolve;handles.add(slot);return slot;}
+const applicationFileIo=Object.freeze({open,lstat,allocate:size=>Buffer.allocUnsafe(size)});
+async function applicationFile(file,handles,{remaining=2147483648,maxSize=2147483648,expectedSize,observed,text=false}={},io=applicationFileIo) {
+  await owned(file);const before=regular(await io.lstat(file,{bigint:true}));if(!samePhysicalPath(file,await realpath(file)))throw invalid('PRIVACY_APPLICATION_INVALID');
+  const slot=applicationSlot(handles);let size,hash,content;
+  try{slot.handle=await io.open(file,'r');const accepted=regular(await slot.handle.stat({bigint:true}));
+    if(!Number.isSafeInteger(remaining)||remaining<0||!Number.isSafeInteger(maxSize)||maxSize<0||accepted.size<0n
+      ||accepted.size>BigInt(remaining)||accepted.size>BigInt(maxSize)||expectedSize!==undefined&&(!Number.isSafeInteger(expectedSize)||expectedSize<0||accepted.size!==BigInt(expectedSize))
+      ||!fileIdentity(before,accepted)||observed&&!fileIdentity(observed,accepted)
+      ||!fileIdentity(accepted,regular(await lstat(file,{bigint:true}))))throw invalid('PRIVACY_APPLICATION_INVALID');
+    // Quota/identity are admitted on THIS FD before allocation, decoding, hashing or the first read.
+    size=Number(accepted.size);hash=createHash('sha256');const scratch=io.allocate(Math.min(65536,size));if(text)content=io.allocate(size);
+    for(let position=0;position<size;){const length=Math.min(scratch.length,size-position),result=await slot.handle.read(scratch,0,length,position);
+      if(!Number.isInteger(result.bytesRead)||result.bytesRead<1||result.bytesRead>length)throw invalid('PRIVACY_APPLICATION_INVALID');
+      const chunk=scratch.subarray(0,result.bytesRead);hash.update(chunk);if(text)chunk.copy(content,position);position+=result.bytesRead;}
+    if(!fileIdentity(accepted,regular(await slot.handle.stat({bigint:true})))||!fileIdentity(accepted,regular(await lstat(file,{bigint:true}))))throw invalid('PRIVACY_APPLICATION_INVALID');
+  }finally{if(slot.handle){await slot.handle.close();slot.closed=true;handles.delete(slot);slot.resolve();}}
+  if(!fileIdentity(before,regular(await lstat(file,{bigint:true}))))throw invalid('PRIVACY_APPLICATION_INVALID');
+  return {size,sha256:hash.digest('hex'),identity:before,...(text?{text:content.toString('utf8')}:{})};
+}
+async function applicationTree(directory,handles,primary=false,entryLimit=100000,byteLimit=2147483648,expectedFiles,io=applicationFileIo) {
+  const files=new Map(),dirs=new Set(['']),dirIds=new Map(),aliases=new Set();let entries=0,bytes=0;
+  const walk=async(folder,relative,depth)=>{
+    if(depth>64)throw invalid('PRIVACY_APPLICATION_INVALID');await owned(folder);const s=await lstat(folder);
+    if(!s.isDirectory()||s.isSymbolicLink()||!samePhysicalPath(folder,await realpath(folder)))throw invalid('PRIVACY_APPLICATION_INVALID');
+    dirIds.set(relative,{dev:s.dev,ino:s.ino});
+    for(const entry of await readdir(folder,{withFileTypes:true})){
+      if(primary&&(entry.name.startsWith('.env')||(relative==='node_modules'||relative.startsWith('node_modules/'))&&sdkOmissions.has(entry.name)))continue;
+      if(++entries>entryLimit)throw invalid('PRIVACY_APPLICATION_INVALID');
+      const name=relative?relative+'/'+entry.name:entry.name,alias=name.toLowerCase();if(aliases.has(alias))throw invalid('PRIVACY_APPLICATION_INVALID');aliases.add(alias);
+      if(primary&&!relative&&!applicationInputs.includes(entry.name))continue;
+      const file=path.join(folder,entry.name),stat=await lstat(file,{bigint:true});
+      if(stat.isSymbolicLink())throw invalid('PRIVACY_APPLICATION_INVALID');
+      if(stat.isDirectory()){dirs.add(name);await walk(file,name,depth+1);}else{
+        const wanted=expectedFiles?.get(name);if(expectedFiles&&!wanted)throw invalid('PRIVACY_APPLICATION_INVALID');
+        const row=await applicationFile(file,handles,{remaining:byteLimit-bytes,maxSize:wanted?.size??2147483648,expectedSize:wanted?.size,observed:stat},io);
+        bytes+=row.size;files.set(name,row);
+      }
+    }
+  };
+  await walk(directory,'',0);return {files,dirs,dirIds,entries,bytes};
+}
+function outputPath(value) {
+  if(typeof value!=='string'||!value.length||value.length>1024||!value.isWellFormed()||Buffer.byteLength(value)>1024||value!==value.normalize('NFC')
+    ||/[\\:%?#<>"|*\x00-\x1f\x7f]/.test(value)||value.split('/').some(part=>!part||part==='.'||part==='..'||/[. ]$/.test(part)))throw invalid('PRIVACY_APPLICATION_INVALID');
+  return value;
+}
+function producerOutput(value) {
+  const manifest=data(value,['schema','version','rows','fingerprint']);
+  if(manifest.schema!==1||manifest.version!=='21.2.7'||!Array.isArray(manifest.rows)||types.isProxy(manifest.rows)||Object.getPrototypeOf(manifest.rows)!==Array.prototype
+    ||manifest.rows.length<1||manifest.rows.length>2048||Reflect.ownKeys(manifest.rows).length!==manifest.rows.length+1)throw invalid('PRIVACY_APPLICATION_INVALID');
+  const rows=[],seen=new Set();let bytes=0,previous='';
+  for(let index=0;index<manifest.rows.length;index++){
+    const field=Object.getOwnPropertyDescriptor(manifest.rows,String(index));if(!field||!('value'in field))throw invalid('PRIVACY_APPLICATION_INVALID');
+    const row=data(field.value,['path','type','size','sha256']),name=outputPath(row.path);
+    if(![0,1,4].includes(row.type)||!name.startsWith(row.type===4?'dist/':'dist/browser/')||name<=previous||seen.has(name.toLowerCase())
+      ||!Number.isSafeInteger(row.size)||row.size<0||row.size>33554432||row.size>268435456-bytes||typeof row.sha256!=='string'||!/^[a-f0-9]{64}$/.test(row.sha256))throw invalid('PRIVACY_APPLICATION_INVALID');
+    previous=name;seen.add(name.toLowerCase());bytes+=row.size;rows.push(Object.freeze({path:name,type:row.type,size:row.size,sha256:row.sha256}));
+  }
+  const body={schema:1,version:'21.2.7',rows},text=JSON.stringify(body);
+  if(Buffer.byteLength(text)+100>1048576||manifest.fingerprint!==digest(Buffer.from(text)))throw invalid('PRIVACY_APPLICATION_INVALID');
+  return Object.freeze({...body,rows:Object.freeze(rows),fingerprint:manifest.fingerprint});
+}
+function producerState(value) {
+  const state=data(value,['schema','scope','code','stopped','closed','complete','outputs','jobOutputs','loggerErrors','iteratorClosed','jobClosed','creationSettled','native','producerManifest']);
+  const native=data(state.native,['processes','threads','unknown','closed','errors']);
+  if(state.schema!==1||state.scope!=='PRIVACY_BUILD_ISOLATE_OBSERVED_ONLY'||state.code!=='OK'||state.stopped!==false||state.closed!==true||state.complete!==true
+    ||state.iteratorClosed!==true||state.jobClosed!==true||state.creationSettled!==true||state.loggerErrors!==0
+    ||![state.outputs,state.jobOutputs].every(n=>Number.isInteger(n)&&n>0&&n<=65535)||native.closed!==true||native.errors!==0||native.unknown!==0
+    ||![native.processes,native.threads].every(n=>Number.isInteger(n)&&n>=0&&n<=128)||native.processes+native.threads>128)throw invalid('PRIVACY_APPLICATION_INVALID');
+  return producerOutput(state.producerManifest);
+}
+
+/** Own copy/build/HTTP infrastructure only. All gates are live private refs, never endpoint/manifest cleanup authority. */
+export function createPrivacyBrowserApplication(options,dependencies={}) {
+  let cfg,dep;
+  try{
+    cfg=data(options,['runId','originals','admitApplication','admitApi']);
+    if(typeof cfg.runId!=='string'||cfg.runId.length!==54||!run.test(cfg.runId)||typeof cfg.admitApplication!=='function'||typeof cfg.admitApi!=='function'
+      ||!cfg.originals||types.isProxy(cfg.originals)||typeof Object.getOwnPropertyDescriptor(cfg.originals,'startBuilder')?.value!=='function')throw new Error();
+    const extra=data(dependencies,['frontend','receipt','Worker','createServer','observationMs','fileIo'],[]);
+    dep={frontend,receipt:directory=>frontendReceipt(directory),Worker:workerThreads.Worker,createServer:handler=>http.createServer(handler),observationMs:15000,fileIo:applicationFileIo,...extra};
+    dep.fileIo=data(dep.fileIo,['open','lstat','allocate']);if(['open','lstat','allocate'].some(key=>typeof dep.fileIo[key]!=='function'))throw new Error();
+    if(typeof dep.frontend!=='string'||typeof dep.receipt!=='function'||typeof dep.Worker!=='function'||typeof dep.createServer!=='function'
+      ||!Number.isInteger(dep.observationMs)||dep.observationMs<1||dep.observationMs>15000)throw new Error();
+  }catch{throw invalid('PRIVACY_APPLICATION_ADMISSION');}
+  const runDir=path.join(root,'reports','privacy-browser',cfg.runId),directory=path.join(runDir,'application'),temp=path.join(runDir,'application-tmp');
+  let code='OK',closing=false,closed=false,servable=false,created=false,identity,tempIdentity,server,listenDone=false,serverClosed=false,serverAttempt=false;
+  let building,workerCap,worker,workerAttempt=false,stopSent=false,producer,producerMessages=0,copy,sourceBefore,receiptBefore,verified=false,closeWork,closeView,boundApiOrigin,httpFailure;
+  const handles=new Set(),sockets=new Set(),socketJoins=new Set(),tasks=new Set(),streams=new Set(),expected=new Map(),expectedDirs=new Set(['']),directoryIds=new Map();let requests=0;
+  let resolveServerClosed,serverTerminal=new Promise(resolve=>{resolveServerClosed=resolve;});
+  const fail=value=>{if(code==='OK')code=value;servable=false;verified=false;queueMicrotask(()=>{void closeActual().catch(()=>{});});};
+  const need=condition=>{if(!condition)throw invalid('PRIVACY_APPLICATION_INVALID');};
+  const gate=async()=>{need(!closing&&code==='OK');need(await cfg.admitApplication()===true);need(!closing&&code==='OK');};
+  const observe=async work=>{let timer;try{return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(invalid('PRIVACY_APPLICATION_TIMEOUT')),dep.observationMs);})]);}finally{clearTimeout(timer);}};
+  const primaryFingerprint=tree=>digest(Buffer.from(JSON.stringify([...tree.files].sort(([a],[b])=>a<b?-1:1).map(([file,row])=>({file,size:row.size,sha256:row.sha256})))));
+  const receiptFingerprint=value=>digest(Buffer.from(JSON.stringify(value.actual)));
+  const verifyTree=async()=>{
+    try{
+      need(created&&identity&&copy&&producer);const now=await lstat(await owned(directory),{bigint:true});need(now.dev===identity.dev&&now.ino===identity.ino&&!now.isSymbolicLink());
+      const limitBytes=[...expected.values()].reduce((sum,row)=>sum+row.size,0);
+      const actual=await applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,limitBytes,expected,dep.fileIo);need(actual.files.size===expected.size&&actual.dirs.size===expectedDirs.size);
+      for(const name of actual.dirs){need(expectedDirs.has(name));const current=actual.dirIds.get(name),before=directoryIds.get(name);
+        if(before)need(before.dev===current.dev&&before.ino===current.ino);else directoryIds.set(name,current);}
+      for(const [name,row] of actual.files){const wanted=expected.get(name);need(wanted&&wanted.size===row.size&&wanted.sha256===row.sha256);
+        if(wanted.identity)need(fileIdentity(wanted.identity,row.identity));else wanted.identity=row.identity;}
+      const source=await applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo);need(primaryFingerprint(source)===sourceBefore);
+      for(const [name,row]of copy.files)need(fileIdentity(row.identity,source.files.get(name).identity));
+      for(const [name,before]of copy.dirIds){const current=source.dirIds.get(name);need(current&&current.dev===before.dev&&current.ino===before.ino);}
+      need(receiptFingerprint(await dep.receipt(dep.frontend))===receiptBefore);
+      const tempNow=await lstat(await owned(temp),{bigint:true});need(tempIdentity&&tempNow.dev===tempIdentity.dev&&tempNow.ino===tempIdentity.ino&&!tempNow.isSymbolicLink());
+      const scratch=await applicationTree(temp,handles,false,0,0,undefined,dep.fileIo);need(scratch.files.size===0&&scratch.dirs.size===1);verified=code==='OK';return verified;
+    }catch{fail('VERIFY');verified=false;return false;}
+  };
+  const sendFixed=(response,status)=>{response.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});response.end();};
+  const routes=new Set(['/','/iniciar-sesion','/registrarse','/verificar-email','/dashboard','/dashboard/clientes','/dashboard/usuarios','/dashboard/contactos','/dashboard/empresas','/dashboard/tareas']);
+  const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.gif':'image/gif','.webp':'image/webp','.avif':'image/avif','.ico':'image/x-icon','.woff':'font/woff','.woff2':'font/woff2','.ttf':'font/ttf','.otf':'font/otf','.eot':'application/vnd.ms-fontobject','.wasm':'application/wasm','.webmanifest':'application/manifest+json','.json':'application/json; charset=utf-8','.txt':'text/plain; charset=utf-8'};
+  const httpCodes=new Set(['ENOENT','EACCES','EPERM','EBADF','EIO','ECONNRESET','EPIPE','ETIMEDOUT','ERR_STREAM_PREMATURE_CLOSE','ERR_STREAM_DESTROYED']);
+  const recordHttp=(stage,error,state)=>{if(httpFailure)return;let errorCode='UNKNOWN';
+    if(error&&!types.isProxy(error)&&types.isNativeError(error)){const d=Object.getOwnPropertyDescriptor(error,'code');if(d&&'value'in d&&typeof d.value==='string'&&d.value.length<=40&&httpCodes.has(d.value))errorCode=d.value;}
+    httpFailure={stage,errorCode,state};};
+  const request=async(req,res)=>{
+    let slot,stream,streamClosed,active=false,stage='GATE';
+    const wire={expectedBytes:0,sentBytes:0,streamEnd:false,streamClose:false,responseFinish:false,responseClose:false,aborted:false};
+    const abort=error=>{wire.aborted=true;if(active){recordHttp('RESPONSE',error,wire);fail('HTTP_FILE');}stream?.destroy(invalid('PRIVACY_APPLICATION_INVALID'));};
+    const responseTerminal=new Promise(resolve=>{res.once('finish',()=>{wire.responseFinish=true;resolve(true);});res.once('close',()=>{wire.responseClose=true;if(!res.writableFinished)abort();resolve(wire.responseFinish&&res.writableFinished);});
+      res.once('error',error=>{abort(error);resolve(false);});});
+    req.on('error',error=>{abort(error);res.destroy();});
+    try{
+      if(closing||!servable){sendFixed(res,503);return;}requests=Math.min(10001,requests+1);if(requests>10000){sendFixed(res,503);return;}
+      const target=req.url;if(typeof target!=='string'||target.length>4096||!target.isWellFormed()||!target.startsWith('/')||target.startsWith('//')||/[\\\x00-\x20\x7f#]/.test(target)) {sendFixed(res,400);return;}
+      const raw=target.split('?')[0];let decoded;try{decoded=decodeURIComponent(raw);}catch{sendFixed(res,400);return;}
+      if(/[\\:%?#\x00-\x1f\x7f]/.test(decoded)||decoded.includes('//')||decoded.split('/').some(part=>part==='.'||part==='..')||/%(?:2e|2f|5c|25)/i.test(raw)){sendFixed(res,400);return;}
+      if(!['GET','HEAD'].includes(req.method)){sendFixed(res,405);return;}
+      if(req.headers.range){sendFixed(res,416);return;}
+      if(/^\/(?:src|node_modules|\.angular|\.cache|\.env)(?:\/|\.|$)/i.test(decoded)){sendFixed(res,404);return;}
+      const relative=decoded==='/'?'index.html':decoded.slice(1);let name='dist/browser/'+relative;
+      if(!expected.has(name)){if(!routes.has(decoded)){sendFixed(res,404);return;}name='dist/browser/index.html';}
+      const row=expected.get(name),type=mime[path.extname(name)];if(!row||!type){sendFixed(res,404);return;}
+      active=true;wire.expectedBytes=req.method==='HEAD'?0:row.size;
+      await gate();need(await cfg.admitApi(boundApiOrigin)===true);need(!closing);stage='OPEN';const file=path.join(directory,...name.split('/'));await owned(file);const before=regular(await lstat(file,{bigint:true}));need(fileIdentity(row.identity,before));
+      slot=applicationSlot(handles);slot.handle=await dep.fileIo.open(file,'r');const accepted=regular(await slot.handle.stat({bigint:true}));need(!closing&&!wire.aborted&&accepted.size===BigInt(row.size)&&fileIdentity(before,accepted));
+      const hash=createHash('sha256'),scratch=Buffer.allocUnsafe(65536);
+      stage='PRE_READ';for(let position=0;position<row.size;){const length=Math.min(scratch.length,row.size-position),r=await slot.handle.read(scratch,0,length,position);need(!closing&&!wire.aborted&&Number.isInteger(r.bytesRead)&&r.bytesRead>0&&r.bytesRead<=length);position+=r.bytesRead;hash.update(scratch.subarray(0,r.bytesRead));}
+      stage='PRE_STAT';need(hash.digest('hex')===row.sha256&&fileIdentity(before,regular(await slot.handle.stat({bigint:true})))&&fileIdentity(before,regular(await lstat(file,{bigint:true})))&&!closing&&!wire.aborted);
+      stage='SEND';
+      res.writeHead(200,{'Content-Type':type,'Content-Length':row.size,'Cache-Control':'no-store'});
+      if(req.method==='HEAD'||row.size===0){stage='RESPONSE';res.end();need(await responseTerminal);return;}
+      const sentHash=createHash('sha256');let readBytes=0,lastChunk;
+      // The reader stream owns no FD: destroy/autoDestroy cannot invalidate the owner's poststat or double-close it.
+      stream=Readable.from((async function*(){while(readBytes<row.size){need(!closing&&!wire.aborted);const chunk=Buffer.allocUnsafe(Math.min(65536,row.size-readBytes));stage='READ';
+        const result=await slot.handle.read(chunk,0,chunk.length,readBytes);need(!closing&&!wire.aborted&&Number.isInteger(result.bytesRead)&&result.bytesRead>0&&result.bytesRead<=chunk.length);
+        const bytes=chunk.subarray(0,result.bytesRead);readBytes+=result.bytesRead;sentHash.update(bytes);stage='SEND';
+        if(readBytes===row.size)lastChunk=bytes;else yield bytes;}})(),{objectMode:false});streams.add(stream);
+      streamClosed=new Promise(resolve=>stream.once('close',()=>{wire.streamClose=true;streams.delete(stream);resolve();}));
+      await new Promise((resolve,reject)=>{stream.once('end',()=>{wire.streamEnd=true;resolve();});stream.once('close',()=>{if(!stream.readableEnded)reject(invalid('PRIVACY_APPLICATION_INVALID'));});
+        stream.once('error',reject);stream.pipe(res,{end:false});stream.on('data',bytes=>{wire.sentBytes+=bytes.length;});});
+      await streamClosed;stage='POST_STAT';need(!closing&&!wire.aborted&&readBytes===row.size&&lastChunk&&sentHash.digest('hex')===row.sha256);
+      need(fileIdentity(accepted,regular(await slot.handle.stat({bigint:true})))&&fileIdentity(accepted,regular(await lstat(file,{bigint:true})))&&!closing&&!wire.aborted);
+      // Do not let Content-Length become complete while still awaiting poststat/EOF. At most ONE <=64KiB tail is retained.
+      stage='RESPONSE';res.end(lastChunk);wire.sentBytes+=lastChunk.length;need(await responseTerminal);need(wire.sentBytes===wire.expectedBytes&&!wire.aborted);
+    }catch(error){recordHttp(stage,error,wire);fail('HTTP_FILE');if(!res.headersSent)sendFixed(res,closing?503:404);else res.destroy();}
+    finally{if(stream){stream.destroy();await streamClosed;}if(slot?.handle){try{await slot.handle.close();slot.closed=true;handles.delete(slot);slot.resolve();}catch(error){recordHttp('FD_CLOSE',error,wire);fail('FD_CLOSE');}}}
+  };
+  const ready=Promise.resolve().then(async()=>{
+    try{
+      await gate();await owned(runDir);const parent=await lstat(runDir);need(parent.isDirectory()&&!parent.isSymbolicLink()&&samePhysicalPath(runDir,await realpath(runDir)));
+      await gate();await mkdir(directory);created=true;identity=await lstat(directory,{bigint:true});await mkdir(temp);tempIdentity=await lstat(temp,{bigint:true});
+      await gate();serverAttempt=true;server=dep.createServer((req,res)=>{if(closing||tasks.size>=64){sendFixed(res,503);return;}
+        const task=request(req,res);tasks.add(task);void task.finally(()=>tasks.delete(task)).catch(()=>{fail('HTTP');});});server.maxConnections=64;
+      server.on('error',()=>fail('HTTP_SERVER'));server.on('connection',socket=>{sockets.add(socket);let joined;
+        joined=new Promise(resolve=>socket.once('close',()=>{sockets.delete(socket);socketJoins.delete(joined);resolve();}));socketJoins.add(joined);
+        socket.on('error',()=>{});if(closing||sockets.size>64)socket.destroy();});
+      server.on('close',()=>{serverClosed=true;resolveServerClosed();if(!closing&&code==='OK')fail('HTTP_UNEXPECTED_CLOSE');});
+      server.on('listening',()=>{listenDone=true;serverClosed=false;serverTerminal=new Promise(resolve=>{resolveServerClosed=resolve;});});
+      await new Promise((resolve,reject)=>{server.once('error',reject);server.once('close',()=>reject(invalid('PRIVACY_APPLICATION_INVALID')));server.listen(0,'127.0.0.1',resolve);});listenDone=true;need(!closing&&![8080,4200].includes(server.address().port));
+    }catch{fail('PREPARATION');throw invalid('PRIVACY_APPLICATION_INVALID');}
+  });void ready.catch(()=>{});
+  const build=apiOrigin=>{
+    if(building||closing||code!=='OK'){fail('BUILD_ADMISSION');return Promise.reject(invalid('PRIVACY_APPLICATION_INVALID'));}
+    building=(async()=>{try{
+      await ready;await gate();need(typeof apiOrigin==='string'&&/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(apiOrigin));const uri=new URL(apiOrigin);need(uri.origin===apiOrigin&&+uri.port>=1024&&+uri.port<=65535&&![8080,4200].includes(+uri.port));
+      need(await cfg.admitApi(apiOrigin)===true);boundApiOrigin=apiOrigin;await gate();receiptBefore=receiptFingerprint(await dep.receipt(dep.frontend));
+      copy=await applicationTree(dep.frontend,handles,true,100000,2147483648,undefined,dep.fileIo);sourceBefore=primaryFingerprint(copy);
+      for(const dir of [...copy.dirs].filter(Boolean).sort((a,b)=>a.split('/').length-b.split('/').length)){await gate();await mkdir(path.join(directory,...dir.split('/')));expectedDirs.add(dir);}
+      for(const [name,row] of copy.files){await gate();const from=path.join(dep.frontend,...name.split('/')),to=path.join(directory,...name.split('/'));
+        need(fileIdentity(row.identity,regular(await lstat(from,{bigint:true}))));await copyFile(from,to,constants.COPYFILE_EXCL);
+        const actual=await applicationFile(to,handles,{remaining:row.size,maxSize:row.size,expectedSize:row.size},dep.fileIo);need(actual.sha256===row.sha256&&fileIdentity(row.identity,regular(await lstat(from,{bigint:true}))));expected.set(name,actual);}
+      const envName='src/environments/environment.development.ts',envText=`export const environment = {\n  production: false,\n  apiUrl: '${apiOrigin}/api'\n};\n`;
+      const angularName='angular.json';need(expected.has(envName)&&expected.has(angularName));
+      const configRow=expected.get(angularName),configFile=await applicationFile(path.join(directory,angularName),handles,
+        {remaining:configRow.size,maxSize:configRow.size,expectedSize:configRow.size,observed:configRow.identity,text:true},dep.fileIo);
+      need(configFile.sha256===configRow.sha256);const angular=JSON.parse(configFile.text);angular.cli={...angular.cli,analytics:false,cache:{...angular.cli?.cache,enabled:false}};
+      for(const [name,text] of [[envName,envText],[angularName,JSON.stringify(angular,null,2)+'\n']]){await gate();const file=path.join(directory,...name.split('/')),slot=applicationSlot(handles);
+        try{slot.handle=await open(await owned(file),'r+');need(fileIdentity(expected.get(name).identity,regular(await slot.handle.stat({bigint:true}))));await slot.handle.truncate(0);await slot.handle.writeFile(text);}
+        finally{if(slot.handle){await slot.handle.close();slot.closed=true;handles.delete(slot);slot.resolve();}}
+        const size=Buffer.byteLength(text),actual=await applicationFile(path.join(directory,...name.split('/')),handles,{remaining:size,maxSize:size,expectedSize:size},dep.fileIo);need(actual.sha256===digest(Buffer.from(text)));expected.set(name,actual);}
+      const preparedBytes=[...expected.values()].reduce((sum,row)=>sum+row.size,0);
+      const prepared=await applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,preparedBytes,expected,dep.fileIo);need(prepared.files.size===expected.size&&prepared.dirs.size===expectedDirs.size);
+      for(const name of prepared.dirs)need(expectedDirs.has(name));for(const [name,row] of prepared.files)need(expected.get(name)?.sha256===row.sha256);
+      for(const [name,id]of prepared.dirIds)directoryIds.set(name,id);
+      need(sourceBefore===primaryFingerprint(await applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo))&&receiptBefore===receiptFingerprint(await dep.receipt(dep.frontend)));
+      need(await cfg.admitApi(apiOrigin)===true);await gate();
+      const env={};for(const key of ['PATH','SystemRoot','WINDIR','COMSPEC','PATHEXT','HOME','USERPROFILE','APPDATA','LOCALAPPDATA','LANG','LC_ALL']){const actual=Object.keys(process.env).find(name=>name.toUpperCase()===key.toUpperCase());if(actual)env[key]=process.env[actual];}
+      env.TEMP=env.TMP=env.TMPDIR=temp;env.NG_CLI_ANALYTICS='false';
+      workerCap=cfg.originals.startBuilder(()=>{workerAttempt=true;worker=new dep.Worker(new URL('./qa-business-browser-build.mjs',import.meta.url),{workerData:{directory,privacyBuild:true},env,execArgv:[],stdout:true,stderr:true});
+        try{worker.on('message',value=>{producerMessages=Math.min(2,producerMessages+1);try{need(producerMessages===1);producer=producerState(value);}catch{fail('PRODUCER');}});
+          if(closing&&!stopSent){stopSent=true;worker.postMessage('STOP');}}catch{fail('OBSERVER');}return worker;});
+      await workerCap.ready;if(closing&&worker&&!stopSent&&!workerCap.summary().exited){stopSent=true;worker.postMessage('STOP');}await workerCap.settlement;
+      const source=workerCap.summary();need(source.sourceComplete&&source.exitCode===0&&source.exited&&source.stdoutEof&&source.stderrEof&&producerMessages===1&&producer&&code==='OK'&&!closing);
+      for(const row of producer.rows){need(!expected.has(row.path));expected.set(row.path,{size:row.size,sha256:row.sha256});const parts=row.path.split('/');for(let i=1;i<parts.length;i++)expectedDirs.add(parts.slice(0,i).join('/'));}
+      need(await cfg.admitApi(apiOrigin)===true);await gate();need(await verifyTree());need(!closing&&code==='OK');servable=true;return true;
+    }catch{fail('BUILD');throw invalid('PRIVACY_APPLICATION_INVALID');}})();void building.catch(()=>{});return building;
+  };
+  const closeActual=()=>closeWork??=(async()=>{
+    closing=true;servable=false;
+    const stopWorker=()=>{try{if(worker&&!stopSent&&!workerCap?.summary().exited){stopSent=true;worker.postMessage('STOP');}}catch{fail('STOP');}};stopWorker();
+    const stopHttp=()=>{for(const stream of streams)try{stream.destroy();}catch{fail('HTTP_CLOSE');}for(const socket of sockets)try{socket.destroy();}catch{fail('HTTP_CLOSE');}
+      if(server&&!serverClosed){try{server.close(()=>{});}catch{fail('HTTP_CLOSE');}}};stopHttp();
+    await ready.catch(()=>{});stopHttp();await building?.catch(()=>{});stopWorker();await workerCap?.settlement;stopHttp();
+    if(server){if(listenDone&&!serverClosed)await serverTerminal;}else if(serverAttempt)await new Promise(()=>{});
+    while(socketJoins.size)await Promise.all([...socketJoins]);while(tasks.size)await Promise.all([...tasks]);
+    while(handles.size)await Promise.all([...handles].map(slot=>slot.done));closed=created&&!!identity&&!!tempIdentity&&(!server||serverClosed)&&(!workerCap||!workerCap.summary().pending);
+  })();
+  const summary=()=>Object.freeze({schema:1,scope:'OWN_FRONTEND_INFRA_NOT_E2B',code,ready:listenDone&&!closing&&!serverClosed&&code==='OK',servable,created,closed:closed&&handles.size===0&&streams.size===0&&sockets.size===0&&tasks.size===0,verified,
+    buildAttempted:!!building,workerAttempted:workerAttempt,producerMessages,copiedFiles:copy?.files.size??0,outputFiles:producer?.rows.length??0,requests,openFiles:handles.size,openStreams:streams.size,openSockets:sockets.size,
+    ...(httpFailure?{httpDiagnostic:Object.freeze({schema:1,stage:httpFailure.stage,errorCode:httpFailure.errorCode,...httpFailure.state})}:{})});
+  const close=()=>{const actual=closeActual();return closeView??=observe(actual).then(async()=>{if(copy&&producer){
+      // closeWork is settled now; readonly verification will not recursively wait on itself.
+      await verifyTree();}return summary();},()=>{fail('CLOSE_TIMEOUT');return summary();});};
+  const verify=async()=>{try{if(closing&&closeWork)await closeWork;return await verifyTree();}catch{fail('VERIFY');return false;}};
+  const capability={};Object.defineProperties(capability,{ready:{value:ready},origin:{value:()=>{need(listenDone&&!closing&&!serverClosed&&code==='OK');return `http://127.0.0.1:${server.address().port}`;}},
+    build:{value:build},close:{value:close},verify:{value:verify},summary:{value:summary}});return Object.freeze(capability);
 }
