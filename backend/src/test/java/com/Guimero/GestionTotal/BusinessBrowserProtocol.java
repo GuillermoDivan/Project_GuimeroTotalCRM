@@ -71,9 +71,13 @@ final class BusinessBrowserProtocol {
         private static IllegalStateException rejected() { return new IllegalStateException("PRIVACY_BROWSER_PROTOCOL_INVALID"); }
         private void require(boolean condition) { if (!condition) throw rejected(); }
         synchronized Map<String,Object> readRegister(InputStream input, Socket socket) {
+            try { require(!invalid && !closed && sequence < 256); return acceptRegister(read(input, socket)); }
+            catch (Exception failure) { invalid = true; throw rejected(); }
+        }
+        /** Package-private dispatch of ONE node already obtained by strict read(<=4096); no reread/reserialization. */
+        synchronized Map<String,Object> acceptRegister(JsonNode node) {
             try {
                 require(!invalid && !closed && sequence < 256);
-                JsonNode node = read(input, socket); // Real strict framing/duplicates/trailing, <=4096 bytes before parse.
                 binding.authenticate(node, FIELDS);
                 require(node.path("op").isTextual() && node.path("op").asText().equals("register-known"));
                 require(node.path("caseId").isTextual() && node.path("caseId").asText().equals(flow.name())

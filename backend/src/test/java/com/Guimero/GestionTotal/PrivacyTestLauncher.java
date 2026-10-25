@@ -165,6 +165,10 @@ public final class PrivacyTestLauncher {
         BusinessFixtureSession.current();
         return executeSelections(List.of(new Selection("BF01",BusinessBrowserFixtureIT.class.getName(),"serveBoundBrokerUntilBrowserResourcesClose")),null,false,results);
     }
+    static Outcome executePrivacyBrowserReady(Map<String,String> results) {
+        BusinessFixtureSession.current();
+        return executeSelections(List.of(new Selection("PF00",PrivacyBrowserFixtureIT.class.getName(),"backendReadinessAndBoundRegistrationBridge")),null,false,results);
+    }
     static Outcome discoveryFailureControl() {
         return execute(PrivacyCanaryTest.BenignControl.class, List.of("exercise"), null, true);
     }

@@ -1,0 +1,164 @@
+package com.Guimero.GestionTotal;
+
+import org.junit.jupiter.api.Test;
+import java.io.*;
+import java.net.*;
+import java.net.http.*;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.*;
+import com.fasterxml.jackson.databind.JsonNode;
+import static com.Guimero.GestionTotal.BusinessAcceptanceFixture.check;
+
+/** PF00 is backend+broker readiness with a SAME-JVM Java TCP peer, not Node/Chromium/E2-B. */
+class PrivacyBrowserFixtureIT {
+    private static int manualHttp, fixtureHttp, registered;
+    private static boolean graphObserved, originClosed, brokerClosed, backendClosed;
+    static String summaryJson() {
+        try { return BusinessBrowserProtocol.JSON.writeValueAsString(Map.of("manualHttp",manualHttp,"fixtureHttp",fixtureHttp,"nodeRequests",0,
+                "registered",registered,"graphObserved",graphObserved,"originClosed",originClosed,"brokerClosed",brokerClosed,"backendClosed",backendClosed)); }
+        catch(Exception failure){return "{}";}
+    }
+    @Test void backendReadinessAndBoundRegistrationBridge() throws Exception {
+        // Pure guard controls, not resource proof: every unknown input must keep the new main alive.
+        for(int mask=0;mask<8;mask++)check(BusinessFixtureMain.privacyMayExit((mask&1)!=0,(mask&2)!=0,(mask&4)!=0)==(mask==7));
+        smtpSlotControls(); // Isolated Java memory fakes using the SAME slot as privacy SMTP, before any app factory.
+        var f=BusinessAcceptanceFixture.openPrivacyBrowser();
+        try(f) {
+            try {
+                check(f.scalar("SELECT VERSION()").equals("8.0.36"));
+                check(f.scalar("SELECT COUNT(*) FROM flyway_schema_history WHERE success=1 AND version IN ('1','2')").equals("2"));
+                var admin=f.admin();var user=f.account();var beforeLogin=f.graph();
+                var client=f.privacyClient();
+                // Deliberately outside f.request/f.login: no automatic JWT registration in those helpers.
+                var login=post(client,f.apiOrigin()+"/api/auth/login",Map.of("email",admin.email(),"password",admin.password()),200);
+                String access=login.path("access").asText(),refresh=login.path("refresh").asText();
+                check(PrivacyCanaries.validValue(access)&&PrivacyCanaries.validValue(refresh)&&f.graph().equals(beforeLogin));
+                var body=f.registration(user);String bodyText=BusinessBrowserProtocol.JSON.writeValueAsString(body);
+                f.owner.registry.register(PrivacyCanaries.Kind.BODY,bodyText); // Known functional input before actual use.
+                var created=post(client,f.apiOrigin()+"/api/auth/register",body,201);
+                BusinessBrowserProtocol.fields(created,Set.of("message"));
+                check(created.path("message").isTextual()&&created.path("message").textValue().equals("Cuenta creada. Revisá tu correo para confirmar la dirección."));
+                check(f.scalar("SELECT CONCAT(role,':',CAST(enabled AS UNSIGNED),':',CAST(emailVerified AS UNSIGNED)) FROM usuarios WHERE email=?",user.email()).equals("USER:1:0"));
+                String verification=f.confirmation(user);f.noPendingMail();check(f.mailAttempts()==1);
+                var after=f.graph();
+                check(after.size()==6&&after.get("usuarios").size()==beforeLogin.get("usuarios").size()+1
+                        &&after.get("email_verification_tokens").size()==beforeLogin.get("email_verification_tokens").size()+1);
+                for(var row:beforeLogin.get("usuarios").entrySet())check(after.get("usuarios").get(row.getKey()).equals(row.getValue()));
+                for(String table:List.of("empresas","clientes","tareas","mensajes_contacto"))check(after.get(table).equals(beforeLogin.get(table)));
+                try(var broker=new Broker(f)) {
+                    broker.exchange(user.email(),user.password(),bodyText,access,refresh,verification);
+                }
+                brokerClosed=true;registered=6;check(f.graph().equals(after));graphObserved=true;
+                fixtureHttp=f.requestCount();check(manualHttp==2&&fixtureHttp==0);
+            } catch(Throwable failure){f.diagnostic(failure);throw new IllegalStateException("PRIVACY_BACKEND_BROKER_CONTROL_FAILED");}
+        }
+        originClosed=f.privacyOriginClosed();backendClosed=f.physicallyClosedApplications(1);check(originClosed&&backendClosed&&brokerClosed);
+    }
+    private static void smtpSlotControls() {
+        // These are Java object fakes only: no SMTP socket/thread/component or admission flag on a live fixture.
+        final class Resource { boolean started,closed;int closes;void close(){if(!closed){closed=true;closes++;}} }
+        var denied=new BusinessAcceptanceFixture.PrivacySmtpSlot<Resource>();int[] calls={0};boolean rejected=false;
+        try{denied.create(false,()->{calls[0]++;return new Resource();});}catch(IllegalStateException failure){rejected="PRIVACY_SMTP_ADMISSION_REJECTED".equals(failure.getMessage());}
+        check(rejected&&calls[0]==0&&denied.phase()==BusinessAcceptanceFixture.PrivacySmtpSlot.Phase.NOT_ATTEMPTED&&denied.reference()==null);
+        check(denied.closeObserved(value->{calls[0]++;return true;})&&calls[0]==0);
+        var unknown=new BusinessAcceptanceFixture.PrivacySmtpSlot<Resource>();var escaped=new Resource();rejected=false;
+        try{unknown.create(true,()->{
+            check(unknown.phase()==BusinessAcceptanceFixture.PrivacySmtpSlot.Phase.CREATING&&unknown.reference()==null);
+            calls[0]++;escaped.started=true;throw new AssertionError("SYNTHETIC_SMTP_AFTER_START");
+        });}catch(IllegalStateException failure){rejected="PRIVACY_SMTP_FACTORY_UNKNOWN".equals(failure.getMessage())&&failure.getCause()==null;}
+        check(rejected&&calls[0]==1&&escaped.started&&!escaped.closed&&unknown.phase()==BusinessAcceptanceFixture.PrivacySmtpSlot.Phase.UNKNOWN&&unknown.reference()==null);
+        for(int attempt=0;attempt<2;attempt++)check(!unknown.closeObserved(value->{calls[0]++;value.close();return value.closed;}));
+        check(calls[0]==1&&unknown.phase()==BusinessAcceptanceFixture.PrivacySmtpSlot.Phase.UNKNOWN);
+        check(!BusinessFixtureMain.privacyMayExit(unknown.closeObserved(value->true),true,true));
+        var observed=new BusinessAcceptanceFixture.PrivacySmtpSlot<Resource>();var resource=new Resource();
+        Resource loose=observed.create(true,()->resource);check(loose==resource);loose=null;
+        for(int attempt=0;attempt<2;attempt++)check(observed.closeObserved(value->{check(value==resource);value.close();return value.closed;}));
+        check(observed.reference()==resource&&resource.closed&&resource.closes==1&&observed.phase()==BusinessAcceptanceFixture.PrivacySmtpSlot.Phase.OBSERVED);
+    }
+    private static JsonNode post(HttpClient client,String url,Object body,int status) throws Exception {
+        var request=HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(10)).header("Content-Type","application/json")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(BusinessBrowserProtocol.JSON.writeValueAsBytes(body))).build();
+        manualHttp++;var future=client.sendAsync(request,ignored->new DiagnosticPrivacyRuntimeIT.BoundedBody());
+        HttpResponse<String> response;
+        try{response=future.get(10,TimeUnit.SECONDS);}catch(Exception failure){future.cancel(true);throw new IllegalStateException("PRIVACY_OWN_HTTP_INCOMPLETE");}
+        check(response.statusCode()==status&&response.headers().firstValue("Referrer-Policy").orElse("").equals("no-referrer"));
+        return BusinessBrowserProtocol.JSON.readTree(response.body()); // Functional RAM only; never emitted to a diagnostic sink.
+    }
+    private static final class Broker implements AutoCloseable {
+        private final BusinessAcceptanceFixture f;
+        private final BusinessBrowserProtocol.Binding binding;
+        private final BusinessBrowserProtocol.PrivacyRegistration registration;
+        private ServerSocket listener;
+        private volatile Socket accepted;
+        private Socket client;
+        private ExecutorService workers;
+        private Future<?> serving;
+        private boolean listenerAttempt,workerAttempt,clientAttempt;
+        private volatile boolean acceptAttempt,serverFinished,serverEof,clientEof,closing;
+        private boolean closed;
+        Broker(BusinessAcceptanceFixture f) throws Exception {
+            this.f=f;
+            byte[] nonce=new byte[32];new java.security.SecureRandom().nextBytes(nonce);
+            binding=new BusinessBrowserProtocol.Binding(f.owner.ids.run(),f.owner.ids.resource().toString(),f.owner.ids.operation().toString(),
+                    UUID.randomUUID().toString(),Base64.getUrlEncoder().withoutPadding().encodeToString(nonce));
+            f.owner.registry.register(PrivacyCanaries.Kind.PASSWORD,binding.nonce());
+            registration=BusinessBrowserProtocol.privacyOperation(binding,f.owner.registry,BusinessBrowserProtocol.PrivacyFlow.AUTH_MAIL,BusinessBrowserProtocol.PrivacyPhase.INPUTS);
+            synchronized(f){f.registerBrowserBroker(this);f.active();listenerAttempt=true;listener=new ServerSocket();
+                listener.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),0));listener.setSoTimeout(5000);
+                workerAttempt=true;workers=Executors.newSingleThreadExecutor();}
+        }
+        void exchange(String email,String password,String body,String access,String refresh,String verification) throws Exception {
+            synchronized(this){check(!closing);serving=workers.submit(()->{try{serve();}catch(Exception failure){throw new IllegalStateException("PRIVACY_BROKER_SERVER_FAILED");}});
+                clientAttempt=true;client=new Socket();client.connect(new InetSocketAddress("127.0.0.1",listener.getLocalPort()),5000);client.setSoTimeout(5000);}
+            var output=client.getOutputStream();var input=client.getInputStream();
+            BusinessBrowserProtocol.write(output,Map.of("run",binding.run(),"resource",binding.resource(),"operation",binding.operation(),"session",binding.session(),"nonce",binding.nonce()));
+            var auth=BusinessBrowserProtocol.read(input,null);BusinessBrowserProtocol.fields(auth,Set.of("schema","ok"));check(auth.path("schema").asInt()==1&&auth.path("ok").asBoolean());
+            register(output,input,1,PrivacyCanaries.Kind.EMAIL,email);register(output,input,2,PrivacyCanaries.Kind.PASSWORD,password);
+            register(output,input,3,PrivacyCanaries.Kind.BODY,body);register(output,input,4,PrivacyCanaries.Kind.ACCESS,access);
+            register(output,input,5,PrivacyCanaries.Kind.REFRESH,refresh);register(output,input,6,PrivacyCanaries.Kind.VERIFICATION,verification);
+            BusinessBrowserProtocol.write(output,Map.of("run",binding.run(),"resource",binding.resource(),"operation",binding.operation(),"session",binding.session(),"nonce",binding.nonce(),"op","browser-closed","caseId","AUTH_MAIL"));
+            var ack=BusinessBrowserProtocol.read(input,null);BusinessBrowserProtocol.fields(ack,Set.of("schema","ok","caseId","closed"));
+            check(ack.path("schema").asInt()==1&&ack.path("ok").asBoolean()&&ack.path("closed").asBoolean()&&ack.path("caseId").asText().equals("AUTH_MAIL"));
+            client.shutdownOutput();clientEof=input.read()==-1;check(clientEof);client.close();serving.get(10,TimeUnit.SECONDS);
+            check(serverFinished&&serverEof); // Actual EOF of this Java peer, never evidence that a browser existed/closed.
+        }
+        private void register(OutputStream output,InputStream input,int seq,PrivacyCanaries.Kind kind,String value) throws Exception {
+            var frame=new LinkedHashMap<String,Object>();frame.put("run",binding.run());frame.put("resource",binding.resource());frame.put("operation",binding.operation());
+            frame.put("session",binding.session());frame.put("nonce",binding.nonce());frame.put("op","register-known");frame.put("caseId","AUTH_MAIL");
+            frame.put("phase","INPUTS");frame.put("seq",seq);frame.put("kind",kind.name());frame.put("value",value);BusinessBrowserProtocol.write(output,frame);
+            var ack=BusinessBrowserProtocol.read(input,null);BusinessBrowserProtocol.fields(ack,Set.of("schema","ok","seq","kind","counts"));
+            check(ack.path("schema").asInt()==1&&ack.path("ok").asBoolean()&&ack.path("seq").asInt()==seq&&ack.path("kind").asText().equals(kind.name()));
+            check(ack.path("counts").size()==6&&ack.path("counts").path(kind.name()).asInt()==1);
+        }
+        private void serve() throws Exception {
+            try {
+                acceptAttempt=true;accepted=listener.accept();listener.close();accepted.setSoTimeout(5000);check(!closing);
+                var input=accepted.getInputStream();var output=accepted.getOutputStream();
+                binding.authenticate(BusinessBrowserProtocol.read(input,null),Set.of("run","resource","operation","session","nonce"));
+                BusinessBrowserProtocol.write(output,Map.of("schema",1,"ok",true));boolean terminal=false;int count=0;
+                for(JsonNode node;(node=BusinessBrowserProtocol.read(input,null))!=null;) {
+                    f.active();check(!terminal);
+                    if(node.path("op").asText().equals("register-known")){BusinessBrowserProtocol.write(output,registration.acceptRegister(node));count++;}
+                    else {
+                        binding.authenticate(node,Set.of("run","resource","operation","session","nonce","op","caseId"));
+                        check(node.path("op").asText().equals("browser-closed")&&node.path("caseId").asText().equals("AUTH_MAIL")&&count==6);
+                        registration.closeRegistration();terminal=true;
+                        BusinessBrowserProtocol.write(output,Map.of("schema",1,"ok",true,"caseId","AUTH_MAIL","closed",true));accepted.shutdownOutput();
+                    }
+                }
+                serverEof=true;check(terminal);
+            } finally {if(accepted!=null)accepted.close();serverFinished=true;}
+        }
+        @Override public synchronized void close() throws Exception {
+            if(closed)return;closing=true;boolean complete=true;
+            for(var socket:new Socket[]{client,accepted})if(socket!=null){try{socket.close();complete &= socket.isClosed();}catch(Exception failure){complete=false;}}
+            if(listener!=null){try{listener.close();complete &= listener.isClosed();}catch(Exception failure){complete=false;}}
+            if(workers!=null){workers.shutdown();complete &= workers.awaitTermination(5,TimeUnit.SECONDS);}
+            complete &= (!listenerAttempt||listener!=null)&&(!workerAttempt||workers!=null)&&(!clientAttempt||client!=null)&&(!acceptAttempt||accepted!=null);
+            complete &= (workers==null||workers.isTerminated())&&(client==null||client.isClosed())&&(accepted==null||accepted.isClosed());
+            check(complete);closed=true;
+        }
+    }
+}
