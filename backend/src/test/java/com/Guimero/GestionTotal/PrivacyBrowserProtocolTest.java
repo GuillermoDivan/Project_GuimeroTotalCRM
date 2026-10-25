@@ -115,9 +115,48 @@ class PrivacyBrowserProtocolTest {
 
     @Test void pureSelectorHasOnlyLiteralProtocolMethods() throws Exception {
         var entries = PrivacyTestLauncher.manifest("browser-protocol");
-        require(entries.size() == 6 && entries.stream().map(PrivacyTestLauncher.Selection::id).toList().equals(List.of("PB00","PB01","PB02","PB03","PB04","PB05")));
+        require(entries.size() == 8 && entries.stream().map(PrivacyTestLauncher.Selection::id).toList().equals(List.of("PB00","PB01","PB02","PB03","PB04","PB05","PB06","PB07")));
         require(entries.getFirst().className().equals(BusinessBrowserProtocolTest.class.getName())
                 && entries.getFirst().method().equals("privateFramesRejectForeignIdentityNonceOperationsLimitsAndPartialData")
-                && entries.subList(1,6).stream().allMatch(entry -> entry.className().equals(PrivacyBrowserProtocolTest.class.getName())));
+                && entries.subList(1,8).stream().allMatch(entry -> entry.className().equals(PrivacyBrowserProtocolTest.class.getName())));
+        require(entries.get(6).method().equals("setupBootstrapHasDistinctResourcesStrictTypesAndNoFreeOriginAuthority")
+                && entries.get(7).method().equals("setupReplyIsSingleAndOnlyAuthenticatedBootstrapEofIsExpectedIncomplete"));
+    }
+    @Test void setupBootstrapHasDistinctResourcesStrictTypesAndNoFreeOriginAuthority() throws Exception {
+        var ids=new BusinessFixtureOutput.Ids("20261025090000000-11111111-1111-4111-8111-111111111111",
+                UUID.fromString("22222222-2222-4222-8222-222222222222"),UUID.fromString("33333333-3333-4333-8333-333333333333"));
+        var base=new LinkedHashMap<String,Object>();base.put("schema",1);base.put("caseId","AUTH_MAIL");base.put("stage","BOOTSTRAP_ONLY");
+        base.put("run",ids.run());base.put("operation",ids.operation().toString());base.put("jvmResource",ids.resource().toString());
+        base.put("nodeResource","44444444-4444-4444-8444-444444444444");base.put("nonce","n".repeat(43));base.put("origin","http://127.0.0.1:45123");
+        var parsed=PrivacyBrowserFixtureIT.parseSetup(JSON.valueToTree(base),ids);require(!parsed.nodeResource().equals(parsed.jvmResource()));
+        var invalid=new ArrayList<Map<String,Object>>();
+        for(String field:base.keySet()){var missing=new LinkedHashMap<>(base);missing.remove(field);invalid.add(missing);}
+        for(var field:List.of(Map.entry("schema",(Object)4294967297L),Map.entry("caseId",(Object)"B1"),Map.entry("stage",(Object)"TOKENS"),
+                Map.entry("nodeResource",(Object)ids.resource().toString()),Map.entry("nonce",(Object)"n".repeat(32)),Map.entry("operation",(Object)"foreign"),
+                Map.entry("jvmResource",(Object)"44444444-4444-4444-8444-444444444444"),Map.entry("origin",(Object)true))){var value=new LinkedHashMap<>(base);value.put(field.getKey(),field.getValue());invalid.add(value);}
+        for(String origin:List.of("http://localhost:45123","http://127.0.0.1:8080","http://127.0.0.1:45123/","http://127.0.0.1:45123?token=private","http://user@127.0.0.1:45123")){
+            var value=new LinkedHashMap<>(base);value.put("origin",origin);invalid.add(value);}
+        var extra=new LinkedHashMap<>(base);extra.put("sql","not-permitted");invalid.add(extra);
+        for(var value:invalid){boolean rejected=false;try{PrivacyBrowserFixtureIT.parseSetup(JSON.valueToTree(value),ids);}catch(RuntimeException failure){rejected=true;}require(rejected);}
+        boolean denied=false;try{BusinessAcceptanceFixture.openPrivacyBrowser(parsed.origin());}catch(IllegalStateException failure){denied=true;}
+        require(denied&&!BusinessFixtureSession.present()); // Before fixture construction/registration/SQL/SMTP: parsing is NOT a live admission.
+        var selections=PrivacyTestLauncher.privacyBrowserSetupSelections();require(selections.size()==1&&selections.getFirst().id().equals("PF01")
+                &&selections.getFirst().className().equals(PrivacyBrowserFixtureIT.class.getName())&&selections.getFirst().method().equals("nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal"));
+    }
+    @Test void setupReplyIsSingleAndOnlyAuthenticatedBootstrapEofIsExpectedIncomplete() throws Exception {
+        var binding=binding();var auth=Map.of("run",binding.run(),"resource",binding.resource(),"operation",binding.operation(),"session",binding.session(),"nonce",binding.nonce());
+        var exchange=new PrivacyBrowserFixtureIT.SetupExchange(binding,"http://127.0.0.1:45124");var reply=exchange.authenticate(JSON.valueToTree(auth));
+        require(reply.keySet().equals(Set.of("schema","ok","caseId","stage","apiOrigin"))&&reply.get("schema").equals(1)&&reply.get("ok").equals(true)
+                &&reply.get("stage").equals("BOOTSTRAP_ONLY")&&reply.get("caseId").equals("AUTH_MAIL")&&!JSON.writeValueAsString(reply).contains(binding.nonce()));
+        exchange.expectedEof(null);require(exchange.observedIncomplete());
+        for(String mode:List.of("early-eof","wrong-nonce","replay","browser-terminal","registration")){
+            var rejected=new PrivacyBrowserFixtureIT.SetupExchange(binding,"http://127.0.0.1:45124");boolean failed=false;
+            try{if(mode.equals("early-eof"))rejected.expectedEof(null);
+                else if(mode.equals("wrong-nonce")){var wrong=new LinkedHashMap<>(auth);wrong.put("nonce","x".repeat(43));rejected.authenticate(JSON.valueToTree(wrong));}
+                else{rejected.authenticate(JSON.valueToTree(auth));if(mode.equals("replay"))rejected.authenticate(JSON.valueToTree(auth));
+                    else rejected.expectedEof(JSON.valueToTree(mode.equals("browser-terminal")?Map.of("op","browser-closed","caseId","AUTH_MAIL"):frame(1,Kind.EMAIL,"not-registered-value")));}
+            }catch(IllegalStateException failure){failed=true;}require(failed&&!rejected.observedIncomplete());
+            failed=false;try{rejected.expectedEof(null);}catch(IllegalStateException failure){failed=true;}require(failed); // Sticky, no late EOF forgiveness.
+        }
     }
 }

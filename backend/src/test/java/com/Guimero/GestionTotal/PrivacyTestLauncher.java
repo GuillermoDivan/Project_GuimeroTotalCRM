@@ -82,7 +82,9 @@ public final class PrivacyTestLauncher {
                 new Selection("PB02", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "authenticatedFramesRejectWrongFieldsValuesAndFramingWithoutRegistering"),
                 new Selection("PB03", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "sequencePhaseClosureAndCaseArePrivateStickyCapabilities"),
                 new Selection("PB04", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "sequenceAndRegistrationBoundsDoNotResetOperationBudgets"),
-                new Selection("PB05", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "pureSelectorHasOnlyLiteralProtocolMethods"));
+                new Selection("PB05", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "pureSelectorHasOnlyLiteralProtocolMethods"),
+                new Selection("PB06", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "setupBootstrapHasDistinctResourcesStrictTypesAndNoFreeOriginAuthority"),
+                new Selection("PB07", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "setupReplyIsSingleAndOnlyAuthenticatedBootstrapEofIsExpectedIncomplete"));
         if (mode.equals("detector")) {
             var list = new ArrayList<Selection>();
             for (int i = 0; i < METHODS.size(); i++) list.add(new Selection("D%02d".formatted(i + 1), PrivacyCanaryTest.class.getName(), METHODS.get(i)));
@@ -168,6 +170,12 @@ public final class PrivacyTestLauncher {
     static Outcome executePrivacyBrowserReady(Map<String,String> results) {
         BusinessFixtureSession.current();
         return executeSelections(List.of(new Selection("PF00",PrivacyBrowserFixtureIT.class.getName(),"backendReadinessAndBoundRegistrationBridge")),null,false,results);
+    }
+    static List<Selection> privacyBrowserSetupSelections() {
+        return List.of(new Selection("PF01",PrivacyBrowserFixtureIT.class.getName(),"nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal"));
+    }
+    static Outcome executePrivacyBrowserSetup(Map<String,String> results) {
+        BusinessFixtureSession.current();return executeSelections(privacyBrowserSetupSelections(),null,false,results);
     }
     static Outcome discoveryFailureControl() {
         return execute(PrivacyCanaryTest.BenignControl.class, List.of("exercise"), null, true);

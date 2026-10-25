@@ -105,12 +105,14 @@ test('Java literal B bindings match JSON and retain method-only serial discovery
 test('unknown selection rejects before resource admission', async () => {
   await assert.rejects(detector('unused', 'perimeter-arbitrary'), /CLOSED_SELECTOR_ONLY/);
 });
-test('pure browser-protocol selector has six literal Java bindings, five new methods plus unchanged legacy regression', async () => {
+test('pure browser-protocol selector has eight literal Java bindings, preserving PB00-PB05 and adding only PB06-PB07 setup controls', async () => {
   const expected = browserProtocolEntries();
-  assert.deepEqual(expected.map(entry => entry.id), ['PB00','PB01','PB02','PB03','PB04','PB05']);
+  assert.deepEqual(expected.map(entry => entry.id), ['PB00','PB01','PB02','PB03','PB04','PB05','PB06','PB07']);
+  assert.deepEqual(expected.slice(6).map(entry => entry.method), ['setupBootstrapHasDistinctResourcesStrictTypesAndNoFreeOriginAuthority', 'setupReplyIsSingleAndOnlyAuthenticatedBootstrapEofIsExpectedIncomplete']);
+  assert.ok(expected.every(entry => !entry.id.startsWith('PF'))); // PF01 remains a separate infrastructure selection, not a pure protocol unit.
   const bindings = [...java.matchAll(/new Selection\("(PB\d+)", "([^"]+)", "([^"]+)"\)/g)]
     .map(([, id, className, method]) => ({ id, className, method }));
-  assert.deepEqual(bindings, expected); assert.equal(await count('browser-protocol'), 6);
+  assert.deepEqual(bindings, expected); assert.equal(await count('browser-protocol'), 8);
   assert.ok(!Object.hasOwn(manifest, 'browser-protocol')); // This pure selector is literal, not a new business/runtime catalogue.
   const tests = await readFile(path.join(root, 'backend/src/test/java/com/Guimero/GestionTotal/PrivacyBrowserProtocolTest.java'), 'utf8');
   assert.deepEqual([...tests.matchAll(/@Test void (\w+)\(/g)].map(match => match[1]), expected.slice(1).map(entry => entry.method));

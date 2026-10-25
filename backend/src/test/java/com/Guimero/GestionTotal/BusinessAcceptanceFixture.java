@@ -112,6 +112,11 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         check(BusinessFixtureMain.privacyBrowserReady());
         return open(FailurePoint.NONE,null,true);
     }
+    static BusinessAcceptanceFixture openPrivacyBrowser(String origin) throws Exception {
+        check(BusinessFixtureMain.privacyBrowserSetup());
+        PrivacyBrowserFixtureIT.admitPreparedOrigin(origin); // Bound stdin + live JVM receiver, never an origin regex as authority.
+        return open(FailurePoint.NONE,origin,true);
+    }
     private static BusinessAcceptanceFixture open(FailurePoint failurePoint,String frontendOrigin) throws Exception {
         return open(failurePoint,frontendOrigin,false);
     }
@@ -123,10 +128,12 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
             if(privacy) {
                 fixture.owner.registry.register(PrivacyCanaries.Kind.EMAIL,"fixture@example.invalid");
                 fixture.owner.registry.register(PrivacyCanaries.Kind.EMAIL,"recipient@example.invalid");
-                fixture.originAttempted=true; fixture.privacyOrigin=new ServerSocket();
-                fixture.privacyOrigin.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),0));
-                fixture.frontendOrigin="http://127.0.0.1:"+fixture.privacyOrigin.getLocalPort();
-                check(fixture.privacyOrigin.getLocalPort()!=8080 && fixture.privacyOrigin.getLocalPort()!=4200);
+                if(frontendOrigin==null) { // PF00 alone owns the Java standby origin; PF01 receives the already-owned Node origin.
+                    fixture.originAttempted=true; fixture.privacyOrigin=new ServerSocket();
+                    fixture.privacyOrigin.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),0));
+                    fixture.frontendOrigin="http://127.0.0.1:"+fixture.privacyOrigin.getLocalPort();
+                    check(fixture.privacyOrigin.getLocalPort()!=8080 && fixture.privacyOrigin.getLocalPort()!=4200);
+                }
             }
             fixture.start(); return fixture;
         }
@@ -403,6 +410,9 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     synchronized HttpClient privacyClient() throws Exception { active();check(privacyBrowser);var client=directClient();clients.add(client);return client; }
     int requestCount() { return requests.get(); }
     boolean privacyOriginClosed() { return originAttempted && privacyOrigin!=null && privacyOrigin.isClosed(); }
+    boolean privacyFrontendMatches(String origin) throws Exception {
+        active();return privacyBrowser&&!originAttempted&&origin.equals(frontendOrigin)&&origin.equals(context.getEnvironment().getProperty("app.frontend-url"));
+    }
     synchronized void restartApplication() throws Exception {
         active(); check(applicationStarts == 1); check(closeApplication()); check(closeLogging());check(!privacyFailed);
         check(applicationStarts == applicationCloses);

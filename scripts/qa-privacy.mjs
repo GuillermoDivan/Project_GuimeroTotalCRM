@@ -33,6 +33,8 @@ export function browserProtocolEntries() {
       ['PB03', 'sequencePhaseClosureAndCaseArePrivateStickyCapabilities'],
       ['PB04', 'sequenceAndRegistrationBoundsDoNotResetOperationBudgets'],
       ['PB05', 'pureSelectorHasOnlyLiteralProtocolMethods'],
+      ['PB06', 'setupBootstrapHasDistinctResourcesStrictTypesAndNoFreeOriginAuthority'],
+      ['PB07', 'setupReplyIsSingleAndOnlyAuthenticatedBootstrapEofIsExpectedIncomplete'],
     ].map(([id, method]) => ({ id, className: 'com.Guimero.GestionTotal.PrivacyBrowserProtocolTest', method })),
   ];
 }

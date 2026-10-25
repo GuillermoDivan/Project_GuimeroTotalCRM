@@ -20,6 +20,86 @@ class PrivacyBrowserFixtureIT {
                 "registered",registered,"graphObserved",graphObserved,"originClosed",originClosed,"brokerClosed",brokerClosed,"backendClosed",backendClosed)); }
         catch(Exception failure){return "{}";}
     }
+    // PF01 is a separate source-fixed setup exchange. These records are data, NOT resource/cleanup capabilities.
+    record SetupBootstrap(String run,String operation,String nodeResource,String jvmResource,String nonce,String origin) { }
+    private static SetupBootstrap setup;
+    private static BusinessFixtureSession setupOwner;
+    private static boolean setupObserved, setupPeerEof, setupBrokerClosed, setupBackendClosed;
+    static String setupSummaryJson() {
+        try{return BusinessBrowserProtocol.JSON.writeValueAsString(Map.of("setupObserved",setupObserved,"peerEof",setupPeerEof,
+                "brokerClosed",setupBrokerClosed,"backendClosed",setupBackendClosed,"functionalRegistrations",0));}
+        catch(Exception failure){return "{}";}
+    }
+    static String loopbackOrigin(String value) {
+        check(value!=null&&value.length()<=64);var uri=URI.create(value);int port=uri.getPort();
+        check(port>=1024&&port<=65535&&port!=8080&&port!=4200&&value.equals("http://127.0.0.1:"+port));return value;
+    }
+    static SetupBootstrap parseSetup(JsonNode node,BusinessFixtureOutput.Ids ids) {
+        BusinessBrowserProtocol.fields(node,Set.of("schema","caseId","stage","run","operation","nodeResource","jvmResource","nonce","origin"));
+        check(node.path("schema").isIntegralNumber()&&node.path("schema").canConvertToInt()&&node.path("schema").intValue()==1
+                &&node.path("caseId").isTextual()&&node.path("caseId").textValue().equals("AUTH_MAIL")
+                &&node.path("stage").isTextual()&&node.path("stage").textValue().equals("BOOTSTRAP_ONLY"));
+        for(String key:List.of("run","operation","nodeResource","jvmResource","nonce","origin"))check(node.path(key).isTextual());
+        String run=node.path("run").textValue(),operation=node.path("operation").textValue(),nodeId=node.path("nodeResource").textValue(),jvmId=node.path("jvmResource").textValue(),nonce=node.path("nonce").textValue();
+        check(run.equals(ids.run())&&operation.equals(ids.operation().toString())&&jvmId.equals(ids.resource().toString())
+                &&nodeId.matches("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")&&!nodeId.equals(jvmId)&&nonce.matches("[A-Za-z0-9_-]{43}"));
+        return new SetupBootstrap(run,operation,nodeId,jvmId,nonce,loopbackOrigin(node.path("origin").textValue()));
+    }
+    static void prepare(InputStream input) throws Exception {
+        check(BusinessFixtureMain.privacyBrowserSetup()&&input==System.in&&setup==null&&setupOwner==null);
+        var owner=BusinessFixtureSession.current();owner.active(false);var parsed=parseSetup(BusinessBrowserProtocol.read(input,null),owner.ids);owner.active(false);
+        owner.registry.register(PrivacyCanaries.Kind.PASSWORD,parsed.nonce());setupOwner=owner;setup=parsed;
+    }
+    static void admitPreparedOrigin(String origin) throws Exception {
+        check(setup!=null&&setupOwner==BusinessFixtureSession.current()&&setup.origin().equals(origin));setupOwner.active(false);
+    }
+    static final class SetupExchange {
+        private final BusinessBrowserProtocol.Binding binding;private final String apiOrigin;
+        private boolean invalid,replied,eof;
+        SetupExchange(BusinessBrowserProtocol.Binding binding,String apiOrigin){this.binding=Objects.requireNonNull(binding);this.apiOrigin=loopbackOrigin(apiOrigin);}
+        Map<String,Object> authenticate(JsonNode node) {
+            try{check(!invalid&&!replied&&!eof);binding.authenticate(node,Set.of("run","resource","operation","session","nonce"));replied=true;
+                return Map.of("schema",1,"ok",true,"caseId","AUTH_MAIL","stage","BOOTSTRAP_ONLY","apiOrigin",apiOrigin);
+            }catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_SETUP_REJECTED");}
+        }
+        void expectedEof(JsonNode node) {
+            try{check(!invalid&&replied&&!eof&&node==null);eof=true;}catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_SETUP_REJECTED");}
+        }
+        boolean observedIncomplete(){return !invalid&&replied&&eof;}
+    }
+    @Test void nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal() throws Exception {
+        check(setup!=null&&setupOwner==BusinessFixtureSession.current());admitPreparedOrigin(setup.origin());
+        var f=BusinessAcceptanceFixture.openPrivacyBrowser(setup.origin());
+        try(f){try{
+            check(f.privacyFrontendMatches(setup.origin())&&f.requestCount()==0&&f.mailAttempts()==0);
+            try(var broker=new NodeSetupBroker(f)){broker.serve();setupObserved=broker.authenticated;setupPeerEof=broker.eof;}
+            setupBrokerClosed=true;check(f.requestCount()==0&&f.mailAttempts()==0);
+        }catch(Throwable failure){f.diagnostic(failure);throw new IllegalStateException("PRIVACY_NODE_SETUP_CONTROL_FAILED");}}
+        setupBackendClosed=f.physicallyClosedApplications(1);check(setupObserved&&setupPeerEof&&setupBrokerClosed&&setupBackendClosed);
+    }
+    private static final class NodeSetupBroker implements AutoCloseable {
+        private final BusinessAcceptanceFixture f;private final BusinessBrowserProtocol.Binding binding;
+        private ServerSocket listener;private Socket accepted;private boolean listenerAttempt,acceptAttempt,authenticated,eof,closed;
+        NodeSetupBroker(BusinessAcceptanceFixture f) throws Exception {
+            this.f=f;binding=new BusinessBrowserProtocol.Binding(f.owner.ids.run(),f.owner.ids.resource().toString(),f.owner.ids.operation().toString(),UUID.randomUUID().toString(),setup.nonce());
+            synchronized(f){f.registerBrowserBroker(this);f.active();listenerAttempt=true;listener=new ServerSocket();
+                listener.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),0));listener.setSoTimeout(5000);}
+        }
+        void serve() throws Exception {
+            f.active();BusinessFixtureMain.brokerReady(listener.getLocalPort(),binding.session());
+            acceptAttempt=true;accepted=listener.accept();listener.close();accepted.setSoTimeout(5000);f.active();
+            var exchange=new SetupExchange(binding,f.apiOrigin());var input=accepted.getInputStream();
+            BusinessBrowserProtocol.write(accepted.getOutputStream(),exchange.authenticate(BusinessBrowserProtocol.read(input,null)));authenticated=true;
+            // Only this source-fixed selection expects EOF after ONE setup response; no browser-closed ACK or six registrations.
+            exchange.expectedEof(BusinessBrowserProtocol.read(input,accepted));eof=exchange.observedIncomplete();check(eof);accepted.shutdownOutput();accepted.close();
+        }
+        @Override public synchronized void close() throws Exception {
+            if(closed)return;boolean complete=true;
+            if(accepted!=null){try{accepted.close();complete&=accepted.isClosed();}catch(Exception failure){complete=false;}}
+            if(listener!=null){try{listener.close();complete&=listener.isClosed();}catch(Exception failure){complete=false;}}
+            check(complete&&(!listenerAttempt||listener!=null)&&(!acceptAttempt||accepted!=null));closed=true;
+        }
+    }
     @Test void backendReadinessAndBoundRegistrationBridge() throws Exception {
         // Pure guard controls, not resource proof: every unknown input must keep the new main alive.
         for(int mask=0;mask<8;mask++)check(BusinessFixtureMain.privacyMayExit((mask&1)!=0,(mask&2)!=0,(mask&4)!=0)==(mask==7));
