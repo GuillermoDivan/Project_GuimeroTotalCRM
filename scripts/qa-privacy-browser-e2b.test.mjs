@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, openPrivacyBrowserChannel, createPrivacyBrowserApplication } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, openPrivacyBrowserChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
 import { readFile, mkdir, writeFile, lstat, realpath, rm, link, open } from 'node:fs/promises';
@@ -1068,4 +1068,65 @@ test('QA84-F2 real incomplete peer abort waits its admitted read and FD; read er
     if(fault==='read')assert.ok(diagnostic.stage==='PRE_READ'&&diagnostic.errorCode==='EIO','HTTP_READ_SOURCE_ERROR_LOST');
     if(fault==='gate')assert.ok(diagnostic.stage==='GATE'&&state.handle===null,'HTTP_REVOKED_GATE_OPENED_FILE');
   });
+});
+
+// A8a control receiver/channel below are labelled private fakes; standby application HTTP is genuine own Node, never SDK/Java.
+function setupReferences(runId,originals){const peer=deferred(),bootstrap=deferred(),state={allowed:true,stopped:false,channels:0,auth:0,channelClosed:false};
+  const options={runId,operation:'11111111-1111-4111-8111-111111111111',nodeResource:'22222222-2222-4222-8222-222222222222',jvmResource:'33333333-3333-4333-8333-333333333333',originals,
+    receiver:{controlHash:'a'.repeat(64),bootstrapAllowed:async()=>state.allowed,stopped:async()=>state.stopped,close:async()=>{}},
+    wire:{send:async value=>bootstrap.resolve(value),next:()=>peer.promise,healthy:()=>true}};
+  const deliver=extra=>peer.resolve({schema:1,run:runId,operation:options.operation,nodeResource:options.nodeResource,jvmResource:options.jvmResource,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',port:45123,session:'44444444-4444-4444-8444-444444444444',...extra});
+  const channel=answer=>cfg=>{state.channels++;assert.ok(cfg.binding.resource===options.jvmResource&&cfg.binding.resource!==options.nodeResource&&cfg.binding.nonce.length===43,'SETUP_BINDING_NAMESPACE');
+    return {ready:Promise.resolve(),wire:()=>({send:async value=>{state.auth++;assert.ok(Object.keys(value).length===5&&value.nonce===cfg.binding.nonce,'SETUP_AUTH_NOT_FIVE');},next:async()=>answer}),
+      close:async()=>{state.channelClosed=true;},summary:()=>({socketClosed:state.channelClosed,peerEnded:false,writeFinished:state.channelClosed})};};
+  return {options,state,peer,bootstrap:bootstrap.promise,deliver,channel};
+}
+test('A8a standalone Node standby before private bootstrap and after single setup never builds or fakes A5 EOF/flow PASS',async()=>{
+  await withApplicationFixture('normal',async({runId,originals})=>{const refs=setupReferences(runId,originals),cap=createPrivacyBrowserSetup(refs.options,
+      {createChannel:refs.channel({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',apiOrigin:'http://127.0.0.1:45124'})});
+    try{assert.ok(JSON.stringify(cap)==='{}','SETUP_CAP_JSON_AUTHORITY');await cap.ready;const boot=await refs.bootstrap;
+      assert.ok(/^[A-Za-z0-9_-]{43}$/.test(boot.nonce)&&boot.caseId==='AUTH_MAIL'&&boot.stage==='BOOTSTRAP_ONLY'&&boot.nodeResource!==boot.jvmResource,'SETUP_PRIVATE_BOOTSTRAP');
+      refs.deliver();const summary=await cap.done;assert.ok(summary.setupObserved&&summary.standbyObserved&&summary.closed&&summary.applicationClosed&&summary.channelClosed
+        &&!summary.channelEof&&!summary.controlPassed&&!summary.passed&&summary.stage==='FLOW_NOT_IMPLEMENTED'&&refs.state.auth===1&&!originals.summary().builderAttempted,'SETUP_FAKE_EOF_OR_BUILD');
+    }finally{refs.deliver();await cap.close();}
+  });
+});
+test('A8a wrong peer stage resource case or live FD gate rejects before TCP; bad single setup cannot become accepted',async()=>{
+  for(const fault of ['resource','stage','gate','case','answer'])await withApplicationFixture('normal',async({runId,originals})=>{
+    const refs=setupReferences(runId,originals),cap=createPrivacyBrowserSetup(refs.options,{createChannel:refs.channel({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'TOKENS',apiOrigin:'http://127.0.0.1:45124'})});
+    try{await cap.ready;if(fault==='gate')refs.state.allowed=false;
+      refs.deliver(fault==='resource'?{jvmResource:refs.options.nodeResource}:fault==='stage'?{stage:'TOKENS'}:fault==='case'?{caseId:'SESSION'}:{});
+      const s=await cap.done;assert.ok(s.closed&&!s.setupObserved&&!s.controlPassed&&!s.passed&&refs.state.channels===(fault==='answer'?1:0),'SETUP_FOREIGN_PEER_ADMITTED');
+    }finally{refs.deliver();await cap.close();}
+  });
+});
+test('A8a denied receiver is zero factory effects; close before peer seals late admission and an unreturned factory stays UNKNOWN',async()=>{
+  const runId='20261025090000000-11111111-1111-4111-8111-111111111111',refs=setupReferences(runId,createPrivacyBrowserOriginals());let calls=0;refs.state.allowed=false;
+  const denied=createPrivacyBrowserSetup(refs.options,{createApplication(){calls++;throw new Error('SETUP_TEST_FACTORY');}});await denied.done;
+  assert.ok(calls===0&&denied.summary().closed&&!denied.summary().controlPassed,'SETUP_DENIED_FACTORY_EFFECT');
+  refs.state.allowed=true;const unknown=createPrivacyBrowserSetup(refs.options,{createApplication(){calls++;throw new Error('SETUP_TEST_UNRETURNED');}});await unknown.done;
+  assert.ok(calls===1&&!unknown.summary().closed&&!unknown.summary().passed,'SETUP_UNKNOWN_CREATOR_BECAME_CLOSED');
+  await withApplicationFixture('normal',async({runId,originals})=>{const pending=setupReferences(runId,originals),cap=createPrivacyBrowserSetup(pending.options);await cap.ready;
+    await cap.close();pending.deliver();await cap.done;assert.ok(cap.summary().closed&&!cap.summary().setupObserved&&pending.state.channels===0,'SETUP_LATE_PEER_STARTED_CHANNEL');});
+});
+test('AR74-F2 actual entry poller has ONE pending read/callback across repeated ticks and seals late stop authority before FD close',async()=>{
+  const stopped=deferred(),allowed=deferred();let reads=0,checks=0,stops=0,scheduled=0,task=null;
+  const receiver={stopped:()=>{reads++;return stopped.promise;},bootstrapAllowed:()=>{checks++;return allowed.promise;}};
+  const schedule=(callback,ms)=>{assert.ok(ms===100&&task===null,'SETUP_POLLER_TIMER_QUEUE');scheduled++;task=callback;return callback;},cancel=callback=>{if(task===callback)task=null;};
+  const cap=watchPrivacySetupControl(receiver,async()=>{stops++;},{schedule,cancel}),tick=task;task=null;tick();for(let n=0;n<40;n++)tick();
+  assert.ok(reads===1&&checks===0&&scheduled===1&&task===null&&cap.summary().pending&&!cap.summary().scheduled,'SETUP_PENDING_POLL_ENQUEUED_WORK');
+  stopped.resolve(false);await new Promise(resolve=>setImmediate(resolve));for(let n=0;n<40;n++)tick();
+  assert.ok(reads===1&&checks===1&&scheduled===1&&cap.summary().pending,'SETUP_PENDING_SECOND_READ_MULTIPLIED');
+  let joined=false;const close=cap.close().then(()=>{joined=true;});await Promise.resolve();assert.ok(!joined&&cap.summary().sealed&&cap.summary().pending,'SETUP_PENDING_IO_FABRICATED_CLOSED');
+  allowed.resolve(false);await close;tick();assert.ok(stops===0&&reads===1&&checks===1&&scheduled===1&&!cap.summary().pending&&!cap.summary().scheduled,'SETUP_LATE_RESULT_ACTED_AFTER_SEAL');
+  assert.ok(!Object.hasOwn(cap.summary(),'fdClosed')&&!Object.hasOwn(cap.summary(),'sourceEof'),'SETUP_POLL_METADATA_CLAIMED_SOURCE_EOF');
+  const held=deferred(),entered=deferred();task=null;stops=0;
+  const active=watchPrivacySetupControl({stopped:async()=>true,bootstrapAllowed:async()=>{throw new Error('SETUP_UNEXPECTED_READ');}},async()=>{stops++;entered.resolve();await held.promise;},{schedule,cancel});
+  const fire=task;task=null;fire();await entered.promise;for(let n=0;n<40;n++)fire();let done=false;const finishing=active.close().then(()=>{done=true;});await Promise.resolve();
+  assert.ok(stops===1&&!done&&active.summary().pending&&active.summary().stopObserved&&!active.summary().scheduled,'SETUP_STOP_CALLBACK_ABANDONED');
+  held.resolve();await finishing;assert.ok(done&&stops===1&&!active.summary().pending&&!active.summary().scheduled,'SETUP_STOP_DRAIN_NOT_REAL');
+  const lateError=deferred();let lateActions=0;task=null;
+  const failing=watchPrivacySetupControl({stopped:()=>lateError.promise,bootstrapAllowed:async()=>true},async()=>{lateActions++;},{schedule,cancel});
+  const faultTick=task;task=null;faultTick();const sealed=failing.close();lateError.reject(new Error('SETUP_FAKE_READ_FAILURE'));await sealed;
+  assert.ok(failing.summary().readFailed&&failing.summary().sealed&&!failing.summary().pending&&lateActions===0,'SETUP_SEAL_ERASED_IO_FAILURE_OR_REGRANTED_AUTHORITY');
 });

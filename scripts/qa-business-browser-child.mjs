@@ -2,7 +2,10 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { owned, root, frontend, shaFile } from './qa-runtime.mjs';
+import { types } from 'node:util';
+import { DirectResources } from './qa-process-effects.mjs';
+import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
+import { owned, root, frontend, shaFile, OriginalOutputCapture } from './qa-runtime.mjs';
 
 export const businessBrowserCases=Object.freeze(['B1','B2','B3','B4','B5','B6']);
 export function browserOutcomeAccepted(outcome,mode='NONE') {
@@ -119,4 +122,78 @@ export async function startBusinessBrowserChild({controller,directory,env,run,op
     try{await controller.dispose(capability);}catch{cleanupFailed=true;}
     const failure=new Error('BUSINESS_BROWSER_PREPARATION_FAILED');failure.browserEvidence={summary,exit,cleanupFailed,unknownOutput:unknown||!!buffer,stderrBytes};throw failure;
   }
+}
+
+function setupData(value,keys){if(!value||typeof value!=='object'||types.isProxy(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value))
+  ||Reflect.ownKeys(value).length!==keys.length)throw new Error('PRIVACY_SETUP_MESSAGE');const result={};
+  for(const key of keys){const d=Object.getOwnPropertyDescriptor(value,key);if(!d||!('value'in d))throw new Error('PRIVACY_SETUP_MESSAGE');result[key]=d.value;}return result;}
+export function privacySetupEnd(value){
+  const flags=['passed','setupObserved','standbyObserved','applicationClosed','channelClosed','channelEof','channelFinished','closed','controlPassed','expectedIncomplete','sourceSafe','fdClosed'];
+  const s=setupData(value,['schema','scope','caseId','stage','code',...flags]);
+  if(s.schema!==1||s.scope!=='INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL'||s.caseId!=='AUTH_MAIL'||s.stage!=='FLOW_NOT_IMPLEMENTED'||s.passed!==false
+    ||!['OK','SETUP','BOOTSTRAP','ADMISSION'].includes(s.code)||!flags.every(key=>typeof s[key]==='boolean')
+    ||s.controlPassed&&!(s.code==='OK'&&s.closed&&s.setupObserved&&s.standbyObserved&&s.applicationClosed&&s.channelClosed&&s.channelEof&&s.channelFinished&&s.sourceSafe&&s.fdClosed))throw new Error('PRIVACY_SETUP_MESSAGE');
+  return Object.freeze(s);
+}
+export function privacySetupBootstrap(value,expected){try{
+  const bound=setupData(expected,['run','operation','nodeResource','jvmResource']);
+  const s=setupData(value,['schema','run','operation','nodeResource','jvmResource','caseId','stage','nonce','origin']);
+  const uri=typeof s.origin==='string'?new URL(s.origin):null;
+  if(s.schema!==1||!['run','operation','nodeResource','jvmResource'].every(key=>typeof s[key]==='string'&&s[key]===bound[key])||s.nodeResource===s.jvmResource
+    ||s.caseId!=='AUTH_MAIL'||s.stage!=='BOOTSTRAP_ONLY'||typeof s.nonce!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(s.nonce)
+    ||!uri||uri.origin!==s.origin||uri.protocol!=='http:'||uri.hostname!=='127.0.0.1'||+uri.port<1024||+uri.port>65535||[8080,4200].includes(+uri.port))throw new Error();
+  return Object.freeze(s);
+}catch{throw new Error('PRIVACY_SETUP_MESSAGE');}}
+// Same genuine record at admission AND handoff; a retained binding/BOUND snapshot alone is not a live control FD.
+export function privacySetupJvmBinding(controller,capability,phase){
+  if(types.isProxy(controller)||!(controller instanceof DirectResources)||!DirectResources.prototype.owns.call(controller,capability))throw new Error('PRIVACY_SETUP_PEER');
+  const binding=DirectResources.prototype.binding.call(controller,capability),resource=binding.CRM_QA_CONTROL_RESOURCE;
+  const row=DirectResources.prototype.summary.call(controller).resources.find(value=>value.resourceId===resource);
+  if(typeof resource!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(resource)
+    ||typeof binding.CRM_QA_STOP_FILE!=='string'||!path.isAbsolute(binding.CRM_QA_STOP_FILE)||typeof binding.CRM_QA_CONTROL_HASH!=='string'||!/^[a-f0-9]{64}$/.test(binding.CRM_QA_CONTROL_HASH)
+    ||!row||row.controlHash!==binding.CRM_QA_CONTROL_HASH||row.disposed||row.closures!==0||row.failed||row.exited||row.streamClosed||row.phase!==phase
+    ||(phase==='PREPARED'?row.pid!==null||row.bindings!==0:phase==='BOUND'?row.bindings<1||!Number.isSafeInteger(row.pid)||row.pid<1:true))throw new Error('PRIVACY_SETUP_PEER');
+  return Object.freeze(binding);
+}
+/** Sync capability retained before prepare/spawn. The future parent owns the distinct JVM capability/FD announcement. */
+export function startPrivacyBrowserE2BChild(options){
+  const cfg=setupData(options,['controller','directory','env','run','operation','jvmCapability']);const controller=cfg.controller;
+  if(types.isProxy(controller)||!(controller instanceof DirectResources)||controller.runId!==cfg.run||!controller.owns(cfg.jvmCapability)||typeof cfg.run!=='string'||typeof cfg.operation!=='string'
+    ||!/^\d{17}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(cfg.run)||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(cfg.operation)
+    ||cfg.directory!==path.join(root,'reports','privacy-browser',cfg.run))throw new Error('PRIVACY_SETUP_ADMISSION');
+  const jvmResource=privacySetupJvmBinding(controller,cfg.jvmCapability,'PREPARED').CRM_QA_CONTROL_RESOURCE,capture=new OriginalOutputCapture(8388608);
+  let capability,rootRef,launched,wire,bootstrap,summary,closedView,attempted=false,unknown=false,stdoutEof=false,stderrEof=false,buffer='',peerSent=false,stopping=false;
+  const ready=Promise.resolve().then(async()=>{
+    await owned(cfg.directory);privacySetupJvmBinding(controller,cfg.jvmCapability,'PREPARED');capability=await controller.prepare(path.join(cfg.directory,'privacy-node-control.ctl'));
+    const nodeResource=controller.binding(capability).CRM_QA_CONTROL_RESOURCE;if(nodeResource===jvmResource||stopping)throw new Error('PRIVACY_SETUP_ADMISSION');
+    const env={};for(const key of ['PATH','Path','SystemRoot','WINDIR','COMSPEC','PATHEXT','HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','LANG'])if(typeof cfg.env?.[key]==='string')env[key]=cfg.env[key];
+    env.CRM_QA_RUN_ID=cfg.run;env.CRM_QA_BUSINESS_OPERATION=cfg.operation;privacySetupJvmBinding(controller,cfg.jvmCapability,'PREPARED');attempted=true;
+    launched=await controller.launch(capability,binding=>spawn(process.execPath,[fileURLToPath(new URL('./qa-privacy-browser-e2b-worker.mjs',import.meta.url))],{
+      cwd:root,env:{...env,...binding},windowsHide:true,stdio:['ignore','pipe','pipe','ipc'],serialization:'json'}),(child,acknowledge)=>{
+      rootRef=child;wire=privateMessages(child);
+      child.stdout.on('data',bytes=>{try{capture.write('stdout',bytes);buffer+=bytes.toString('utf8');if(buffer.length>16384)throw new Error();
+        for(let end;(end=buffer.indexOf('\n'))>=0;){const line=buffer.slice(0,end).replace(/\r$/,'');buffer=buffer.slice(end+1);
+          if(line.startsWith('CRM_QA_CONTROL ')){const id=line.match(/ receiver=([1-9][0-9]*) phase=(BOUND|CLOSED)$/);if(!id||+id[1]!==child.pid||!acknowledge(line))throw new Error();continue;}
+          if(line.startsWith('CRM_QA_PRIVACY_SETUP_END ')&&!summary){summary=privacySetupEnd(JSON.parse(line.slice('CRM_QA_PRIVACY_SETUP_END '.length)));continue;}throw new Error();}
+      }catch{unknown=true;}});
+      child.stderr.on('data',bytes=>{try{capture.write('stderr',bytes);}catch{}unknown=true;});
+      child.stdout.once('end',()=>{stdoutEof=true;try{capture.end('stdout');}catch{unknown=true;}});child.stderr.once('end',()=>{stderrEof=true;try{capture.end('stderr');}catch{unknown=true;}});
+    });
+    await wire.send({schema:1,run:cfg.run,operation:cfg.operation,nodeResource,jvmResource,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY'});
+    bootstrap=privacySetupBootstrap(await wire.next(5000),{run:cfg.run,operation:cfg.operation,nodeResource,jvmResource});return bootstrap;
+  });void ready.catch(()=>{});
+  const done=ready.catch(()=>null).then(async()=>{if(attempted&&!launched)await new Promise(()=>{});if(!launched)return {passed:false,controlPassed:false,transportVerified:false};
+    const exit=await launched.done;let safe=false;try{safe=stdoutEof&&stderrEof&&capture.verified()&&!!bootstrap&&knownSecretVariants(bootstrap.nonce).every(value=>!capture.text('stdout').includes(value)&&!capture.text('stderr').includes(value));}catch{}
+    const row=controller.summary().resources.find(value=>value.resourceId===controller.binding(capability).CRM_QA_CONTROL_RESOURCE);
+    const transportVerified=safe&&!unknown&&!buffer&&wire.healthy()&&exit.code===0&&exit.signal===null&&row?.verified===true;
+    return Object.freeze({passed:false,controlPassed:transportVerified&&summary?.controlPassed===true,transportVerified,exit,summary});});void done.catch(()=>{});
+  const handoffPeer=async(value,jvmCapability)=>{await ready;if(stopping||peerSent||jvmCapability!==cfg.jvmCapability||!controller.owns(jvmCapability))throw new Error('PRIVACY_SETUP_PEER');
+    const peer=setupData(value,['run','operation','resource','port','session']),binding=privacySetupJvmBinding(controller,jvmCapability,'BOUND');
+    if(peer.run!==cfg.run||peer.operation!==cfg.operation||peer.resource!==binding.CRM_QA_CONTROL_RESOURCE||peer.resource!==jvmResource
+      ||!Number.isInteger(peer.port)||peer.port<1024||peer.port>65535||[8080,4200].includes(peer.port)||typeof peer.session!=='string'||!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(peer.session))throw new Error('PRIVACY_SETUP_PEER');
+    peerSent=true;await wire.send({schema:1,run:cfg.run,operation:cfg.operation,nodeResource:bootstrap.nodeResource,jvmResource,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',port:peer.port,session:peer.session});};
+  const close=()=>closedView??=(async()=>{stopping=true;if(capability)await controller.stop(capability);await ready.catch(()=>{});if(capability&&rootRef)await controller.stop(capability);return done;})();
+  void ready.catch(()=>{void close().catch(()=>{});});
+  const dispose=async()=>{await done;if(capability){const row=controller.summary().resources.find(value=>value.resourceId===controller.binding(capability).CRM_QA_CONTROL_RESOURCE);if(!row?.verified&&(attempted||row?.phase!=='PREPARED'||row.failed))throw new Error('PRIVACY_SETUP_DISPOSE');await controller.dispose(capability);}};
+  const cap={};Object.defineProperties(cap,{ready:{value:ready},done:{value:done},bootstrap:{value:()=>{if(!bootstrap)throw new Error('PRIVACY_SETUP_NOT_READY');return bootstrap;}},handoffPeer:{value:handoffPeer},close:{value:close},dispose:{value:dispose},summary:{value:()=>Object.freeze({schema:1,scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',stage:'FLOW_NOT_IMPLEMENTED',passed:false,attempted,childObserved:!!rootRef,creationUnknown:attempted&&!rootRef,peerSent})}});return Object.freeze(cap);
 }
