@@ -1,0 +1,1132 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import net from 'node:net';
+import { PassThrough } from 'node:stream';
+import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
+import { createPrivacyBrowserRemember, openPrivacyBrowserChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
+import { privateFrames } from './qa-business-browser-child.mjs';
+import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
+import { readFile, mkdir, writeFile, lstat, realpath, rm, link, open } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import path from 'node:path';
+import { root, treeDigest } from './qa-runtime.mjs';
+import { createPrivacyBrowserOriginals } from './qa-privacy-browser-child.mjs';
+import http from 'node:http';
+
+// A4 section uses Node protocol/C2 fakes. A5 REAL Node TCP controls are labelled below; no Java/app/real credentials.
+const values = Object.freeze({ email: 'remember-user@example.invalid', password: 'Remember-fixture!+/#', body: 'Remember private body ñ',
+  access: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJyZW1lbWJlciJ9.c2ludGhldGljLXNpZ25hdHVyZQ',
+  refresh: '9wRn4gT_v3rC5ZsX2nL6yQK8hE1oI0pB', verification: '26c02ffe-32c6-499f-a738-31f3e86e346c' });
+const keys = Object.keys(values).map(kind => kind.toUpperCase());
+const binding = () => ({ run: '20261024180000000-11111111-1111-4111-8111-111111111111', resource: '22222222-2222-4222-8222-222222222222',
+  operation: '33333333-3333-4333-8333-333333333333', session: '44444444-4444-4444-8444-444444444444', nonce: 'n'.repeat(43) });
+const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
+const fixed = (error, code = 'PRIVACY_BROWSER_REMEMBER_INVALID') => error instanceof Error && error.message === code && error.cause === undefined;
+async function rejected(work) { let error; try { await work(); } catch (failure) { error = failure; } assert.ok(fixed(error), 'REMEMBER_REJECTION_NOT_FIXED'); }
+function wireFixture(transform = ack => ack) {
+  const state = { sends: 0, receives: 0, healthCalls: 0, healthy: true, partial: false, last: null, counts: Object.fromEntries(keys.map(key => [key, 0])) };
+  const wire = {
+    async send(frame) { state.sends++; state.last = frame; if (state.send) await state.send(frame); },
+    async next(timeout) {
+      state.receives++; assert.ok(timeout === 5000, 'REMEMBER_ACK_DEADLINE_CHANGED');
+      state.counts[state.last.kind]++;
+      return transform({ schema: 1, ok: true, seq: state.last.seq, kind: state.last.kind, counts: { ...state.counts } }, state);
+    },
+    healthy() { state.healthCalls++; if (state.healthError) throw new Error('synthetic-private-health'); return state.healthy && !state.partial; },
+  };
+  return { wire, state };
+}
+function sourceFixture(positive = false) {
+  const capture = new PrivacyBrowserCapture(), context = new EventEmitter(); let closes = 0;
+  context.pages = () => []; context.close = async () => { closes++; context.emit('close'); };
+  const attachment = capture.attach(context);
+  const text = positive ? Object.values(values).flatMap(value => knownSecretVariants(value)).join('|') : 'ordinary nonempty diagnostic';
+  context.emit('console', { args: () => [], text: () => text, type: () => 'log', location: () => ({ url: 'http://127.0.0.1/ordinary', line: 0, column: 0 }) });
+  return { capture, close: () => attachment.close(), closes: () => closes };
+}
+function session(source, fake = wireFixture(), flow = 'AUTH_MAIL') {
+  return { remember: createPrivacyBrowserRemember({ wire: fake.wire, capture: source.capture, binding: binding(), flow }), fake };
+}
+async function all(cap) { for (const [kind, value] of Object.entries(values)) await cap.remember(kind, value); }
+
+test('six late registrations use eleven typed fields and canonical ACKs, then genuine closed C2 permits positive LEAK or negative CLEAN', async () => {
+  for (const positive of [false, true]) {
+    const source = sourceFixture(positive); await source.close(); const { remember: cap, fake } = session(source);
+    assert.ok(JSON.stringify(cap) === '{}' && !cap.status().complete && source.closes() === 1, 'REMEMBER_JSON_RESOURCE_AUTHORITY');
+    let seq = 0;
+    for (const [kind, value] of Object.entries(values)) {
+      const ack = await cap.remember(kind, value); seq++;
+      assert.ok(fake.state.last.value === value && fake.state.last.kind === kind.toUpperCase() && fake.state.last.seq === seq
+        && fake.state.last.phase === 'INPUTS' && fake.state.last.op === 'register-known' && fake.state.last.caseId === 'AUTH_MAIL'
+        && Object.keys(fake.state.last).length === 11 && Object.getPrototypeOf(fake.state.last) === null
+        && Buffer.byteLength(JSON.stringify(fake.state.last)) <= 4096, 'REMEMBER_FRAME_BINDING');
+      assert.ok(ack.seq === seq && ack.kind === kind.toUpperCase() && Object.keys(ack).sort().join() === 'counts,kind,ok,schema,seq'
+        && !JSON.stringify(ack).includes(value) && !JSON.stringify(cap.status()).includes(value), 'REMEMBER_ACK_EXPOSED_VALUE');
+    }
+    assert.ok(cap.seal().complete && cap.status().seq === 6 && Object.values(cap.status().counts).every(count => count === 1), 'REMEMBER_SEAL_WITHOUT_ACKS');
+    const result = source.capture.evaluate();
+    assert.ok(result.state === (positive ? 'LEAK' : 'CLEAN') && result.captureSafe === !positive && fake.state.sends === 6, 'REMEMBER_RETROSPECTIVE_CAPTURE');
+    for (const value of Object.values(values)) assert.ok(source.capture.matchOriginal(value) === 'MATCH', 'REMEMBER_REAL_SHAPED_REGISTRY_MISSING');
+  }
+});
+
+test('fixture-controlled phases and three flow enums are local, while repeated requests count ACKs rather than C3 deduplicated patterns', async () => {
+  for (const flow of ['AUTH_MAIL', 'SESSION', 'CONTACT_LIMIT']) {
+    const source = sourceFixture(); await source.close(); const { remember: cap, fake } = session(source, wireFixture(), flow);
+    await cap.remember('email', values.email); cap.expectTokens();
+    await cap.remember('email', values.email);
+    assert.ok(fake.state.last.phase === 'TOKENS' && fake.state.last.caseId === flow && cap.status().counts.EMAIL === 2
+      && source.capture.secretSummary().counts.email === 1 && fake.state.sends === 2, 'REMEMBER_PHASE_OR_REQUEST_COUNT');
+    await rejected(() => cap.expectTokens()); await rejected(() => cap.remember('access', values.access));
+    assert.ok(!cap.status().complete && fake.state.sends === 2, 'REMEMBER_PHASE_COMMAND_NOT_STICKY');
+  }
+});
+
+test('binding/config descriptors grammars nonce43 and genuine private capture brand reject before wire methods or getter hooks', () => {
+  let touched = false;
+  const source = sourceFixture(), fake = wireFixture(), base = { wire: fake.wire, capture: source.capture, binding: binding(), flow: 'AUTH_MAIL' };
+  const getter = { ...binding() }; Object.defineProperty(getter, 'nonce', { get() { touched = true; return 'n'.repeat(43); } });
+  const proxy = new Proxy(binding(), { ownKeys() { touched = true; return []; } });
+  const wrong = [ { ...binding(), nonce: 'a'.repeat(32) }, { ...binding(), nonce: '!'.repeat(43) }, { ...binding(), resource: binding().resource.toUpperCase() + 'X' },
+    { ...binding(), run: 'free-run' }, { ...binding(), extra: true }, getter, proxy, { ...binding(), toJSON() { touched = true; return binding(); } } ];
+  const missing = binding(); delete missing.session; wrong.push(missing);
+  for (const b of wrong) {
+    let error; try { createPrivacyBrowserRemember({ ...base, binding: b }); } catch (failure) { error = failure; }
+    assert.ok(fixed(error, 'PRIVACY_BROWSER_REMEMBER_ADMISSION'), 'REMEMBER_BINDING_ADMITTED');
+  }
+  for (const capture of [{}, Object.create(PrivacyBrowserCapture.prototype), new Proxy(source.capture, {})]) {
+    let error; try { createPrivacyBrowserRemember({ ...base, capture }); } catch (failure) { error = failure; }
+    assert.ok(fixed(error, 'PRIVACY_BROWSER_REMEMBER_ADMISSION'), 'REMEMBER_CAPTURE_FAKE_ADMITTED');
+  }
+  const shadowed = sourceFixture().capture; Object.defineProperty(shadowed, 'secretSummary', { get() { touched = true; return () => ({ code: 'OK' }); } });
+  let error; try { createPrivacyBrowserRemember({ ...base, capture: shadowed }); } catch (failure) { error = failure; }
+  assert.ok(fixed(error, 'PRIVACY_BROWSER_REMEMBER_ADMISSION') && !touched && fake.state.healthCalls === 0 && fake.state.sends === 0, 'REMEMBER_ADMISSION_HOOK_OR_WIRE_EFFECT');
+});
+
+test('genuine capture public register seal and source-summary overrides cannot replace intrinsic state or registration', async () => {
+  const source = sourceFixture(true); await source.close(); let touched = false;
+  for (const key of ['registerSecret','sealSecrets','captureSummary']) Object.defineProperty(source.capture, key, { get() { touched = true; return () => ({ code: 'OK', complete: true }); } });
+  const { remember: cap } = session(source); await all(cap); cap.seal();
+  assert.ok(!touched && cap.status().complete && source.capture.matchOriginal(values.refresh) === 'MATCH', 'REMEMBER_PUBLIC_OVERRIDE_BYPASS');
+});
+
+test('kind aliases types Unicode and exact escaped JSON frame overflow reject before local registry or wire ingestion', async () => {
+  const bad = [ ['ACCESS', values.access], ['jwt', values.access], ['email', 7], ['body', 'short'], ['body', 'x'.repeat(4097)],
+    ['body', 'é'.repeat(2049)], ['body', 'invalid-\ud800-value'], ['body', 'a\n'.repeat(1600)], ['body', 'x'.repeat(4096)] ];
+  for (const [kind, value] of bad) {
+    const source = sourceFixture(), { remember: cap, fake } = session(source);
+    await rejected(() => cap.remember(kind, value));
+    assert.ok(fake.state.sends === 0 && source.capture.secretSummary().values === 0 && cap.status().code === 'INVALID', 'REMEMBER_BAD_INPUT_WAS_INGESTED');
+  }
+  const source = sourceFixture(), { remember: cap, fake } = session(source);
+  let size = 4096;
+  while (Buffer.byteLength(JSON.stringify({ ...binding(), op: 'register-known', caseId: 'AUTH_MAIL', phase: 'INPUTS', seq: 1, kind: 'BODY', value: 'x'.repeat(size) })) > 4096) size--;
+  await cap.remember('body', 'x'.repeat(size));
+  assert.ok(Buffer.byteLength(JSON.stringify(fake.state.last)) === 4096 && cap.status().seq === 1, 'REMEMBER_EXACT_FRAME_BOUNDARY_REJECTED');
+  const other = session(sourceFixture()); await rejected(() => other.remember.remember('body', 'x'.repeat(size + 1)));
+});
+
+test('ACK schema replay wrong order kind counts keys getters and proxy are exact data, not local success or callback authority', async () => {
+  let touched = false;
+  const transforms = [ a => ({ ...a, schema: 2 }), a => ({ ...a, ok: false }), a => ({ ...a, seq: 0 }), a => ({ ...a, seq: 2 }),
+    a => ({ ...a, kind: 'refresh' }), a => ({ ...a, value: 'not-allowed' }), a => ({ ...a, counts: { ...a.counts, EMAIL: 0 } }),
+    a => ({ ...a, counts: { ...a.counts, EMAIL: 257 } }), a => ({ ...a, counts: { ...a.counts, extra: 1 } }),
+    a => Object.defineProperty({ ...a }, 'seq', { get() { touched = true; return 1; } }), a => new Proxy(a, { ownKeys() { touched = true; return []; } }),
+    a => Object.assign(Object.create({ inherited: true }), a), a => ({ ...a, counts: { ...a.counts, EMAIL: '1' } }),
+    a => ({ ...a, counts: Object.defineProperty({ ...a.counts }, 'EMAIL', { get() { touched = true; return 1; } }) }),
+    () => null, a => { const copy = { ...a }; delete copy.ok; return copy; } ];
+  for (const change of transforms) {
+    const source = sourceFixture(), { remember: cap, fake } = session(source, wireFixture(change));
+    await rejected(() => cap.remember('email', values.email)); await rejected(() => cap.remember('email', values.email));
+    assert.ok(cap.status().seq === 0 && cap.status().counts.EMAIL === 0 && !cap.status().complete && fake.state.sends === 1
+      && source.capture.secretSummary().counts.email === 1, 'REMEMBER_INVALID_ACK_ADVANCED_OR_REREGISTERED');
+  }
+  assert.ok(!touched, 'REMEMBER_ACK_GETTER_CALLED');
+});
+
+test('wire failures and EOF stay private and sticky; pending concurrency or seal cannot clear the original in-flight record', async () => {
+  for (const mode of ['send','next','concurrent','seal']) {
+    const source = sourceFixture(), gate = deferred(), fake = wireFixture(async a => { if (mode === 'next') throw new Error('synthetic-private-EOF'); return a; });
+    fake.state.send = async () => { if (mode === 'send') throw new Error('synthetic-private-send'); if (mode === 'concurrent' || mode === 'seal') await gate.promise; };
+    const { remember: cap } = session(source, fake), first = cap.remember('email', values.email);
+    // Observe the rejection immediately; no unhandled derivative when the pending send later settles.
+    const observed = first.then(() => false, error => fixed(error));
+    if (mode === 'concurrent' || mode === 'seal') {
+      try {
+      assert.ok(cap.status().inFlight && !cap.status().complete, 'REMEMBER_PENDING_UNOBSERVED');
+      if (mode === 'concurrent') await rejected(() => cap.remember('password', values.password)); else await rejected(() => cap.seal());
+      assert.ok(cap.status().inFlight, 'REMEMBER_SECOND_CALL_RELEASED_FIRST');
+      } finally { gate.resolve(); }
+    }
+    assert.ok(await observed && !cap.status().inFlight && cap.status().seq === 0 && !cap.status().complete, 'REMEMBER_WIRE_FAILURE_NOT_STICKY');
+  }
+  for (const action of ['expectTokens','seal']) {
+    const source = sourceFixture(); await source.close(); const { remember: cap, fake } = session(source);
+    if (action === 'seal') await all(cap); fake.state.healthError = true;
+    await rejected(() => cap[action]()); assert.ok(!cap.status().complete, 'REMEMBER_SYNCHRONOUS_HEALTH_ERROR_EXPORTED');
+  }
+});
+
+test('legitimate partial response while next waits is PENDING, not a premature failed health observation', async () => {
+  const source = sourceFixture(), gate = deferred();
+  const fake = wireFixture(async ack => { await gate.promise; fake.state.partial = false; return ack; });
+  fake.state.send = async () => { fake.state.partial = true; };
+  const { remember: cap } = session(source, fake), pending = cap.remember('email', values.email);
+  await new Promise(resolve => setImmediate(resolve));
+  try { assert.ok(cap.status().state === 'PENDING' && cap.status().code === 'OK' && !cap.status().complete, 'REMEMBER_PARTIAL_FRAME_FALSE_REJECTION'); }
+  finally { gate.resolve(); }
+  await pending; assert.ok(cap.status().seq === 1, 'REMEMBER_PARTIAL_FRAME_NOT_ACCEPTED_AFTER_BOUNDARY');
+});
+
+test('seal requires six acknowledged kinds and genuine C2 source closure, then late failures revoke completion without mutating registry through fake inputs', async () => {
+  const early = session(sourceFixture()); await all(early.remember); await rejected(() => early.remember.seal());
+  assert.ok(!early.remember.status().complete, 'REMEMBER_SEAL_BEFORE_SOURCE_CLOSE');
+  const missingSource = sourceFixture(); await missingSource.close(); const missing = session(missingSource); await missing.remember.remember('email', values.email);
+  await rejected(() => missing.remember.seal()); assert.ok(!missingSource.capture.secretSummary().sealed, 'REMEMBER_SEAL_MISSING_ACKS_MUTATED_REGISTRY');
+  for (const late of ['register','wire','callback']) {
+    const source = sourceFixture(); await source.close(); const { remember: cap, fake } = session(source); await all(cap); cap.seal();
+    if (late === 'register') source.capture.registerSecret('access', 'late-private-token');
+    if (late === 'wire') fake.state.healthy = false;
+    if (late === 'callback') await rejected(() => cap.remember('access', values.access));
+    assert.ok(!cap.status().complete && cap.status().code === 'INVALID', 'REMEMBER_CACHED_SEALED_SUCCESS');
+  }
+});
+
+test('request sequence is bounded at 256 independently of C3 value deduplication, with no frame257 or replay ACK', async () => {
+  const source = sourceFixture(), { remember: cap, fake } = session(source);
+  for (let seq = 1; seq <= 256; seq++) await cap.remember('email', values.email);
+  assert.ok(cap.status().seq === 256 && cap.status().counts.EMAIL === 256 && source.capture.secretSummary().values === 1, 'REMEMBER_REQUEST_COUNTS_DEDUPED');
+  await rejected(() => cap.remember('email', values.email));
+  assert.ok(fake.state.sends === 256 && !cap.status().complete, 'REMEMBER_SEQUENCE_OVERFLOW_SENT');
+});
+
+// A5 REAL Node TCP transport when QA runs this bundle; peer below simulates Java protocol, never Java/app ownership.
+const packet = value => { const bytes = Buffer.from(JSON.stringify(value)), head = Buffer.alloc(4); head.writeUInt32BE(bytes.length); return Buffer.concat([head, bytes]); };
+const channelRejected = async work => { let error; try { await work(); } catch (failure) { error = failure; }
+  assert.ok(fixed(error, 'PRIVACY_BROWSER_CHANNEL_INVALID'), 'CHANNEL_FAILURE_NOT_FIXED'); };
+async function withPeer(mode, action) {
+  const peers = new Set(), closed = new Set(), joins = [], jobs = [], registered = deferred();
+  const stats = { registrations: 0, terminals: 0, auth: 0, listenerClosed: false, registered: registered.promise };
+  const server = net.createServer({ allowHalfOpen: true }, peer => {
+    peers.add(peer); joins.push(new Promise(resolve => peer.once('close', () => { closed.add(peer); resolve(); })));
+    peer.on('error', () => {}); peer.on('end', () => { if (mode !== 'no-terminal-eof' && !peer.writableEnded) peer.end(); });
+    if (mode === 'reset') { peer.destroy(); return; }
+    const frames = privateFrames(peer), counts = Object.fromEntries(keys.map(key => [key, 0]));
+    jobs.push((async () => {
+      for (;;) {
+        const request = await frames.next(500);
+        assert.ok(Object.keys(binding()).every(key => request[key] === binding()[key]), 'NODE_PEER_BINDING_MISMATCH');
+        if (Object.keys(request).length === 5) { stats.auth++; await frames.send({ schema: 1, ok: true }); continue; }
+        if (request.op === 'register-known') {
+          stats.registrations++; registered.resolve(); counts[request.kind]++;
+          if (mode === 'unexpected-eof') { peer.end(); return; }
+          if (mode === 'no-register-ack') continue;
+          if (mode === 'oversize') { peer.write(Buffer.from([0,0,16,1])); continue; }
+          const ack = { schema: 1, ok: true, seq: request.seq, kind: request.kind, counts: { ...counts } };
+          if (mode === 'bad-count') ack.counts[request.kind]++;
+          const bytes = packet(ack);
+          if (mode === 'idle-ack') stats.unsolicited = () => peer.write(bytes);
+          if (mode === 'duplicate-register') peer.write(Buffer.concat([bytes, bytes]));
+          else if (mode === 'trailing-partial') peer.write(Buffer.concat([bytes, Buffer.from([0,0])]));
+          else if (mode === 'partial') { peer.write(bytes.subarray(0,2)); await new Promise(resolve => setImmediate(resolve)); peer.write(bytes.subarray(2)); }
+          else peer.write(bytes);
+          continue;
+        }
+        assert.ok(request.op === 'browser-closed' && Object.keys(request).length === 7, 'NODE_PEER_UNCLOSED_TERMINAL'); stats.terminals++;
+        if (mode === 'no-terminal-ack') continue;
+        const ack = { schema: 1, ok: true, caseId: mode === 'bad-terminal' ? 'FOREIGN' : request.caseId, closed: true };
+        if (mode === 'duplicate-terminal') peer.write(Buffer.concat([packet(ack), packet(ack)])); else await frames.send(ack);
+        if (mode !== 'no-terminal-eof') peer.end(); return;
+      }
+    })().catch(error => { if (error?.code === 'ERR_ASSERTION') stats.assertionFailed = true; peer.destroy(); }));
+  });
+  server.on('error', () => {});
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  let channel, client, clientClosed;
+  const open = (extra = {}) => channel = openPrivacyBrowserChannel({ binding: binding(), flow: 'AUTH_MAIL', port: server.address().port,
+    admitPeer: async () => true, afterBrowserClosed: async () => true, observationMs: 150, ...extra }, {
+    createConnection(options) { client = net.createConnection(options); clientClosed = new Promise(resolve => client.once('close', resolve)); return client; },
+  });
+  try { await action({ open, stats, client: () => client }); }
+  finally {
+    if (channel) await channel.close(); if (clientClosed) await clientClosed;
+    for (const peer of peers) if (!closed.has(peer)) peer.destroy();
+    await Promise.all(joins); await Promise.all(jobs);
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve())); stats.listenerClosed = true;
+    assert.ok(closed.size === peers.size && !server.listening && !stats.assertionFailed
+      && (!channel || !channel.summary().socketObserved || channel.summary().socketClosed), 'NODE_TCP_FIXTURE_CLEANUP_UNVERIFIED');
+  }
+}
+
+test('A5 privateFrames snapshot exposes actual queue buffer EOF and pending read without changing legacy healthy semantics', async () => {
+  const stream = new PassThrough(), frames = privateFrames(stream), initial = frames.sourceStatus();
+  assert.ok(Object.isFrozen(initial) && Object.keys(initial).sort().join() === 'bufferedBytes,ended,failed,pendingRead,queuedCount,schema', 'FRAMER_SNAPSHOT_OPEN_FIELDS');
+  stream.write(packet({ ok: true })); assert.ok(frames.sourceStatus().queuedCount === 1 && frames.healthy(), 'FRAMER_LEGACY_QUEUE_SEMANTICS_CHANGED');
+  await frames.next(100); const waiting = frames.next(100); assert.ok(frames.sourceStatus().pendingRead, 'FRAMER_PENDING_NOT_OBSERVED');
+  const bytes = packet({ ok: true }); stream.write(bytes.subarray(0,2));
+  assert.ok(frames.sourceStatus().bufferedBytes === 2, 'FRAMER_PARTIAL_BUFFER_NOT_OBSERVED'); stream.write(bytes.subarray(2)); await waiting;
+  await new Promise(resolve => { stream.once('end', resolve); stream.end(); });
+  assert.ok(frames.sourceStatus().ended && frames.healthy(), 'FRAMER_LEGACY_EOF_SEMANTICS_CHANGED');
+});
+
+test('A5 REAL Node peer transfers six typed registrations, C2 positive or negative, terminal ACK and all original socket barriers', async () => {
+  for (const positive of [false, true]) await withPeer('normal', async ({ open, stats }) => {
+    const source = sourceFixture(positive); let remember;
+    const owner = open({ afterBrowserClosed: async () => source.closes() === 1 && remember.status().complete });
+    assert.ok(JSON.stringify(owner) === '{}' && !owner.summary().attempted, 'CHANNEL_CREATED_BEFORE_CAPABILITY'); await owner.ready;
+    const wire = owner.wire(); assert.ok(Object.keys(wire).sort().join() === 'healthy,next,send', 'CHANNEL_FRAMER_STATUS_EXPOSED_TO_REMEMBER');
+    await wire.send(binding()); const auth = await wire.next(5000); assert.ok(auth.schema === 1 && auth.ok === true, 'NODE_FAKE_PEER_SETUP_ACK');
+    remember = createPrivacyBrowserRemember({ wire, capture: source.capture, binding: binding(), flow: 'AUTH_MAIL' });
+    await all(remember); await source.close(); remember.seal();
+    const first = owner.finish(), second = owner.finish(); assert.ok(first === second, 'CHANNEL_FINISH_NOT_UNIFIED'); await first;
+    const s = owner.summary();
+    assert.ok(s.complete && s.connected && s.writeFinished && s.peerEnded && s.socketClosed && !s.hadError && s.terminalAck
+      && s.source.ended && !s.source.failed && s.source.queuedCount === 0 && s.source.bufferedBytes === 0 && !s.source.pendingRead
+      && remember.status().complete && stats.registrations === 6 && stats.terminals === 1 && stats.auth === 1, 'CHANNEL_PHYSICAL_FINISH_NOT_PROVEN');
+    assert.ok(source.capture.evaluate().state === (positive ? 'LEAK' : 'CLEAN') && !('authenticated' in s) && !('port' in s), 'CHANNEL_NODE_PROOF_RELABELLED_JAVA_OR_E2B');
+  });
+});
+
+test('A5 REAL peer duplicate ACK partial extras EOF bad count and oversized frames fail; terminal errors or absent EOF never become complete', async () => {
+  for (const mode of ['duplicate-register','trailing-partial','unexpected-eof','bad-count','oversize','idle-ack','no-terminal-ack','no-terminal-eof','bad-terminal','duplicate-terminal','reset']) {
+    await withPeer(mode, async ({ open, stats, client }) => {
+      const owner = open();
+      if (mode === 'reset') { try { await owner.ready; } catch { /* Ready may precede the real peer reset. */ } await owner.close(); assert.ok(!owner.summary().complete, 'CHANNEL_RESET_ACCEPTED'); return; }
+      await owner.ready;
+      const source = sourceFixture(), remember = createPrivacyBrowserRemember({ wire: owner.wire(), capture: source.capture, binding: binding(), flow: 'AUTH_MAIL' });
+      if (mode === 'idle-ack') {
+        await remember.remember('email', values.email); const closed = new Promise(resolve => client().once('close', resolve)); stats.unsolicited(); await closed;
+        assert.ok(owner.summary().code === 'SOURCE' && remember.status().code === 'INVALID' && stats.terminals === 0, 'CHANNEL_IDLE_ACK_NOT_REJECTED'); return;
+      }
+      if (['duplicate-register','trailing-partial','unexpected-eof','bad-count','oversize'].includes(mode)) {
+        await rejected(() => remember.remember('email', values.email)); await owner.close();
+        assert.ok(!remember.status().complete && !owner.summary().complete && stats.terminals === 0, 'CHANNEL_BAD_ACK_ACCEPTED_OR_TERMINAL_SENT');
+      } else {
+        await all(remember); await source.close(); remember.seal(); await channelRejected(() => owner.finish());
+        assert.ok(!owner.summary().complete && stats.terminals === 1, 'CHANNEL_BAD_TERMINAL_ACCEPTED');
+      }
+    });
+  }
+});
+
+test('A5 afterBrowserClosed false and an in-flight registration both prevent any terminal send on REAL own sockets', async () => {
+  await withPeer('normal', async ({ open, stats }) => { const owner = open({ afterBrowserClosed: async () => false }); await owner.ready;
+    await channelRejected(() => owner.finish()); assert.ok(stats.terminals === 0 && !owner.summary().terminalAck, 'CHANNEL_BROWSER_GATE_IGNORED'); });
+  await withPeer('no-register-ack', async ({ open, stats }) => {
+    const owner = open(); await owner.ready; const source = sourceFixture(), remember = createPrivacyBrowserRemember({ wire: owner.wire(), capture: source.capture, binding: binding(), flow: 'AUTH_MAIL' });
+    const pending = remember.remember('email', values.email).then(() => false, error => fixed(error)); await stats.registered;
+    await channelRejected(() => owner.finish()); assert.ok(await pending && stats.terminals === 0, 'CHANNEL_FINISH_DURING_TRANSACTION');
+  });
+});
+
+test('A5 REAL fragmented ACKs are valid in-flight, clean expected EOF preserves sealed registration, and late errors revoke current completion', async () => {
+  await withPeer('partial', async ({ open, client }) => {
+    const source = sourceFixture(), owner = open({ observationMs: 500 }); await owner.ready;
+    const remember = createPrivacyBrowserRemember({ wire: owner.wire(), capture: source.capture, binding: binding(), flow: 'AUTH_MAIL' });
+    await all(remember); await source.close(); remember.seal(); await owner.finish();
+    assert.ok(owner.summary().complete && remember.status().complete, 'CHANNEL_PARTIAL_OR_EXPECTED_EOF_INVALIDATED_SEAL');
+    client().emit('error', new Error('synthetic-late-private-channel'));
+    assert.ok(!owner.summary().complete && !remember.status().complete && owner.summary().hadError, 'CHANNEL_CACHED_CLEAN_AFTER_LATE_ERROR');
+  });
+});
+
+function socketFake(fault) {
+  const socket = new EventEmitter(); socket.writableEnded = false; socket.destroyed = false; const on = socket.on;
+  let thrown = false;
+  socket.on = function(event, listener) { if (!thrown && event === fault) { thrown = true; throw new Error('synthetic-observer-install'); } return on.call(this, event, listener); };
+  socket.end = () => { socket.writableEnded = true; queueMicrotask(() => socket.emit('finish')); return socket; };
+  socket.destroy = () => { socket.destroyed = true; queueMicrotask(() => socket.emit('close', false)); return socket; };
+  socket.write = (_bytes, done) => { done?.(); return true; }; return socket;
+}
+const channelOptions = extra => ({ binding: binding(), flow: 'AUTH_MAIL', port: 45123, admitPeer: async () => true, afterBrowserClosed: async () => true, observationMs: 20, ...extra });
+
+test('A5 admission reference precedes any factory; denial early cancellation and malformed config are zero-attempt, factory throw remains UNKNOWN', async () => {
+  let calls = 0, gates = 0;
+  const denied = openPrivacyBrowserChannel(channelOptions({ admitPeer: async () => { gates++; return false; } }), { createConnection() { calls++; return socketFake(); } });
+  assert.ok(gates === 0 && calls === 0 && JSON.stringify(denied) === '{}', 'CHANNEL_GATE_BEFORE_CAPABILITY'); await channelRejected(() => denied.ready);
+  assert.ok(gates === 1 && calls === 0 && !denied.summary().attempted, 'CHANNEL_NETWORK_AFTER_DENIED_GATE');
+  let liveGates = 0; const socket = socketFake();
+  const revoked = openPrivacyBrowserChannel(channelOptions({ admitPeer: async () => ++liveGates === 1 }), {
+    createConnection() { queueMicrotask(() => socket.emit('connect')); return socket; },
+  });
+  await channelRejected(() => revoked.ready);
+  assert.ok(liveGates === 2 && revoked.summary().connected && revoked.summary().socketClosed && !revoked.summary().complete, 'CHANNEL_GATE_NOT_RECHECKED_AFTER_CONNECT');
+  const gate = deferred(), early = openPrivacyBrowserChannel(channelOptions({ admitPeer: () => gate.promise }), { createConnection() { calls++; return socketFake(); } });
+  await early.close(); gate.resolve(true); await channelRejected(() => early.ready); assert.ok(calls === 0 && !early.summary().attempted, 'CHANNEL_CREATE_AFTER_CLOSE');
+  const unknown = openPrivacyBrowserChannel(channelOptions(), { createConnection() { calls++; throw new Error('synthetic-private-creation'); } });
+  await channelRejected(() => unknown.ready); await unknown.close();
+  assert.ok(calls === 1 && unknown.summary().creationUnknown && unknown.summary().pending && !unknown.summary().socketClosed, 'CHANNEL_THROW_FABRICATED_ZERO_EFFECT');
+  let accepted = false; try { openPrivacyBrowserChannel(channelOptions({ admitPeer: true })); accepted = true; } catch { /* Data is not the peer capability. */ }
+  assert.ok(!accepted, 'CHANNEL_JSON_GATE_GRANTED_AUTHORITY');
+});
+
+test('A5 observer install failures retain the exact fake socket, attempt other observers and never manufacture EOF or close on timeout', async () => {
+  for (const fault of ['connect','data','close']) {
+    const socket = socketFake(fault); let same = false;
+    const owner = openPrivacyBrowserChannel(channelOptions(), { createConnection(options) { same = options.host === '127.0.0.1' && options.allowHalfOpen === true; return socket; } });
+    await channelRejected(() => owner.ready); await owner.close(); const s = owner.summary();
+    assert.ok(same && s.socketObserved && s.code === 'OBSERVER' && socket.destroyed && !s.peerEnded && !s.complete
+      && s.socketClosed === (fault !== 'close'), 'CHANNEL_OBSERVER_ROLLBACK_OR_FALSE_EOF');
+  }
+});
+
+test('A5 close cleanup of REAL socket is independent and never substitutes terminal ACK or after-browser proof', async () => {
+  await withPeer('normal', async ({ open, stats }) => {
+    const owner = open(); await owner.ready; const first = owner.close(); assert.ok(first === owner.close(), 'CHANNEL_CLOSE_NOT_UNIFIED'); await first;
+    assert.ok(owner.summary().socketClosed && !owner.summary().terminalAck && !owner.summary().complete && stats.terminals === 0, 'CHANNEL_EARLY_CLOSE_BECAME_FINISH');
+  });
+});
+
+// A7a SDK scheduler/native objects below are explicit Node fakes. No Angular import, real spawn or build.
+function applicationBuildFixture(options={}) {
+  const state={verified:0,loaded:0,schedules:0,executes:0,stops:0,sdkStops:0,spawn:0,workers:0,signals:0,text:[],handles:[],threads:[]};
+  const entered=deferred(),start=deferred();let iterator,observer,stopping=false;
+  class Worker extends EventEmitter { constructor(){super();state.workers++;if(options.throwThread)throw new Error('synthetic-private-thread');state.threads.push(this);} }
+  const cp={spawn(){state.spawn++;if(options.throwSpawn)throw new Error('synthetic-private-process');const handle=new EventEmitter();
+    handle.kill=()=>{state.signals++;};if(options.errorHook){const once=handle.once;handle.once=function(event,callback){if(event==='error')throw new Error('synthetic-install');return once.call(this,event,callback);};}
+    state.handles.push(handle);return handle;}};
+  for(const key of ['exec','execFile','fork','spawnSync','execSync','execFileSync'])cp[key]=()=>{throw new Error('UNEXPECTED_FAKE_EFFECT');};
+  const closeNative=()=>{for(const handle of state.handles)handle.emit('close',0);for(const thread of state.threads)thread.emit('exit',0);};
+  const sdk={stop(){state.sdkStops++;if(options.sdkStop){return options.sdkStop({state,closeNative});}if(options.autoNative!==false)closeNative();return Promise.resolve();}};
+  const directory=path.join(root,'reports','privacy-browser','20261024180000000-11111111-1111-4111-8111-111111111111','application');
+  const dependencies={observationMs:options.observationMs??1000,childProcess:cp,workerThreads:{Worker},synchronize(){},
+    verifyDirectory:async value=>{assert.ok(value===directory,'BUILD_DIRECTORY_REF');state.verified++;},
+    diagnostic:text=>{state.text.push(text);},onFailure(){},loadedEsbuild:()=>state.loaded?(options.loaded??[sdk]):[],
+    async loadSdk(lifetime,diagnostic){state.loaded++;state.lifetime=lifetime;state.diagnostic=diagnostic;
+      const execute=options.execute??(async function*(){yield {success:true};});
+      const wrapped=lifetime.wrapExecute(async function*(...args){state.executes++;yield* execute({state,cp,threads:dependencies.workerThreads,diagnostic},...args);});
+      return {async schedule(){state.schedules++;if(options.schedule)await options.schedule();
+        const run={output:{subscribe(next){observer=next;
+          const enter=async()=>{iterator=wrapped({}, {logger:{error:text=>{diagnostic.failed();diagnostic.text(text);}}});entered.resolve();
+            try{for(;;){const result=await iterator.next();if(result.done){observer.complete();break;}if(!stopping)observer.next(result.value);else break;}}
+            catch{observer.error();}};
+          if(options.queued)void start.promise.then(enter);else queueMicrotask(enter);
+          return {unsubscribe(){}};}},stop(){state.stops++;stopping=true;const closing=iterator?.return();void closing?.catch(()=>{});observer.complete();
+          if(options.stopThrows)throw new Error('synthetic-private-stop');return Promise.resolve();}};
+        return run;}};
+    }};
+  const create=()=>createPrivacyApplicationBuild({directory,privacyBuild:true},dependencies);
+  return {state,cp,dependencies,directory,create,entered:entered.promise,start:()=>start.resolve(),closeNative};
+}
+
+test('A7a worker is import-safe outside parentPort and discriminant invalid shape never falls back or calls SDK', async () => {
+  const f=applicationBuildFixture();assert.ok(f.state.loaded===0&&f.state.spawn===0&&f.state.workers===0,'BUILD_IMPORT_EFFECT');
+  assert.ok(privacyBuildWorkerMode({directory:f.directory})==='BUSINESS'&&privacyBuildWorkerMode({directory:f.directory,privacyBuild:true})==='PRIVACY','BUILD_BRANCH_DISCRIMINANT');
+  for(const config of [{directory:f.directory,privacyBuild:false},{directory:f.directory,privacyBuild:true,nonce:'not-allowed'},{directory:f.directory,privacyBuild:'true'},{directory:'relative',privacyBuild:true}]){
+    let rejected=false;try{createPrivacyApplicationBuild(config,f.dependencies);}catch(error){rejected=error.message==='PRIVACY_APPLICATION_BUILD_INVALID';}assert.ok(rejected,'BUILD_INVALID_FLAG_FALLBACK');
+  }
+  assert.ok(f.state.verified===0&&f.state.loaded===0,'BUILD_ADMISSION_AFTER_SDK');
+  const source=(await readFile(new URL('./qa-business-browser-build.mjs',import.meta.url),'utf8')).replaceAll('\r\n','\n');
+  const marker='async function runBusinessBuild() {\n',begin=source.indexOf(marker)+marker.length,end=source.indexOf('\n}\n\nif(parentPort)',begin);
+  const body=source.slice(begin,end)+'\n';
+  assert.ok(createHash('sha256').update(body).digest('hex')==='6e138ca31d9bf2d98cd14f8b976ca544fecc710d6e9793193117be043bd394ca','BUILD_BUSINESS_BODY_CHANGED');
+  assert.ok(source.includes('const hold=setInterval(')&&source.indexOf('await build.settlement;')<source.indexOf('parentPort.postMessage({...state,complete,producerManifest})'),'BUILD_UNKNOWN_ENTRY_MAKES_EOF');
+});
+
+test('A7a early STOP has no SDK effects and queued handler STOP does not bootstrap a late generator', async () => {
+  const early=applicationBuildFixture(),one=early.create();const close=one.close();await one.settlement;await close;
+  assert.ok(one.summary().closed&&!one.summary().complete&&early.state.loaded===0&&early.state.schedules===0,'BUILD_PRECALL_STOP_EFFECT');
+  const queued=applicationBuildFixture({queued:true}),two=queued.create();await two.ready;const stopped=two.close();queued.start();await two.settlement;await stopped;
+  assert.ok(two.summary().closed&&!two.summary().complete&&queued.state.executes===0&&queued.state.stops===1&&queued.state.lifetime.snapshot().vitestCreated===0,'BUILD_QUEUED_STOP_LATE_BOOTSTRAP');
+});
+
+test('A7a observes all real iterator outputs, late false and original logger errors, with zero Vitest valid for build', async () => {
+  for(const mode of ['success','late-false','logger']){
+    const f=applicationBuildFixture({execute:async function*(_refs,_options,context){try{yield {success:true};}finally{
+      if(mode==='late-false')yield {success:false};if(mode==='logger')context.logger.error(values.access);
+    }}}),cap=f.create();await cap.settlement;const result=cap.summary();
+    assert.ok(result.closed&&result.complete===(mode==='success')&&f.state.stops===1&&f.state.lifetime.snapshot().vitestCreated===0,'BUILD_OUTPUT_OR_VITEST_GATE');
+    if(mode==='late-false')assert.ok(result.outputs===2&&!result.complete,'BUILD_LATE_FALSE_FORGIVEN');
+    if(mode==='logger')assert.ok(f.state.text.includes(values.access)&&!JSON.stringify(result).includes(values.access)&&result.loggerErrors>0,'BUILD_LOGGER_ORIGINAL_DISCARDED_OR_EXPORTED');
+  }
+});
+
+test('A7a esbuild stop resolution is not CP close or Worker exit; late native closure remains failed after observation timeout', async () => {
+  for(const kind of ['process','thread']){
+    const f=applicationBuildFixture({observationMs:5,autoNative:false,execute:async function*({cp,threads}){if(kind==='process')cp.spawn('owned',[],{});else new threads.Worker('owned');yield {success:true};}}),cap=f.create();
+    await cap.ready;await f.entered;const observed=await cap.close();
+    assert.ok(!observed.closed&&!observed.complete&&f.state.sdkStops===1&&f.state.signals===0,'BUILD_STOP_MESSAGE_IS_NATIVE_CLOSE');
+    f.closeNative();await cap.settlement;
+    assert.ok(cap.summary().closed&&!cap.summary().complete&&cap.summary().native.closed,'BUILD_TIMEOUT_ERASED_BY_LATE_CLOSE');
+  }
+});
+
+test('A7a fulfilled stop and job terminal cannot replace the actual producer finally/return terminal', async () => {
+  const gate=deferred(),inside=deferred();
+  const f=applicationBuildFixture({observationMs:5,execute:async function*(){try{yield {success:true};}finally{inside.resolve();await gate.promise;yield {success:false};}}}),cap=f.create();
+  await cap.ready;await inside.promise;const observed=await cap.close();
+  try{assert.ok(!observed.closed&&!observed.iteratorClosed&&f.state.stops===1&&f.state.sdkStops===1,'BUILD_JOB_STOP_IS_PRODUCER_TERMINAL');}
+  finally{gate.resolve();}await cap.settlement;
+  assert.ok(cap.summary().closed&&!cap.summary().complete&&cap.summary().iteratorClosed,'BUILD_LATE_PRODUCER_CLOSE_FORGIVEN');
+});
+
+test('A7a independent loaded SDK closers run after stop failure and known errored native references can actually settle', async () => {
+  let first=0,second=0;const native={};
+  const loaded=[{stop(){first++;throw new Error('synthetic-first-sdk');}},{stop(){second++;native.close();}}];
+  const f=applicationBuildFixture({stopThrows:true,loaded,execute:async function*({cp}){const handle=cp.spawn('owned',[],{});native.close=()=>handle.emit('close',0);yield {success:true};}}),cap=f.create();
+  await cap.settlement;assert.ok(first===1&&second===1&&f.state.stops===1&&cap.summary().closed&&!cap.summary().complete,'BUILD_INDEPENDENT_CLOSERS_SKIPPED');
+  const errored=applicationBuildFixture({errorHook:true,observationMs:5,execute:async function*({cp}){cp.spawn('owned',[],{});yield {success:true};}}),other=errored.create();
+  await other.settlement;assert.ok(other.summary().closed&&!other.summary().complete&&other.summary().native.errors>0,'BUILD_KNOWN_OBSERVER_ERROR_RETAINED_FOREVER_OR_PASSED');
+});
+
+test('A7a no-return CP or Worker factory keeps UNKNOWN even when the shared guard marks its errored record closed', async () => {
+  for(const kind of ['process','thread']){
+    const f=applicationBuildFixture({observationMs:5,throwSpawn:kind==='process',throwThread:kind==='thread',execute:async function*({cp,threads}){
+      if(kind==='process')cp.spawn('owned',[],{});else new threads.Worker('owned');yield {success:true};}}),cap=f.create();
+    await cap.ready;const observed=await cap.close();let settled=false;void cap.settlement.then(()=>{settled=true;});await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(observed.native.unknown===1&&!cap.summary().closed&&!cap.summary().complete&&!settled&&f.state.signals===0,'BUILD_UNKNOWN_FACTORY_FABRICATED_CLOSE');
+  }
+});
+
+test('A7a pending schedule return remains retained, attempts independent cleanup, and never gains clean status on late resolution', async () => {
+  const gate=deferred(),f=applicationBuildFixture({observationMs:5,schedule:()=>gate.promise}),cap=f.create();
+  // load/schedule are microtasks; this is a fake observation, not a cleanup permission or an IO clock guarantee.
+  await new Promise(resolve=>setImmediate(resolve));const observed=await cap.close();
+  try{assert.ok(!observed.closed&&f.state.schedules===1&&f.state.sdkStops===1,'BUILD_PENDING_SCHEDULE_LOST_PREFIX_OR_SKIPPED_SDK');}
+  finally{gate.resolve();}await cap.settlement;
+  assert.ok(cap.summary().closed&&!cap.summary().complete&&f.state.executes===0&&f.state.stops===1,'BUILD_LATE_SCHEDULE_CLEANED_TO_PASS');
+});
+
+// A7b1: small OWN Node-FS input fixtures and a fake dispatcher. No SDK import/Angular/native helper build.
+const memoryFile=(text='generated-original',type=0)=>({origin:'memory',type,contents:Buffer.from(text),hash:'SDK_HASH_IS_NOT_PROOF'});
+async function withProducerInputs(action) {
+  const base=path.join(root,'reports','privacy-browser');for(const folder of [path.join(root,'reports'),base]){
+    try{await mkdir(folder);}catch(error){if(error.code!=='EEXIST')throw error;}
+    const stat=await lstat(folder);assert.ok(stat.isDirectory()&&!stat.isSymbolicLink(),'PRODUCER_TEST_NAMESPACE');
+  }
+  const runDir=path.join(base,new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID());await mkdir(runDir);const identity=await lstat(runDir);
+  const directory=path.join(runDir,'application');await mkdir(directory);
+  try{
+    for(const name of ['src','public','node_modules'])await mkdir(path.join(directory,name));
+    for(const name of ['angular.json','package.json','package-lock.json','tsconfig.json','tsconfig.app.json'])await writeFile(path.join(directory,name),'{}',{flag:'wx'});
+    const asset=path.join(directory,'public','asset.txt');await writeFile(asset,'verified-copy-asset',{flag:'wx'});
+    const inputs=await snapshotPrivacyBuildInputs(directory);await action({directory,asset,inputs});
+  }catch(error){if(error.code==='ERR_ASSERTION')throw error;throw new Error('PRODUCER_TEST_IO_INCOMPLETE');}
+  finally{const current=await lstat(runDir);assert.ok(current.dev===identity.dev&&current.ino===identity.ino&&!current.isSymbolicLink()&&await realpath(runDir)===runDir,'PRODUCER_TEST_CLEANUP_IDENTITY');
+    await rm(runDir,{recursive:true,force:false});}
+}
+function observeProducer(directory,inputs,emit=function(files,callback){return Promise.all(files.map(file=>callback(file)));}) {
+  const module={emitFilesToDisk:emit};let failures=0;
+  const observer=createPrivacyOutputObserver({directory,inputs,sdkModule:module,version:'21.2.7',onFailure:()=>{failures++;}});
+  return {module,observer,original:emit,failures:()=>failures};
+}
+function producerReject(action) {let error;try{action();}catch(failure){error=failure;}assert.ok(error?.message==='PRIVACY_APPLICATION_BUILD_INVALID'&&error.cause===undefined,'PRODUCER_REJECTION_NOT_FIXED');}
+
+test('A7b1 captures full memory disk and Root rows before SDK callbacks, preserving exact dispatcher args this and Promise',async()=>{
+  await withProducerInputs(async({directory,asset,inputs})=>{
+    const memory=memoryFile(),before=createHash('sha256').update(memory.contents).digest('hex'),receiver={};let calls=0,same=false,returned;
+    const files=[['index.html',memory],['asset.txt',{origin:'disk',type:0,inputPath:asset}],['media/icon.svg',memoryFile('<svg/>',1)],['prerendered-routes.json',memoryFile('{"routes":{}}',4)]];
+    const callback=async entry=>{if(entry===files[0])memory.contents.fill(0x78); // Buggy FAKE writer mutation AFTER recorded producer bytes.
+      const file=path.join(directory,entry[1].type===4?'dist':'dist/browser',entry[0]);await mkdir(path.dirname(file),{recursive:true});
+      await writeFile(file,entry[1].origin==='memory'?entry[1].contents:await readFile(entry[1].inputPath));};
+    const p=observeProducer(directory,inputs,function(actual,write){calls++;same=this===receiver&&actual===files&&write===callback&&actual[0]===files[0]&&actual[0][1]===memory;
+      returned=Promise.all(actual.map(entry=>write(entry)));return returned;});
+    const result=p.module.emitFilesToDisk.call(receiver,files,callback);assert.ok(result===returned&&same&&calls===1,'PRODUCER_DISPATCH_IDENTITIES_CHANGED');await result;
+    await p.observer.settlement;const manifest=p.observer.manifest();
+    assert.ok(manifest.schema===1&&manifest.version==='21.2.7'&&manifest.rows.length===4&&manifest.rows.some(row=>row.path==='dist/browser/index.html'&&row.sha256===before)
+      &&manifest.rows.some(row=>row.path==='dist/prerendered-routes.json'&&row.type===4)&&manifest.rows.some(row=>row.path==='dist/browser/asset.txt'&&row.size===19), 'PRODUCER_ROWS_MAPPING_OR_PREHASH');
+    assert.ok(!JSON.stringify(manifest).includes('verified-copy-asset')&&!JSON.stringify(manifest).includes(memory.hash)&&Buffer.byteLength(JSON.stringify(manifest))<=1048576,'PRODUCER_CONTENTS_EXPORTED');
+    assert.ok(createHash('sha256').update(await readFile(path.join(directory,'dist/browser/index.html'))).digest('hex')!==before,'PRODUCER_FINGERPRINT_WAS_DERIVED_FROM_POSTWRITE_FS');
+    const {fingerprint,...base}=manifest;assert.ok(fingerprint===createHash('sha256').update(JSON.stringify(base)).digest('hex'),'PRODUCER_MANIFEST_FINGERPRINT');
+    p.observer.restore(()=>true);assert.ok(p.module.emitFilesToDisk===p.original&&p.observer.status().valid&&p.observer.status().restored,'PRODUCER_RESTORE_DESCRIPTOR');
+  });
+});
+
+test('A7b1 exact row shapes path aliases case collisions origins types and quotas reject ALL before the first dispatch',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    let touched=false;
+    const getter=Object.defineProperty(memoryFile(),'contents',{get(){touched=true;return Buffer.from('not-read');}});
+    const proxy=new Proxy(memoryFile(),{getOwnPropertyDescriptor(){touched=true;throw new Error('synthetic-hook');}});
+    const cases=[[],Array(2049).fill(['x',memoryFile()]),[['../outside.js',memoryFile()]], [['a\\b/c.js',memoryFile()]], [['C:alias',memoryFile()]],
+      [['%2e%2e/a',memoryFile()]], [['x',memoryFile('bad',2)]], [['x',{...memoryFile(),origin:'other'}]], [['x',{...memoryFile(),extra:true}]],
+      [['x',getter]], [['x',proxy]], [['a',memoryFile()],['A',memoryFile()]], [['browser/index.html',memoryFile('root',4)],['index.html',memoryFile()]],
+      [['x',{...memoryFile(),contents:Buffer.alloc(33554433)}]], [['x',{...memoryFile(),contents:'not-bytes'}]], [['x'.repeat(1025),memoryFile()]], [['x',memoryFile(),'extra']]];
+    for(const rows of cases){let calls=0;const p=observeProducer(directory,inputs,function(files,callback){calls++;return Promise.all(files.map(callback));});
+      producerReject(()=>p.module.emitFilesToDisk(rows,()=>Promise.resolve()));assert.ok(calls===0&&!p.observer.status().valid,'PRODUCER_INVALID_ROW_DISPATCHED');p.observer.restore(()=>true);}
+    assert.ok(!touched,'PRODUCER_INPUT_GETTER_OR_PROXY_CALLED');
+    const bytes=Buffer.alloc(33554432),rows=Array.from({length:9},(_,index)=>['part'+index,{origin:'memory',type:0,contents:bytes,hash:'unused'}]);
+    let calls=0;const p=observeProducer(directory,inputs,function(files,callback){calls++;return Promise.all(files.map(callback));});
+    producerReject(()=>p.module.emitFilesToDisk(rows,()=>Promise.resolve()));assert.ok(calls===0,'PRODUCER_TOTAL_BYTES_MULTIPLIED');p.observer.restore(()=>true);
+    const metadata=observeProducer(directory,inputs,function(files,callback){calls++;return Promise.resolve();});
+    producerReject(()=>metadata.module.emitFilesToDisk(Array.from({length:2048},(_,index)=>['a'.repeat(500)+index,memoryFile('x')]),()=>Promise.resolve()));
+    assert.ok(calls===0,'PRODUCER_METADATA_BUDGET_MULTIPLIED');metadata.observer.restore(()=>true);
+  });
+});
+
+test('A7b1 disk evidence is preexisting genuine copy metadata with stable hash identity and nlink, not a new output path',async()=>{
+  await withProducerInputs(async({directory,asset,inputs})=>{
+    for(const mode of ['forged','foreign','drift','link']){
+      let calls=0;
+      if(mode==='forged'){producerReject(()=>createPrivacyOutputObserver({directory,inputs:{status:()=>({files:1})},sdkModule:{emitFilesToDisk:function(a,b){}},version:'21.2.7',onFailure(){}}));continue;}
+      if(mode==='drift')await writeFile(asset,'mutated-copy-asset');
+      if(mode==='link')await link(asset,path.join(directory,'public','linked.txt'));
+      const p=observeProducer(directory,inputs,function(files,callback){calls++;return Promise.all(files.map(callback));});
+      const source=mode==='foreign'?path.join(root,'frontend','package.json'):asset;
+      producerReject(()=>p.module.emitFilesToDisk([['asset.txt',{origin:'disk',type:0,inputPath:source}]],()=>Promise.resolve()));
+      assert.ok(calls===0&&!p.observer.status().valid,'PRODUCER_DISK_INPUT_WAS_ADOPTED');p.observer.restore(()=>true);
+    }
+  });
+});
+
+test('A7b1 one-shot/reentry and unreturned or pending dispatcher retain failure and never restore an unconfirmed prefix',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    const rows=[['index.html',memoryFile()]],gate=deferred();let calls=0;
+    const p=observeProducer(directory,inputs,function(files,callback){calls++;return gate.promise;});
+    const work=p.module.emitFilesToDisk(rows,()=>Promise.resolve());producerReject(()=>p.module.emitFilesToDisk(rows,()=>Promise.resolve()));
+    producerReject(()=>p.observer.restore(()=>true));assert.ok(calls===1&&p.observer.status().pending&&!p.observer.status().restored,'PRODUCER_PENDING_RESTORED');
+    gate.resolve();await work;await p.observer.settlement;p.observer.restore(()=>true);assert.ok(!p.observer.status().valid,'PRODUCER_LATE_RECOVERY_CLEANED_FAILURE');
+    const missing=observeProducer(directory,inputs,function(files,callback){return undefined;});
+    producerReject(()=>missing.module.emitFilesToDisk(rows,()=>Promise.resolve()));producerReject(()=>missing.observer.restore(()=>true));
+    assert.ok(missing.observer.status().pending&&!missing.observer.status().restored,'PRODUCER_NO_RETURN_IS_ZERO_EFFECT'); // Fake dispatcher made no FS calls; no actual IO cleanup claim.
+    let nested,originalCalls=0;nested=observeProducer(directory,inputs,function(files,callback){originalCalls++;producerReject(()=>nested.module.emitFilesToDisk(files,callback));return Promise.resolve();});
+    await nested.module.emitFilesToDisk(rows,()=>Promise.resolve());await nested.observer.settlement;nested.observer.restore(()=>true);
+    assert.ok(originalCalls===1&&!nested.observer.status().valid,'PRODUCER_REENTRY_REPLACED_MANIFEST');
+  });
+});
+
+test('A7b1 module data descriptor version callbacks and real closure barrier are mandatory, foreign changes never overwritten',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    let touched=false;const getter=Object.defineProperty({},'emitFilesToDisk',{get(){touched=true;return function(a,b){};}});
+    producerReject(()=>createPrivacyOutputObserver({directory,inputs,sdkModule:getter,version:'21.2.7',onFailure(){}}));
+    producerReject(()=>createPrivacyOutputObserver({directory,inputs,sdkModule:{emitFilesToDisk:function(a,b){}},version:'21.2.8',onFailure(){}}));
+    const p=observeProducer(directory,inputs),installed=p.module.emitFilesToDisk;producerReject(()=>p.observer.restore(()=>false));
+    assert.ok(p.module.emitFilesToDisk===installed&&!p.observer.status().restored&&!touched,'PRODUCER_PREMATURE_RESTORE');p.observer.restore(()=>true);
+    const foreign=observeProducer(directory,inputs),replacement=function(a,b){return Promise.resolve();};foreign.module.emitFilesToDisk=replacement;
+    producerReject(()=>foreign.observer.restore(()=>true));assert.ok(foreign.module.emitFilesToDisk===replacement&&!foreign.observer.status().restored,'PRODUCER_FOREIGN_SLOT_OVERWRITTEN');
+    const callback=observeProducer(directory,inputs);producerReject(()=>callback.module.emitFilesToDisk([['index.html',memoryFile()]],null));
+    assert.ok(!callback.observer.status().dispatchSettled,'PRODUCER_INVALID_CALLBACK_DISPATCHED');callback.observer.restore(()=>true);
+  });
+});
+
+test('A7b1 pre-build snapshot rejects generated/cache/env leftovers and publication remains separate from builder-only completion',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    await writeFile(path.join(directory,'stats.json'),'{}');let rejected=false;try{await snapshotPrivacyBuildInputs(directory);}catch{rejected=true;}assert.ok(rejected,'PRODUCER_SNAPSHOT_ACCEPTED_OUTPUT');
+    let calls=0;const p=observeProducer(directory,inputs,function(files,callback){calls++;return Promise.resolve();});
+    producerReject(()=>p.module.emitFilesToDisk([['index.html',memoryFile()]],()=>Promise.resolve()));assert.ok(calls===0,'PRODUCER_PREEMISSION_EXTRA_ALLOWED');p.observer.restore(()=>true);
+    await rm(path.join(directory,'stats.json'));await mkdir(path.join(directory,'.angular'));rejected=false;
+    try{await snapshotPrivacyBuildInputs(directory);}catch{rejected=true;}assert.ok(rejected,'PRODUCER_SNAPSHOT_ACCEPTED_CACHE');
+  });
+  const f=applicationBuildFixture(),build=f.create();await build.settlement;
+  assert.ok(build.summary().complete&&build.outputManifest()===null,'PRODUCER_BUILDER_ONLY_FALSE_ARTIFACT_EVIDENCE');
+});
+
+// A7b2 small own FS + REAL HTTP. Builder below is an explicit Node fake, never Angular/Worker/Chromium execution.
+async function withApplicationFixture(mode,action) {
+  const base=path.join(root,'reports','privacy-browser');for(const folder of [path.join(root,'reports'),base]){try{await mkdir(folder);}catch(error){if(error.code!=='EEXIST')throw error;}}
+  const runId=new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),runDir=path.join(base,runId);await mkdir(runDir);const identity=await lstat(runDir);
+  const primary=path.join(runDir,'fixture-primary');await mkdir(primary);
+  for(const folder of ['src','src/environments','public','node_modules','node_modules/pkg','node_modules/.cache','node_modules/.bin','node_modules/.vite'])await mkdir(path.join(primary,...folder.split('/')));
+  for(const name of ['package.json','package-lock.json','tsconfig.json','tsconfig.app.json'])await writeFile(path.join(primary,name),'{}',{flag:'wx'});
+  await writeFile(path.join(primary,'angular.json'),JSON.stringify({version:1,cli:{analytics:'primary-unchanged'},projects:{'gestion-crm':{}}}),{flag:'wx'});
+  await writeFile(path.join(primary,'src/main.ts'),'export {};',{flag:'wx'});await writeFile(path.join(primary,'src/environments/environment.development.ts'),"export const environment={production:false,apiUrl:'http://localhost:8080/api'};",{flag:'wx'});
+  await writeFile(path.join(primary,'public/asset.txt'),'fixture public asset',{flag:'wx'});await writeFile(path.join(primary,'node_modules/pkg/index.js'),'SDK input fixture',{flag:'wx'});
+  await writeFile(path.join(primary,'node_modules/.cache/omitted'),'cache-not-copied',{flag:'wx'});await writeFile(path.join(primary,'.env.private'),'never-copy-this',{flag:'wx'});
+  const originalMain=await readFile(path.join(primary,'src/main.ts'),'utf8'),originalEnv=await readFile(path.join(primary,'src/environments/environment.development.ts'),'utf8');
+  const api=http.createServer((_req,res)=>{res.writeHead(503);res.end();});await new Promise((resolve,reject)=>{api.once('error',reject);api.listen(0,'127.0.0.1',resolve);});
+  const eofReady=deferred(),workerCreated=deferred();
+  const apiOrigin=`http://127.0.0.1:${api.address().port}`,state={workers:0,stops:0,worker:null,messages:0,receiptCalls:0,servers:[],releaseEof:null,eofReady:eofReady.promise,workerCreated:workerCreated.promise};
+  const originals=createPrivacyBrowserOriginals();let app;
+  const receipt=async()=>{state.receiptCalls++;return {actual:{lockSha256:createHash('sha256').update(await readFile(path.join(primary,'package-lock.json'))).digest('hex'),
+    installationSha256:(await treeDigest(path.join(primary,'node_modules'),new Set(['.bin','.cache','.vite']))).sha256,installed:{'@angular/build':'21.2.7'},revision:'fixture'}};};
+  class Builder extends EventEmitter {
+    constructor(url,options){super();state.workers++;state.worker=this;workerCreated.resolve();this.stdout=new PassThrough();this.stderr=new PassThrough();this.finished=false;this.stopped=false;
+      assert.ok(url.href.endsWith('/qa-business-browser-build.mjs')&&Object.keys(options.workerData).sort().join()==='directory,privacyBuild'
+        &&options.workerData.privacyBuild===true&&options.stdout===true&&options.stderr===true&&options.execArgv.length===0
+        &&!Object.keys(options.env).some(key=>/^(CRM_|NODE_OPTIONS|DEBUG|PWDEBUG|DOCKER)/.test(key)),'APPLICATION_WORKER_FREE_INPUT');
+      if(mode==='factory-unknown')throw new Error('synthetic-private-worker-create');
+      setImmediate(()=>{void (async()=>{
+        const directory=options.workerData.directory;
+        const outputs=[['dist/browser/index.html',mode==='connection-close'?'<html>'+'x'.repeat(699)+'</html>':'<html>fixture application</html>',0],['dist/browser/main.js',mode==='connection-close'?'x'.repeat(2097169):mode==='large'?'x'.repeat(2097152):'console.log("ordinary fixture");',0],
+          ['dist/browser/styles.css','body{color:black}',0],['dist/browser/asset.txt','fixture public asset',0],['dist/prerendered-routes.json','{"routes":{}}',4]];
+        for(const [name,text]of outputs){await mkdir(path.dirname(path.join(directory,...name.split('/'))),{recursive:true});await writeFile(path.join(directory,...name.split('/')),text);}
+        if(mode==='extra')await writeFile(path.join(directory,'dist/browser/unexpected.txt'),'unapproved');
+        if(mode==='cache'){await mkdir(path.join(directory,'.angular'));await writeFile(path.join(directory,'.angular/extra'),'unapproved');}
+        if(mode==='primary-drift')await writeFile(path.join(primary,'src/main.ts'),'adversarial primary fixture mutation');
+        if(mode==='sdk-drift')await writeFile(path.join(primary,'node_modules/pkg/index.js'),'adversarial sdk fixture mutation');
+        if(mode==='copy-drift')await writeFile(path.join(directory,'node_modules/pkg/index.js'),'adversarial copy fixture mutation');
+        if(mode==='output-link')await link(path.join(directory,'dist/browser/index.html'),path.join(directory,'dist/browser/index-copy.html'));
+        if(mode==='copy-identity'){const file=path.join(directory,'node_modules/pkg/index.js');await rm(file);await writeFile(file,'SDK input fixture');}
+        if(mode==='primary-identity'){const file=path.join(primary,'src/main.ts');await rm(file);await writeFile(file,originalMain);}
+        const rows=outputs.map(([name,text,type])=>({path:name,type,size:Buffer.byteLength(text),sha256:createHash('sha256').update(text).digest('hex')})).sort((a,b)=>a.path<b.path?-1:1);
+        const manifest={schema:1,version:'21.2.7',rows};manifest.fingerprint=createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+        const message={schema:1,scope:'PRIVACY_BUILD_ISOLATE_OBSERVED_ONLY',code:'OK',stopped:false,closed:true,complete:true,outputs:1,jobOutputs:1,loggerErrors:0,
+          iteratorClosed:true,jobClosed:true,creationSettled:true,native:{processes:0,threads:0,unknown:0,closed:true,errors:0},producerManifest:manifest};
+        if(mode==='bad-message')message.native.closed=false;
+        if(mode!=='no-message'){state.messages++;this.emit('message',message);if(mode==='duplicate-message')this.emit('message',message);}
+        this.stdout.end('ordinary build fixture');if(mode==='missing-eof'){let released=false;state.releaseEof=()=>{if(!released){released=true;this.stderr.end();}};eofReady.resolve();}else this.stderr.end();this.finished=true;this.emit('exit',0);
+      })().catch(()=>{this.emit('error',new Error('APPLICATION_FAKE_BUILD_FAILED'));this.stdout.end();this.stderr.end();this.finished=true;this.emit('exit',1);});});
+    }
+    postMessage(value){assert.ok(value==='STOP','APPLICATION_FREE_WORKER_COMMAND');state.stops++;this.stopped=true;}
+  }
+  const create=(extra={},deps={})=>app=createPrivacyBrowserApplication({runId,originals,admitApplication:async()=>{const current=await lstat(runDir);return current.ino===identity.ino&&current.dev===identity.dev;},
+    admitApi:async origin=>api.listening&&origin===apiOrigin,...extra},{frontend:primary,receipt,Worker:Builder,createServer:handler=>{const server=http.createServer(handler);state.servers.push(server);return server;},observationMs:50,...deps});
+  try{await action({create,state,primary,runDir,runId,apiOrigin,originals,originalMain,originalEnv});}
+  finally{
+    state.releaseEof?.();if(app){await app.close();if(mode!=='factory-unknown')await app.verify();}
+    for(const server of state.servers)assert.ok(!server.listening,'APPLICATION_LISTENER_STILL_LIVE');
+    await new Promise((resolve,reject)=>api.close(error=>error?reject(error):resolve()));
+    const current=await lstat(runDir);assert.ok(current.ino===identity.ino&&current.dev===identity.dev&&!current.isSymbolicLink(),'APPLICATION_FIXTURE_IDENTITY');
+    await rm(runDir,{recursive:true,force:false}); // Only test fixture cleanup, after original own listeners/streams/Worker fake barriers.
+  }
+}
+function applicationGet(origin,target='/',method='GET',headers={}) {
+  return new Promise((resolve,reject)=>{const uri=new URL(origin),request=http.request({hostname:'127.0.0.1',port:uri.port,path:target,method,headers},response=>{
+    let bytes=0;response.on('data',chunk=>{bytes+=chunk.length;});response.on('end',()=>resolve({status:response.statusCode,headers:response.headers,bytes}));response.on('error',reject);
+  });request.on('error',reject);request.end();});
+}
+async function applicationReject(work){let rejected=false;try{await work();}catch(error){rejected=error.message==='PRIVACY_APPLICATION_INVALID';}assert.ok(rejected,'APPLICATION_FAILURE_NOT_FIXED');}
+
+test('A7b2 own HTTP is standby before build, then only producer files are served after actual A2 Worker exit and both EOF',async()=>{
+  await withApplicationFixture('normal',async({create,state,primary,apiOrigin,originalEnv,originalMain})=>{
+    const app=create();assert.ok(JSON.stringify(app)==='{}'&&state.servers.length===0,'APPLICATION_EFFECT_BEFORE_CAPABILITY');await app.ready;const origin=app.origin();
+    assert.ok((await applicationGet(origin)).status===503&&!app.summary().servable,'APPLICATION_SERVED_BEFORE_BUILD');await app.build(apiOrigin);
+    const html=await applicationGet(origin),css=await applicationGet(origin,'/styles.css'),js=await applicationGet(origin,'/main.js'),head=await applicationGet(origin,'/main.js','HEAD');
+    assert.ok(html.status===200&&html.headers['content-type'].startsWith('text/html')&&css.headers['content-type'].startsWith('text/css')&&js.headers['content-type'].startsWith('text/javascript')
+      &&head.status===200&&head.bytes===0&&Number(head.headers['content-length'])===js.bytes,'APPLICATION_MIME_OR_HEAD');
+    assert.ok((await applicationGet(origin,'/iniciar-sesion')).status===200&&(await applicationGet(origin,'/unknown')).status===404,'APPLICATION_SPA_UNBOUNDED');
+    const directory=path.join(path.dirname(primary),'application'),env=await readFile(path.join(directory,'src/environments/environment.development.ts'),'utf8');
+    const angular=JSON.parse(await readFile(path.join(directory,'angular.json'),'utf8'));
+    assert.ok(env.includes(apiOrigin+'/api')&&angular.cli.analytics===false&&angular.cli.cache.enabled===false
+      &&await readFile(path.join(primary,'src/environments/environment.development.ts'),'utf8')===originalEnv&&await readFile(path.join(primary,'src/main.ts'),'utf8')===originalMain,'APPLICATION_PRIMARY_WRITTEN_OR_TRANSFORM_INVALID');
+    assert.ok(await app.verify()&&app.summary().servable&&state.workers===1&&state.messages===1,'APPLICATION_VERIFIED_WITHOUT_PRODUCER');
+    await app.close();assert.ok(app.summary().closed&&app.summary().verified&&!app.summary().servable&&app.summary().openFiles===0&&app.summary().openStreams===0&&app.summary().openSockets===0,'APPLICATION_PHYSICAL_CLOSE_UNVERIFIED');
+  });
+});
+
+test('A7b2 raw path is rejected before normalization or SPA fallback, and SDK source cache range and method never open a file',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin})=>{
+    const app=create();await app.ready;const origin=app.origin();await app.build(apiOrigin);
+    for(const target of ['/../package.json','/%2e%2e/package.json','/%252e%252e/package.json','/a%5cb','/C:%5csecret','//absolute','/%ZZ'])
+      assert.ok((await applicationGet(origin,target)).status===400,'APPLICATION_RAW_PATH_ACCEPTED');
+    for(const target of ['/src/main.ts','/node_modules/pkg/index.js','/.angular/cache','/.env.private'])assert.ok((await applicationGet(origin,target)).status===404,'APPLICATION_PRIVATE_FILE_SERVED');
+    assert.ok((await applicationGet(origin,'/','POST')).status===405&&(await applicationGet(origin,'/main.js','GET',{Range:'bytes=0-2'})).status===416&&app.summary().openFiles===0,'APPLICATION_REJECTED_REQUEST_OPENED_FD');
+  });
+});
+
+test('A7b2 exact expected tree rejects generated extra cache and primary SDK or copied input drift without a retrospective allowlist',async()=>{
+  for(const mode of ['extra','cache','primary-drift','sdk-drift','copy-drift','output-link','copy-identity','primary-identity'])await withApplicationFixture(mode,async({create,apiOrigin})=>{
+    const app=create();await app.ready;await applicationReject(()=>app.build(apiOrigin));await app.close();
+    assert.ok(!app.summary().servable&&!app.summary().verified,'APPLICATION_DRIFT_BECAME_GREEN');
+  });
+});
+
+test('A7b2 missing false or duplicate producer metadata cannot pass even when fake Worker exits0 with both EOF',async()=>{
+  for(const mode of ['bad-message','no-message','duplicate-message'])await withApplicationFixture(mode,async({create,apiOrigin})=>{
+    const app=create();await app.ready;await applicationReject(()=>app.build(apiOrigin));await app.close();
+    assert.ok(app.summary().closed&&!app.summary().verified&&!app.summary().servable,'APPLICATION_WORKER_EXIT_IS_ARTIFACT_AUTHORITY');
+  });
+});
+
+test('A7b2 exit without second EOF remains pending after STOP/timeout; late actual EOF closes physically but does not recover success',async()=>{
+  await withApplicationFixture('missing-eof',async({create,state,apiOrigin})=>{
+    const app=create();await app.ready;const pending=app.build(apiOrigin).then(()=>false,error=>error.message==='PRIVACY_APPLICATION_INVALID');
+    await Promise.race([state.eofReady,pending.then(()=>{throw new Error('APPLICATION_EXPECTED_PENDING_EOF');})]); // Actual fake source callback, not a closed flag/poll.
+    const observed=await app.close();assert.ok(!observed.closed&&!observed.verified&&state.stops===0,'APPLICATION_MISSING_EOF_CLEANED');state.releaseEof();
+    assert.ok(await pending&&!await app.verify()&&app.summary().closed&&!app.summary().servable,'APPLICATION_LATE_EOF_ERASED_FAILURE');
+  });
+});
+
+test('A7b2 private gates and one-shot/fresh-directory failures produce no late Worker or adoption',async()=>{
+  await withApplicationFixture('normal',async({create,state,apiOrigin})=>{const app=create({admitApi:async()=>false});await app.ready;await applicationReject(()=>app.build(apiOrigin));await app.close();assert.ok(state.workers===0&&state.receiptCalls===0,'APPLICATION_API_REGEX_GRANTED_NETWORK_PERMISSION');});
+  await withApplicationFixture('normal',async({create,state,apiOrigin})=>{const gate=deferred(),entered=deferred(),app=create({admitApi:()=>{entered.resolve();return gate.promise;}});await app.ready;const pending=app.build(apiOrigin).catch(()=>{});
+    try{await Promise.race([entered.promise,pending.then(()=>{throw new Error('APPLICATION_API_GATE_NOT_ENTERED');})]);const observed=await app.close();
+      assert.ok(!observed.closed&&state.workers===0,'APPLICATION_PENDING_API_GATE_BOOTSTRAPPED');}finally{gate.resolve(true);}await pending;await app.verify();assert.ok(state.workers===0,'APPLICATION_LATE_GATE_STARTED_WORKER');});
+  await withApplicationFixture('normal',async({create,state,apiOrigin})=>{let entered=false;const app=create({admitApi:()=>{entered=true;return true;}});await app.ready;
+    const pending=app.build(apiOrigin).catch(()=>{});await app.close();await pending;assert.ok(!entered&&state.workers===0&&state.receiptCalls===0,'APPLICATION_EARLY_CLOSE_ENTERED_API_GATE');});
+  await withApplicationFixture('normal',async({create,runDir})=>{await mkdir(path.join(runDir,'application'));const app=create();await applicationReject(()=>app.ready);await app.close();assert.ok(!app.summary().created&&!app.summary().servable,'APPLICATION_DIRECTORY_ADOPTED');});
+  await withApplicationFixture('normal',async({create,apiOrigin,state})=>{const app=create();await app.ready;await app.build(apiOrigin);await applicationReject(()=>app.build(apiOrigin));await app.close();assert.ok(state.workers===1&&!app.summary().servable,'APPLICATION_SECOND_BUILD_RESTARTED');});
+  await withApplicationFixture('factory-unknown',async({create,apiOrigin,state})=>{const app=create();await app.ready;void app.build(apiOrigin).catch(()=>{});await state.workerCreated;
+    // This controlled fake constructor creates no OS resource. Its no-return state remains UNKNOWN to the actual A2 collector.
+    const observed=await app.close();assert.ok(!observed.closed&&!observed.verified&&!observed.servable,'APPLICATION_UNKNOWN_WORKER_BECAME_CLOSED');});
+  await withApplicationFixture('factory-unknown',async({create,state})=>{const app=create({}, {createServer(){throw new Error('synthetic-unreturned-server');}});
+    await applicationReject(()=>app.ready);const observed=await app.close();assert.ok(!observed.closed&&state.workers===0&&!observed.verified,'APPLICATION_UNKNOWN_SERVER_BECAME_CLOSED');});
+});
+
+test('A7b2 closing a REAL HTTP file stream waits the original stream FD request socket and listener, without deleting evidence',async()=>{
+  await withApplicationFixture('large',async({create,apiOrigin,runDir})=>{
+    const app=create();await app.ready;const origin=app.origin();await app.build(apiOrigin);
+    await new Promise((resolve,reject)=>{const uri=new URL(origin),request=http.get({hostname:'127.0.0.1',port:uri.port,path:'/main.js'},response=>{
+      response.once('data',()=>{void app.close().then(resolve,reject);});response.on('error',()=>{});response.resume();});request.on('error',()=>{});});
+    await app.verify();assert.ok(app.summary().closed&&app.summary().openFiles===0&&app.summary().openStreams===0&&app.summary().openSockets===0
+      &&(await lstat(path.join(runDir,'application/dist/browser/main.js'))).size===2097152,'APPLICATION_STREAM_CLOSE_OR_EVIDENCE_REMOVED');
+  });
+});
+
+// AR66-F1: private IO refs wrap genuine small Node files/FDs. No fabricated stat size/identity, no SDK execution.
+function applicationFileRace(target,{at='observe',occurrence=1,closeFailure=false}={}) {
+  const state={observations:0,changed:false,reads:0,allocations:0,requested:0,accepted:0,closes:0,physicalClosed:false,handle:null,active:false,sameInode:false};
+  const grow=async()=>{const before=await lstat(target,{bigint:true});await writeFile(target,'-grown-small-fixture',{flag:'a'});const after=await lstat(target,{bigint:true});
+    state.changed=true;state.sameInode=before.dev===after.dev&&before.ino===after.ino&&after.size>before.size;};
+  const io={
+    async lstat(file,options){if(file===target&&++state.observations===occurrence&&at==='observe')await grow();return lstat(file,options);},
+    async open(file,flags){const handle=await open(file,flags);if(file!==target||state.observations!==occurrence)return handle;
+      if(at==='alias'){const before=await handle.stat({bigint:true});await link(target,target+'.alias');const after=await handle.stat({bigint:true});
+        state.changed=true;state.sameInode=before.dev===after.dev&&before.ino===after.ino&&after.nlink===2n;}
+      state.active=true;state.handle=handle;state.accepted=Number((await handle.stat({bigint:true})).size);
+      return {stat:options=>handle.stat(options),async read(buffer,offset,length,position){state.reads++;state.requested+=length;
+        assert.ok(position>=0&&position+length<=state.accepted,'APPLICATION_READ_OUTSIDE_ACCEPTED_FD');
+        const result=await handle.read(buffer,offset,length,position);if(at==='read'&&!state.changed)await grow();return result;},
+        async close(){state.closes++;if(closeFailure)throw new Error('APPLICATION_TEST_CLOSE_UNCONFIRMED');
+          await handle.close();state.physicalClosed=true;state.active=false;}};},
+    allocate(size){if(state.active){state.allocations++;assert.ok(size<=Math.min(65536,state.accepted),'APPLICATION_ALLOCATION_BEFORE_FD_QUOTA');}return Buffer.allocUnsafe(size);}
+  };
+  return {state,io};
+}
+async function applicationFdClosed(handle){let closed=false;try{await handle.stat();}catch(error){closed=error.code==='EBADF';}assert.ok(closed,'APPLICATION_FD_CLOSE_NOT_PHYSICAL');}
+
+test('AR66-F1 source observation copied quota manifest quota JSON decode and FD alias reject BEFORE allocation or read',async()=>{
+  for(const kind of ['source-observation','copied-quota','manifest-quota','config-decode','fd-alias'])await withApplicationFixture('normal',async({create,primary,runDir,apiOrigin,state})=>{
+    const target=kind==='source-observation'?path.join(primary,'src/main.ts'):path.join(runDir,'application',
+      kind==='manifest-quota'?'dist/browser/index.html':kind==='config-decode'?'angular.json':'src/main.ts');
+    const race=applicationFileRace(target,{occurrence:kind==='config-decode'?2:1,at:kind==='fd-alias'?'alias':'observe'}),app=create({}, {fileIo:race.io});await app.ready;
+    await applicationReject(()=>app.build(apiOrigin));await app.close();
+    assert.ok(race.state.changed&&race.state.sameInode&&race.state.accepted>0&&race.state.reads===0&&race.state.allocations===0
+      &&race.state.closes===1&&race.state.physicalClosed&&app.summary().openFiles===0&&!app.summary().servable&&!app.summary().verified,'APPLICATION_GROWTH_CONSUMED_UNADMITTED_IO');
+    assert.ok(kind==='manifest-quota'?state.workers===1:state.workers===0,'APPLICATION_GROWTH_FAILED_AT_WRONG_STAGE');await applicationFdClosed(race.state.handle);
+  });
+});
+
+test('AR66-F1 growth DURING bounded reading cannot change accepted FD offsets or pass the real post-stat and close',async()=>{
+  await withApplicationFixture('normal',async({create,runDir,apiOrigin})=>{
+    const race=applicationFileRace(path.join(runDir,'application/src/main.ts'),{at:'read'}),app=create({}, {fileIo:race.io});await app.ready;
+    await applicationReject(()=>app.build(apiOrigin));await app.close();
+    assert.ok(race.state.sameInode&&race.state.changed&&race.state.reads===1&&race.state.requested===race.state.accepted
+      &&race.state.allocations===1&&race.state.physicalClosed&&app.summary().openFiles===0&&!app.summary().verified&&!app.summary().servable,'APPLICATION_READ_GROWTH_ACCEPTED');
+    await applicationFdClosed(race.state.handle);
+  });
+});
+
+test('AR66-F1 rejected FD with unconfirmed close retains its prefix and cannot report physically closed or green',async()=>{
+  // Reuse the explicit UNKNOWN fixture teardown path: no Worker constructor is reached, and QA closes the actual fixture FD itself.
+  await withApplicationFixture('factory-unknown',async({create,runDir,apiOrigin,state})=>{
+    const race=applicationFileRace(path.join(runDir,'application/src/main.ts'),{closeFailure:true}),app=create({}, {fileIo:race.io});await app.ready;
+    try{await applicationReject(()=>app.build(apiOrigin));const result=await app.close();
+      assert.ok(race.state.changed&&race.state.reads===0&&race.state.allocations===0&&race.state.closes===1&&!race.state.physicalClosed
+        &&result.openFiles===1&&!result.closed&&!result.verified&&!result.servable&&state.workers===0,'APPLICATION_UNCONFIRMED_FD_RELEASED');
+      assert.ok((await race.state.handle.stat({bigint:true})).isFile(),'APPLICATION_CLOSE_FAILURE_FAKE_FD');
+    }finally{if(race.state.handle)await race.state.handle.close();}
+    await applicationFdClosed(race.state.handle);assert.ok(app.summary().openFiles===1&&!app.summary().closed,'APPLICATION_EXTERNAL_CLEANUP_FABRICATED_OWNER_CLOSE');
+  });
+});
+
+test('QA80-F1 HTTP EOF keeps the SAME FD for poststat and one close; post-read drift and admitted read abort remain negative',async()=>{
+  for(const outcome of ['normal','post-read-drift','abort'])await withApplicationFixture(outcome==='abort'?'large':'normal',async({create,runDir,apiOrigin})=>{
+    const target=path.join(runDir,'application/dist/browser/main.js'),entered=deferred(),release=deferred(),fdClosed=deferred();let app;
+    const observed={handle:null,stats:0,closes:0,bytes:0,streamReads:0,liveAtClose:false};
+    const fileIo={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags){const handle=await open(file,flags);
+      if(file!==target||observed.handle||!app?.summary().servable)return handle;
+      observed.handle=handle;const size=Number((await handle.stat({bigint:true})).size);
+      return {async stat(options){const stat=await handle.stat(options);observed.stats++;return stat;},
+        async read(buffer,offset,length,position){const streaming=observed.bytes>=size;
+          assert.ok(position>=0&&position+length<=size,'APPLICATION_HTTP_READ_EXCEEDED_FD');const result=await handle.read(buffer,offset,length,position);observed.bytes+=result.bytesRead;
+          if(streaming&&++observed.streamReads===1){entered.resolve();if(outcome==='post-read-drift')await writeFile(target,'-drift',{flag:'a'});if(outcome==='abort')await release.promise;}
+          return result;},
+        async close(){observed.closes++;try{observed.liveAtClose=(await handle.stat()).isFile();}catch{observed.liveAtClose=false;}
+          await handle.close();fdClosed.resolve();}};}};
+    app=create({}, {fileIo});await app.ready;const origin=app.origin();await app.build(apiOrigin);
+    if(outcome==='abort'){
+      const uri=new URL(origin),client=http.get({hostname:'127.0.0.1',port:uri.port,path:'/main.js'},response=>{response.on('error',()=>{});response.resume();});
+      client.on('error',()=>{});const clientClosed=new Promise(resolve=>client.once('close',resolve));
+      try{await Promise.race([entered.promise,clientClosed.then(()=>{throw new Error('APPLICATION_HTTP_READ_NOT_ADMITTED');})]);client.destroy();await clientClosed;
+        const closing=await app.close();assert.ok(!closing.closed&&closing.openFiles===1&&!closing.verified&&!closing.servable,'APPLICATION_HTTP_PENDING_READ_FD_RELEASED');
+      }finally{client.destroy();release.resolve();}
+      assert.ok(!await app.verify(),'APPLICATION_HTTP_ABORT_BECAME_VERIFIED');
+    }else{
+      const response=await applicationGet(origin,'/main.js').catch(()=>null);await fdClosed.promise;
+      if(outcome==='normal')assert.ok(response?.status===200&&response.headers['content-type'].startsWith('text/javascript')
+        &&response.bytes===Number(response.headers['content-length'])&&observed.stats===3&&await app.verify(),'APPLICATION_HTTP_NORMAL_POSTSTAT_FAILED');
+      else assert.ok(observed.stats===3&&app.summary().code!=='OK'&&!app.summary().verified&&!app.summary().servable,'APPLICATION_HTTP_POSTSTAT_DRIFT_HIDDEN');
+    }
+    await fdClosed.promise;assert.ok(observed.closes===1&&observed.liveAtClose&&observed.streamReads>0,'APPLICATION_HTTP_FD_EARLY_OR_DOUBLE_CLOSE');await applicationFdClosed(observed.handle);
+    await app.close();assert.ok(app.summary().closed&&app.summary().openFiles===0&&app.summary().openStreams===0&&app.summary().openSockets===0,'APPLICATION_HTTP_PHYSICAL_CLOSE_PENDING');
+    if(outcome!=='normal')assert.ok(app.summary().code!=='OK'&&!app.summary().verified,'APPLICATION_HTTP_NEGATIVE_ERASED');
+  });
+});
+
+// Negative instrumentation only: native Error DATA descriptors and small SDK-loader fakes, no Angular import/build.
+function telemetryError(Constructor=TypeError,stack=`${values.password}\n    at load (${new URL('./qa-business-browser-build.mjs',import.meta.url).href}:173:12)`,code='ENOENT') {
+  const error=Constructor===AggregateError?new AggregateError([],values.password):new Constructor(values.password);
+  Object.defineProperty(error,'stack',{value:stack,configurable:true});Object.defineProperty(error,'code',{value:code,configurable:true});return error;
+}
+function telemetrySafe(value){const text=JSON.stringify(value);assert.ok(!Object.values(values).some(secret=>text.includes(secret))&&!text.includes(JSON.stringify(root).slice(1,-1))
+  &&!text.includes('message')&&!text.includes('stack')&&!text.includes('cause')&&Buffer.byteLength(text)<8192,'BUILD_TELEMETRY_RAW_OR_UNBOUNDED');return text;}
+
+test('negative build telemetry preserves actual loader/job/generator failure stages and separates first warning from exception',async()=>{
+  for(const phase of ['VERIFY','INSTALL_GUARD','SDK_RESOLVE','DISPATCHER','WORKSPACE','JOB','GENERATOR']){
+    const error=telemetryError(),f=applicationBuildFixture({execute:async function*({diagnostic}){yield* diagnostic.wrapGenerator(async function*(){throw error;})();}});
+    if(phase==='VERIFY')f.dependencies.verifyDirectory=async()=>{throw error;};
+    else if(phase==='INSTALL_GUARD')f.dependencies.synchronize=()=>{throw error;};
+    else if(!['GENERATOR','JOB'].includes(phase))f.dependencies.loadSdk=async(_life,diagnostic)=>{diagnostic.stage(phase);diagnostic.logger({level:'warn',message:values.password});throw error;};
+    else if(phase==='JOB')f.dependencies.loadSdk=async()=>({async schedule(){return {output:{subscribe(observer){queueMicrotask(()=>observer.error(error));return {unsubscribe(){}};}},stop:async()=>{}};}});
+    const cap=f.create();await cap.settlement;const result=cap.producerResult(),trace=result.diagnostics;telemetrySafe(trace);
+    assert.ok(JSON.stringify(cap)==='{}'&&result.complete===false&&trace.schema===1&&trace.exception.stage===phase&&trace.exception.errorClass==='TypeError'
+      &&trace.exception.errorCode==='ENOENT'&&trace.exception.frames.length===1&&trace.exception.frames[0].path==='scripts/qa-business-browser-build.mjs'
+      &&trace.exception.frames[0].line===173&&trace.exception.frames[0].column===12,'BUILD_TELEMETRY_PHASE_OR_LOCATION_LOST');
+    if(['SDK_RESOLVE','DISPATCHER','WORKSPACE'].includes(phase))assert.ok(trace.incident.stage==='LOGGER'&&trace.incident.level==='warn','BUILD_WARNING_MASKED_EXCEPTION');
+  }
+  await withProducerInputs(async({directory})=>{
+    const sdkFile=path.join(directory,'node_modules/sdk.js');await writeFile(sdkFile,'export {};');const inputs=await snapshotPrivacyBuildInputs(directory);
+    const stack=[values.access,...Array.from({length:8},(_,i)=>`    at resolve (${sdkFile}:${i+1}:2)`),`    at secret (${root}/../${values.password}:7:9)`].join('\n');
+    const f=applicationBuildFixture();f.dependencies.verifyDirectory=async()=>{};f.dependencies.loadSdk=async(_life,diagnostic)=>{diagnostic.stage('INPUT_SNAPSHOT');diagnostic.bindInputs(inputs);diagnostic.stage('SDK_RESOLVE');throw telemetryError(RangeError,stack,'EACCES');};
+    const cap=createPrivacyApplicationBuild({directory,privacyBuild:true},f.dependencies);await cap.settlement;const trace=cap.producerResult().diagnostics;telemetrySafe(trace);
+    assert.ok(trace.exception.errorClass==='RangeError'&&trace.exception.errorCode==='EACCES'&&trace.exception.frames.length===4
+      &&trace.exception.frames.every(row=>row.path==='node_modules/sdk.js'&&row.line>=1&&row.line<=4&&row.column===2),'BUILD_TELEMETRY_UNVERIFIED_PATH_OR_FRAMES');
+  });
+});
+
+test('negative telemetry never invokes proxy/getter/toJSON/toString/cause and unsupported Error metadata stays UNKNOWN',async()=>{
+  let touches=0;const touch=()=>{touches++;throw new Error('BUILD_TELEMETRY_CALLBACK_INVOKED');};
+  const accessor=telemetryError(Error);for(const key of ['message','stack','code','cause','name'])Object.defineProperty(accessor,key,{get:touch,configurable:true});
+  accessor.toJSON=touch;accessor.toString=touch;
+  const stackObject=telemetryError(SyntaxError,undefined,values.access);Object.defineProperty(stackObject,'stack',{value:{toJSON:touch,toString:touch},configurable:true});
+  const proxy=new Proxy(telemetryError(),{get:touch,getOwnPropertyDescriptor:touch,getPrototypeOf:touch,ownKeys:touch});
+  const forged=Object.create(Error.prototype);Object.defineProperty(forged,'stack',{get:touch});
+  const outside=telemetryError(AggregateError,`${values.access}\n    at outside (C:/unverified/${values.password}:1:2)\n    at relative (../qa-business-browser-build.mjs:3:4)`,values.access);
+  for(const [error,kind] of [[accessor,'Error'],[stackObject,'SyntaxError'],[proxy,'UNKNOWN'],[forged,'UNKNOWN'],[outside,'AggregateError']]){
+    const f=applicationBuildFixture();f.dependencies.loadSdk=async()=>{throw error;};const cap=f.create();await cap.settlement;const result=cap.producerResult();telemetrySafe(result.diagnostics);
+    assert.ok(result.diagnostics.exception.errorClass===kind&&result.diagnostics.exception.errorCode==='UNKNOWN'&&result.diagnostics.exception.frames.length===0
+      &&!result.complete&&touches===0,'BUILD_TELEMETRY_UNSAFE_ERROR_ACCESS');
+  }
+});
+
+test('positive producer message retains EXACT schema; diagnostics cannot close UNKNOWN or turn negative into acceptance',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    const producer=observeProducer(directory,inputs),f=applicationBuildFixture({execute:async function*({diagnostic}){diagnostic.logger({level:'warn'});
+      await producer.module.emitFilesToDisk([['index.html',memoryFile('ordinary-output')]],()=>Promise.resolve());yield {success:true};}}),load=f.dependencies.loadSdk;
+    f.dependencies.verifyDirectory=async()=>{};f.dependencies.loadSdk=async(life,diagnostic)=>{diagnostic.bindInputs(inputs);diagnostic.bindObserver(producer.observer);return load(life,diagnostic);};
+    const cap=createPrivacyApplicationBuild({directory,privacyBuild:true},f.dependencies);await cap.settlement;const result=cap.producerResult();
+    assert.ok(result.complete&&Object.keys(result).sort().join(',')===['schema','scope','code','stopped','closed','complete','outputs','jobOutputs','loggerErrors','iteratorClosed','jobClosed','creationSettled','native','producerManifest'].sort().join(',')
+      &&!Object.hasOwn(result,'diagnostics')&&cap.diagnostics().incident.level==='warn','BUILD_POSITIVE_SCHEMA_OR_WARNING_SEMANTICS_CHANGED');
+  });
+  const f=applicationBuildFixture({observationMs:5,throwSpawn:true,execute:async function*({cp}){cp.spawn('owned',[],{});yield {success:true};}}),cap=f.create();await cap.ready;await cap.close();
+  const result=cap.producerResult();telemetrySafe(result.diagnostics);assert.ok(!result.complete&&!result.closed&&result.native.unknown===1
+    &&result.diagnostics.exception.stage==='NATIVE'&&result.code!=='OK','BUILD_TELEMETRY_FABRICATED_UNKNOWN_CLOSE');
+});
+
+test('QA82-F2 actual TypeScript app inputs exclude ONLY the admitted native test while the explicit privacy runner still selects it',async()=>{
+  // Pure config/AST parsing by the installed compiler. No createProgram, emit, Angular, Vitest import or worker execution.
+  const {createRequire}=await import('node:module'),frontend=path.join(root,'frontend'),require=createRequire(path.join(frontend,'package.json'));
+  assert.ok(require.resolve('typescript').startsWith(path.join(frontend,'node_modules')+path.sep),'APP_BOUNDARY_TYPESCRIPT_FALLBACK');const ts=require('typescript');
+  const native='src/app/diagnostic-privacy.native.ts',legacy='src/app/app.spec.ts';
+  const parse=name=>{const file=path.join(frontend,name),read=ts.readConfigFile(file,ts.sys.readFile);assert.ok(!read.error,'APP_BOUNDARY_CONFIG_READ');
+    const result=ts.parseJsonConfigFileContent(read.config,ts.sys,frontend,undefined,file);assert.ok(result.errors.length===0,'APP_BOUNDARY_CONFIG_PARSE');return {raw:read.config,result};};
+  const app=parse('tsconfig.app.json'),privacy=parse('tsconfig.privacy.json'),spec=parse('tsconfig.spec.json');
+  const names=result=>new Set(result.fileNames.map(file=>path.relative(frontend,file).replaceAll(path.sep,'/'))),appFiles=names(app.result),privacyFiles=names(privacy.result);
+  assert.ok(app.raw.include.length===1&&app.raw.include[0]==='src/**/*.ts'&&app.raw.exclude.length===2
+    &&app.raw.exclude.includes('src/**/*.spec.ts')&&app.raw.exclude.includes(native),'APP_BOUNDARY_EXCLUSION_NOT_EXACT');
+  assert.ok(['src/main.ts','src/app/app.ts','src/app/interceptors/auth.interceptor.ts'].every(file=>appFiles.has(file))
+    &&!appFiles.has(native)&&!appFiles.has(legacy)&&![...appFiles].some(file=>file.endsWith('.spec.ts')),'APP_BOUNDARY_RUNTIME_OR_TEST_SELECTION');
+  assert.ok(app.result.options.types?.length===1&&app.result.options.types[0]==='node'&&typeof app.result.options.outDir==='string'&&path.resolve(app.result.options.outDir)===path.join(frontend,'out-tsc/app')
+    &&spec.result.options.types?.includes('vitest/globals')&&privacy.result.options.types?.includes('vitest/globals')&&privacyFiles.has(native),'APP_BOUNDARY_GLOBALS_OR_NATIVE_PROFILE_CHANGED');
+  const without=ts.parseJsonConfigFileContent({...app.raw,exclude:app.raw.exclude.filter(file=>file!==native)},ts.sys,frontend,undefined,path.join(frontend,'tsconfig.app.json'));
+  assert.ok(without.errors.length===0&&names(without).has(native)&&!names(without).has(legacy),'APP_BOUNDARY_CONTROL_DID_NOT_REPRODUCE_INPUT');
+  const property=(object,name)=>object.properties.find(node=>ts.isPropertyAssignment(node)&&(ts.isIdentifier(node.name)||ts.isStringLiteral(node.name))&&node.name.text===name)?.initializer;
+  const string=node=>node&&ts.isStringLiteral(node)?node.text:undefined;
+  const worker=ts.createSourceFile('qa-privacy-frontend-worker.mjs',await readFile(new URL('./qa-privacy-frontend-worker.mjs',import.meta.url),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.JS),selections=[];
+  const visit=node=>{if(ts.isCallExpression(node)&&ts.isPropertyAccessExpression(node.expression)&&node.expression.name.text==='scheduleTarget'
+      &&node.arguments[1]&&ts.isObjectLiteralExpression(node.arguments[1]))selections.push(node.arguments[1]);ts.forEachChild(node,visit);};visit(worker);
+  assert.ok(selections.length===1,'APP_BOUNDARY_PRIVACY_TARGET_AMBIGUOUS');const options=selections[0],include=property(options,'include'),configName=string(property(options,'runnerConfig'));
+  assert.ok(string(property(options,'runner'))==='vitest'&&string(property(options,'tsConfig'))==='tsconfig.privacy.json'
+    &&include&&ts.isArrayLiteralExpression(include)&&include.elements.length===1&&string(include.elements[0])===native
+    &&configName==='vitest.privacy.config.ts','APP_BOUNDARY_NATIVE_RUNNER_SELECTION_CHANGED');
+  const vite=ts.createSourceFile(configName,await readFile(path.join(frontend,configName),'utf8'),ts.ScriptTarget.Latest,true,ts.ScriptKind.TS);
+  const exported=vite.statements.find(node=>ts.isExportAssignment(node)),expression=exported?.expression;
+  assert.ok(expression&&ts.isCallExpression(expression)&&ts.isIdentifier(expression.expression)&&expression.expression.text==='defineConfig'
+    &&expression.arguments[0]&&ts.isObjectLiteralExpression(expression.arguments[0]),'APP_BOUNDARY_PRIVACY_VITE_SHAPE');
+  const test=property(expression.arguments[0],'test');assert.ok(test&&ts.isObjectLiteralExpression(test)&&!test.properties.some(node=>ts.isSpreadAssignment(node))
+    &&!property(test,'include')&&!property(test,'exclude'),'APP_BOUNDARY_VITE_OVERRIDES_NATIVE_SELECTION');
+});
+
+// QA83-F2: source-shaped SDK21.2.7 factories -> FullResult data records, not an import/repro of Angular.
+test('QA83-F2 native SDK keys derive POSIX evidence while source-shaped OutputFiles and dispatcher identities stay intact',async()=>{
+  await withProducerInputs(async({directory,asset,inputs})=>{
+    let unusedGetter=0;
+    const factory=(name,data,type,converted=false)=>{let contents=typeof data==='string'?null:data,text=typeof data==='string'?data:null,hash=null;
+      const file={path:name,type,get contents(){return contents??=new TextEncoder().encode(text);},set contents(value){contents=value;text=null;},
+        get text(){unusedGetter++;return text??=new TextDecoder().decode(this.contents);},get size(){unusedGetter++;return this.contents.byteLength;},
+        get hash(){return hash??=createHash('sha256').update(this.contents).digest('hex');},clone(){return factory(this.path,this.contents,this.type,converted);}};
+      if(converted)Object.defineProperty(file,'hash',{value:'sdk-esbuild-hash-data',enumerable:true,configurable:true});return file;};
+    const nested=path.relative(directory,path.join(directory,'media/fonts/regular.woff2'));
+    const outputs=[factory('main.js','ordinary application',0),factory(nested,new Uint8Array([1,2,3]),1,true),factory('prerendered-routes.json','{}',4)];
+    const full={files:{}};full.files['asset.txt']={type:0,inputPath:asset,origin:'disk'};
+    for(const file of outputs)full.files[file.path]={type:file.type,contents:file.contents,origin:'memory',hash:file.hash};
+    const rows=Object.entries(full.files),receiver={};let returned,calls=0;const callback=()=>Promise.resolve();
+    const p=observeProducer(directory,inputs,function(actual,write){calls++;assert.ok(actual===rows&&write===callback&&this===receiver
+      &&actual.every((row,i)=>row===rows[i]&&row[1]===full.files[row[0]]),'OUTPUT_NATIVE_DISPATCH_IDENTITIES');returned=Promise.all(actual.map(write));return returned;});
+    const result=p.module.emitFilesToDisk.call(receiver,rows,callback);assert.ok(result===returned&&calls===1,'OUTPUT_NATIVE_PROMISE_REPLACED');await result;await p.observer.settlement;
+    const manifest=p.observer.manifest(),media=manifest.rows.find(row=>row.path==='dist/browser/media/fonts/regular.woff2');
+    assert.ok(media?.type===1&&media.size===3&&media.sha256===createHash('sha256').update(new Uint8Array([1,2,3])).digest('hex')
+      &&outputs[1].path===nested&&rows[2][0]===nested&&manifest.rows.some(row=>row.path==='dist/browser/main.js')
+      &&manifest.rows.some(row=>row.path==='dist/prerendered-routes.json')&&unusedGetter===0,'OUTPUT_SOURCE_FACTORY_MAPPING_CHANGED');
+    assert.ok(Object.getPrototypeOf(full.files[nested])===Object.prototype&&Reflect.ownKeys(full.files[nested]).length===4
+      &&['origin','type','contents','hash'].every(key=>'value'in Object.getOwnPropertyDescriptor(full.files[nested],key)),'OUTPUT_SOURCE_FULL_RESULT_NOT_DATA');
+    p.observer.restore(()=>true);
+    const raw=observeProducer(directory,inputs);producerReject(()=>raw.module.emitFilesToDisk([['main.js',outputs[0]]],callback));
+    assert.ok(raw.observer.failure().reason==='FILE_RECORD'&&unusedGetter===0,'OUTPUT_RAW_FACTORY_GETTERS_ADMITTED');raw.observer.restore(()=>true);
+  });
+});
+
+test('QA83-F2 exact output guard reasons reject before dispatch without key material and keep the FIRST bounded row context',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    let touched=0;const getter=Object.defineProperty(memoryFile(),'contents',{get(){touched++;return Buffer.from(values.password);}});
+    const proxy=new Proxy(memoryFile(),{get(){touched++;throw new Error('OUTPUT_PROXY_CALLBACK');},getOwnPropertyDescriptor(){touched++;throw new Error('OUTPUT_PROXY_CALLBACK');}});
+    const cases=[{rows:[],reason:'OUTPUT_ROWS_SHAPE',index:null,type:'UNKNOWN',count:null},
+      {rows:Array(2049).fill(['x',memoryFile()]),reason:'OUTPUT_ROWS_SHAPE',index:null,type:'UNKNOWN',count:null},
+      {rows:[['x',memoryFile(),'extra']],reason:'OUTPUT_ROWS_SHAPE',index:0,type:'UNKNOWN',count:1},
+      {rows:[['x'.repeat(1025),memoryFile()]],reason:'PATH_BOUND',index:0,type:'UNKNOWN',count:1},
+      {rows:[['x'.repeat(1020),memoryFile()]],reason:'PATH_BOUND',index:0,type:0,count:1},
+      {rows:[['x',getter]],reason:'FILE_RECORD',index:0,type:0,count:1},{rows:[['x',proxy]],reason:'FILE_RECORD',index:0,type:'UNKNOWN',count:1},
+      {rows:[['x',memoryFile('x',2)]],reason:'FILE_TYPE',index:0,type:2,count:1},
+      {rows:[['x',{...memoryFile(),contents:values.password}]],reason:'MEMORY_CONTENTS',index:0,type:0,count:1},
+      {rows:[['x',{...memoryFile(),hash:()=>values.access}]],reason:'FILE_RECORD',index:0,type:0,count:1},
+      {rows:[['x',{origin:'disk',type:0,inputPath:values.password}]],reason:'DISK_INPUT',index:0,type:0,count:1},
+      {rows:[['A.js',memoryFile()],['a.js',memoryFile()]],reason:'ALIAS',index:1,type:0,count:2}];
+    for(const key of ['\\\\host\\x','\\root','C:\\x','C:relative','media\\..\\x','media\\%2e%2e\\x','media\\\\fonts\\x','media\\font.\\x',
+      '/absolute','//host/x','media/../x','media/%2e%2e/x','bad\ud800','a\\b/c.js',values.password+'%'])cases.push({rows:[[key,memoryFile()]],reason:'OUTPUT_KEY',index:0,type:'UNKNOWN',count:1});
+    if(process.platform==='win32')for(const rows of [[['media\\fonts\\x.woff2',memoryFile('x',1)],['media/fonts/x.woff2',memoryFile('x',1)]],
+      [['browser\\main.js',memoryFile('x',4)],['main.js',memoryFile()]]])cases.push({rows,reason:'ALIAS',index:1,type:rows[1][1].type,count:2});
+    for(const item of cases){let calls=0,notified;const sdkModule={emitFilesToDisk:function(files,callback){calls++;return Promise.all(files.map(callback));}};
+      const observer=createPrivacyOutputObserver({directory,inputs,sdkModule,version:'21.2.7',onFailure(_error,reason){notified=reason;}});
+      producerReject(()=>sdkModule.emitFilesToDisk(item.rows,()=>Promise.resolve()));const reason=observer.failure();
+      assert.ok(calls===0&&reason===notified&&reason.reason===item.reason&&reason.rowIndex===item.index&&reason.type===item.type&&reason.count===item.count
+        &&Reflect.ownKeys(reason).length===4&&Object.isFrozen(reason)&&!JSON.stringify(reason).includes(values.password),'OUTPUT_GUARD_REASON_OR_CONTEXT_WRONG');
+      producerReject(()=>observer.restore(()=>false));assert.ok(observer.failure()===reason,'OUTPUT_FIRST_REASON_REPLACED');observer.restore(()=>true);
+    }assert.ok(touched===0,'OUTPUT_GUARD_CALLED_GETTER_OR_PROXY');
+  });
+});
+
+test('QA83-F2 bounded fingerprint reason reaches ONLY the negative producer and never resolves a dispatcher UNKNOWN',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    let module,observer,calls=0;const f=applicationBuildFixture({execute:async function*(){module.emitFilesToDisk([['../'+values.password,memoryFile()]],()=>Promise.resolve());yield {success:true};}}),load=f.dependencies.loadSdk;
+    f.dependencies.verifyDirectory=async()=>{};f.dependencies.loadSdk=async(life,diagnostic)=>{diagnostic.bindInputs(inputs);
+      module={emitFilesToDisk:function(files,callback){calls++;return Promise.all(files.map(callback));}};
+      observer=createPrivacyOutputObserver({directory,inputs,sdkModule:module,version:'21.2.7',onFailure:diagnostic.outputFailed});diagnostic.bindObserver(observer);return load(life,diagnostic);};
+    const cap=createPrivacyApplicationBuild({directory,privacyBuild:true},f.dependencies);await cap.settlement;const negative=cap.producerResult(),detail=negative.diagnostics.outputGuard;
+    telemetrySafe(negative.diagnostics);assert.ok(!negative.complete&&negative.closed&&negative.code==='OUTPUT_MANIFEST'&&negative.producerManifest===null&&calls===0
+      &&detail===observer.failure()&&detail.reason==='OUTPUT_KEY'&&detail.rowIndex===0&&detail.type==='UNKNOWN'&&detail.count===1,'OUTPUT_NEGATIVE_REASON_LOST_OR_PASSED');
+    const unknown=observeProducer(directory,inputs,function(files,callback){return undefined;});producerReject(()=>unknown.module.emitFilesToDisk([['x',memoryFile()]],()=>Promise.resolve()));
+    const first=unknown.observer.failure();producerReject(()=>unknown.observer.restore(()=>true));assert.ok(first.reason==='OUTPUT_DISPATCH'&&first.rowIndex===null&&first.count===1
+      &&unknown.observer.failure()===first&&unknown.observer.status().pending&&!unknown.observer.status().restored,'OUTPUT_REASON_FORGAVE_UNKNOWN'); // Fake creator made no IO; no actual closure claimed.
+  });
+});
+
+// QA84-F2: real own Node HTTP peers deliberately do NOT reuse sockets. Still no SDK import/build.
+function closedAgentGet(origin,target='/',method='GET') {
+  return new Promise((resolve,reject)=>{let ended=false,closed=false,result;const hash=createHash('sha256'),uri=new URL(origin);
+    const finish=()=>{if(ended&&closed)resolve(result);};
+    const request=http.request({hostname:'127.0.0.1',port:uri.port,path:target,method,agent:false},response=>{
+      let bytes=0;response.on('data',chunk=>{bytes+=chunk.length;hash.update(chunk);});response.on('error',()=>reject(new Error('HTTP_TEST_RESPONSE_ERROR')));response.once('aborted',()=>reject(new Error('HTTP_TEST_TRUNCATED')));
+      response.on('end',()=>{ended=true;result={status:response.statusCode,headers:response.headers,bytes,sha256:hash.digest('hex'),connectionClosed:true};finish();});
+    });request.once('close',()=>{closed=true;finish();});request.on('error',()=>reject(new Error('HTTP_TEST_REQUEST_ERROR')));request.end();
+  });
+}
+
+test('QA84-F2 agent:false GET712 then HEAD CSS JS and repeated complete connection closes never poison the owner',async()=>{
+  await withApplicationFixture('connection-close',async({create,apiOrigin,runDir})=>{
+    const app=create();await app.ready;const origin=app.origin();await app.build(apiOrigin);
+    for(let round=0;round<2;round++)for(const [target,method,mime]of [['/','GET','text/html'],['/','HEAD','text/html'],['/styles.css','GET','text/css'],['/main.js','GET','text/javascript'],['/main.js','HEAD','text/javascript']]){
+      const relative=target==='/'?'index.html':target.slice(1),bytes=await readFile(path.join(runDir,'application/dist/browser',relative));
+      const response=await closedAgentGet(origin,target,method);assert.ok(response.connectionClosed&&response.status===200&&response.headers['content-type'].startsWith(mime)
+        &&response.headers['cache-control']==='no-store'&&Number(response.headers['content-length'])===bytes.length&&response.bytes===(method==='HEAD'?0:bytes.length)
+        &&(method==='HEAD'||response.sha256===createHash('sha256').update(bytes).digest('hex')),'HTTP_AGENT_FALSE_COMPLETE_RESPONSE');
+      if(target==='/')assert.ok(bytes.length===712,'HTTP_AGENT_FALSE_FIXTURE_SIZE');
+      assert.ok(app.summary().code==='OK'&&app.summary().servable&&!Object.hasOwn(app.summary(),'httpDiagnostic'),'HTTP_COMPLETE_CLOSE_POISONED_OWNER');
+    }
+    assert.ok(await app.verify(),'HTTP_AGENT_FALSE_SOURCE_VERIFY');await app.close();assert.ok(app.summary().closed&&app.summary().verified
+      &&app.summary().openFiles===0&&app.summary().openStreams===0&&app.summary().openSockets===0,'HTTP_AGENT_FALSE_PHYSICAL_CLOSE');
+  });
+});
+
+test('QA84-F2 real incomplete peer abort waits its admitted read and FD; read error and revoked gate remain sticky with bounded diagnostics',async()=>{
+  for(const fault of ['abort','read','gate'])await withApplicationFixture('connection-close',async({create,runDir,apiOrigin})=>{
+    let app,admitted=true;const blocked=deferred(),release=deferred(),fdClosed=deferred(),partial=deferred();
+    const target=path.join(runDir,'application/dist/browser/main.js'),state={handle:null,totalRead:0,streamReads:0,closes:0,received:0};
+    const fileIo={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags){const handle=await open(file,flags);
+      if(file!==target||state.handle||!app?.summary().servable)return handle;state.handle=handle;const size=Number((await handle.stat({bigint:true})).size);
+      return {stat:options=>handle.stat(options),async read(buffer,offset,length,position){
+        if(fault==='read')throw Object.assign(new Error(values.password),{code:'EIO'});
+        const streaming=state.totalRead>=size,result=await handle.read(buffer,offset,length,position);state.totalRead+=result.bytesRead;
+        if(streaming&&++state.streamReads===2){blocked.resolve();await release.promise;}return result;},
+        async close(){state.closes++;await handle.close();fdClosed.resolve();}};}};
+    app=create({admitApi:async()=>admitted},{fileIo});await app.ready;const origin=app.origin();await app.build(apiOrigin);
+    if(fault==='abort'){
+      const uri=new URL(origin),client=http.get({hostname:'127.0.0.1',port:uri.port,path:'/main.js',agent:false},response=>{
+        response.on('error',()=>{});response.once('data',chunk=>{state.received+=chunk.length;response.pause();partial.resolve();void blocked.promise.then(()=>client.destroy());});response.resume();});
+      client.on('error',()=>{});const clientClosed=new Promise(resolve=>client.once('close',resolve));
+      try{await Promise.all([blocked.promise,partial.promise,clientClosed]);const observing=await app.close();
+        assert.ok(state.received>0&&state.received<2097169&&!observing.closed&&observing.openFiles===1&&!observing.verified,'HTTP_ABORT_ADMITTED_FD_RELEASED');
+      }finally{client.destroy();release.resolve();}
+      assert.ok(!await app.verify(),'HTTP_ABORT_VERIFIED');
+    }else{if(fault==='gate')admitted=false;await closedAgentGet(origin,'/main.js').catch(()=>null);if(fault==='read')await fdClosed.promise;await app.close();}
+    await app.close();if(state.handle){await fdClosed.promise;await applicationFdClosed(state.handle);assert.ok(state.closes===1,'HTTP_ERROR_FD_DOUBLE_CLOSE');}
+    const summary=app.summary(),diagnostic=summary.httpDiagnostic,text=JSON.stringify(diagnostic);
+    assert.ok(summary.closed&&summary.code!=='OK'&&!summary.verified&&!summary.servable&&summary.openFiles===0&&summary.openStreams===0&&summary.openSockets===0
+      &&diagnostic&&text.length<1024&&!Object.values(values).some(value=>text.includes(value))&&!text.includes('main.js'),'HTTP_ERROR_DIAGNOSTIC_OR_CLOSE');
+    assert.ok(diagnostic.expectedBytes===2097169&&diagnostic.sentBytes>=0&&diagnostic.sentBytes<diagnostic.expectedBytes,'HTTP_ERROR_BYTE_ACCOUNTING');
+    if(fault==='abort')assert.ok(diagnostic.stage==='RESPONSE'&&diagnostic.aborted&&diagnostic.streamClose&&!diagnostic.streamEnd&&diagnostic.responseClose&&!diagnostic.responseFinish,'HTTP_ABORT_TERMINALS_FORGIVEN');
+    if(fault==='read')assert.ok(diagnostic.stage==='PRE_READ'&&diagnostic.errorCode==='EIO','HTTP_READ_SOURCE_ERROR_LOST');
+    if(fault==='gate')assert.ok(diagnostic.stage==='GATE'&&state.handle===null,'HTTP_REVOKED_GATE_OPENED_FILE');
+  });
+});
+
+// A8a control receiver/channel below are labelled private fakes; standby application HTTP is genuine own Node, never SDK/Java.
+function setupReferences(runId,originals){const peer=deferred(),bootstrap=deferred(),state={allowed:true,stopped:false,channels:0,auth:0,channelClosed:false};
+  const options={runId,operation:'11111111-1111-4111-8111-111111111111',nodeResource:'22222222-2222-4222-8222-222222222222',jvmResource:'33333333-3333-4333-8333-333333333333',originals,
+    receiver:{controlHash:'a'.repeat(64),bootstrapAllowed:async()=>state.allowed,stopped:async()=>state.stopped,close:async()=>{}},
+    wire:{send:async value=>bootstrap.resolve(value),next:()=>peer.promise,healthy:()=>true}};
+  const deliver=extra=>peer.resolve({schema:1,run:runId,operation:options.operation,nodeResource:options.nodeResource,jvmResource:options.jvmResource,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',port:45123,session:'44444444-4444-4444-8444-444444444444',...extra});
+  const channel=answer=>cfg=>{state.channels++;assert.ok(cfg.binding.resource===options.jvmResource&&cfg.binding.resource!==options.nodeResource&&cfg.binding.nonce.length===43,'SETUP_BINDING_NAMESPACE');
+    return {ready:Promise.resolve(),wire:()=>({send:async value=>{state.auth++;assert.ok(Object.keys(value).length===5&&value.nonce===cfg.binding.nonce,'SETUP_AUTH_NOT_FIVE');},next:async()=>answer}),
+      close:async()=>{state.channelClosed=true;},summary:()=>({socketClosed:state.channelClosed,peerEnded:false,writeFinished:state.channelClosed})};};
+  return {options,state,peer,bootstrap:bootstrap.promise,deliver,channel};
+}
+test('A8a standalone Node standby before private bootstrap and after single setup never builds or fakes A5 EOF/flow PASS',async()=>{
+  await withApplicationFixture('normal',async({runId,originals})=>{const refs=setupReferences(runId,originals),cap=createPrivacyBrowserSetup(refs.options,
+      {createChannel:refs.channel({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',apiOrigin:'http://127.0.0.1:45124'})});
+    try{assert.ok(JSON.stringify(cap)==='{}','SETUP_CAP_JSON_AUTHORITY');await cap.ready;const boot=await refs.bootstrap;
+      assert.ok(/^[A-Za-z0-9_-]{43}$/.test(boot.nonce)&&boot.caseId==='AUTH_MAIL'&&boot.stage==='BOOTSTRAP_ONLY'&&boot.nodeResource!==boot.jvmResource,'SETUP_PRIVATE_BOOTSTRAP');
+      refs.deliver();const summary=await cap.done;assert.ok(summary.setupObserved&&summary.standbyObserved&&summary.closed&&summary.applicationClosed&&summary.channelClosed
+        &&!summary.channelEof&&!summary.controlPassed&&!summary.passed&&summary.stage==='FLOW_NOT_IMPLEMENTED'&&refs.state.auth===1&&!originals.summary().builderAttempted,'SETUP_FAKE_EOF_OR_BUILD');
+    }finally{refs.deliver();await cap.close();}
+  });
+});
+test('A8a wrong peer stage resource case or live FD gate rejects before TCP; bad single setup cannot become accepted',async()=>{
+  for(const fault of ['resource','stage','gate','case','answer'])await withApplicationFixture('normal',async({runId,originals})=>{
+    const refs=setupReferences(runId,originals),cap=createPrivacyBrowserSetup(refs.options,{createChannel:refs.channel({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'TOKENS',apiOrigin:'http://127.0.0.1:45124'})});
+    try{await cap.ready;if(fault==='gate')refs.state.allowed=false;
+      refs.deliver(fault==='resource'?{jvmResource:refs.options.nodeResource}:fault==='stage'?{stage:'TOKENS'}:fault==='case'?{caseId:'SESSION'}:{});
+      const s=await cap.done;assert.ok(s.closed&&!s.setupObserved&&!s.controlPassed&&!s.passed&&refs.state.channels===(fault==='answer'?1:0),'SETUP_FOREIGN_PEER_ADMITTED');
+    }finally{refs.deliver();await cap.close();}
+  });
+});
+test('A8a denied receiver is zero factory effects; close before peer seals late admission and an unreturned factory stays UNKNOWN',async()=>{
+  const runId='20261025090000000-11111111-1111-4111-8111-111111111111',refs=setupReferences(runId,createPrivacyBrowserOriginals());let calls=0;refs.state.allowed=false;
+  const denied=createPrivacyBrowserSetup(refs.options,{createApplication(){calls++;throw new Error('SETUP_TEST_FACTORY');}});await denied.done;
+  assert.ok(calls===0&&denied.summary().closed&&!denied.summary().controlPassed,'SETUP_DENIED_FACTORY_EFFECT');
+  refs.state.allowed=true;const unknown=createPrivacyBrowserSetup(refs.options,{createApplication(){calls++;throw new Error('SETUP_TEST_UNRETURNED');}});await unknown.done;
+  assert.ok(calls===1&&!unknown.summary().closed&&!unknown.summary().passed,'SETUP_UNKNOWN_CREATOR_BECAME_CLOSED');
+  await withApplicationFixture('normal',async({runId,originals})=>{const pending=setupReferences(runId,originals),cap=createPrivacyBrowserSetup(pending.options);await cap.ready;
+    await cap.close();pending.deliver();await cap.done;assert.ok(cap.summary().closed&&!cap.summary().setupObserved&&pending.state.channels===0,'SETUP_LATE_PEER_STARTED_CHANNEL');});
+});
+test('AR74-F2 actual entry poller has ONE pending read/callback across repeated ticks and seals late stop authority before FD close',async()=>{
+  const stopped=deferred(),allowed=deferred();let reads=0,checks=0,stops=0,scheduled=0,task=null;
+  const receiver={stopped:()=>{reads++;return stopped.promise;},bootstrapAllowed:()=>{checks++;return allowed.promise;}};
+  const schedule=(callback,ms)=>{assert.ok(ms===100&&task===null,'SETUP_POLLER_TIMER_QUEUE');scheduled++;task=callback;return callback;},cancel=callback=>{if(task===callback)task=null;};
+  const cap=watchPrivacySetupControl(receiver,async()=>{stops++;},{schedule,cancel}),tick=task;task=null;tick();for(let n=0;n<40;n++)tick();
+  assert.ok(reads===1&&checks===0&&scheduled===1&&task===null&&cap.summary().pending&&!cap.summary().scheduled,'SETUP_PENDING_POLL_ENQUEUED_WORK');
+  stopped.resolve(false);await new Promise(resolve=>setImmediate(resolve));for(let n=0;n<40;n++)tick();
+  assert.ok(reads===1&&checks===1&&scheduled===1&&cap.summary().pending,'SETUP_PENDING_SECOND_READ_MULTIPLIED');
+  let joined=false;const close=cap.close().then(()=>{joined=true;});await Promise.resolve();assert.ok(!joined&&cap.summary().sealed&&cap.summary().pending,'SETUP_PENDING_IO_FABRICATED_CLOSED');
+  allowed.resolve(false);await close;tick();assert.ok(stops===0&&reads===1&&checks===1&&scheduled===1&&!cap.summary().pending&&!cap.summary().scheduled,'SETUP_LATE_RESULT_ACTED_AFTER_SEAL');
+  assert.ok(!Object.hasOwn(cap.summary(),'fdClosed')&&!Object.hasOwn(cap.summary(),'sourceEof'),'SETUP_POLL_METADATA_CLAIMED_SOURCE_EOF');
+  const held=deferred(),entered=deferred();task=null;stops=0;
+  const active=watchPrivacySetupControl({stopped:async()=>true,bootstrapAllowed:async()=>{throw new Error('SETUP_UNEXPECTED_READ');}},async()=>{stops++;entered.resolve();await held.promise;},{schedule,cancel});
+  const fire=task;task=null;fire();await entered.promise;for(let n=0;n<40;n++)fire();let done=false;const finishing=active.close().then(()=>{done=true;});await Promise.resolve();
+  assert.ok(stops===1&&!done&&active.summary().pending&&active.summary().stopObserved&&!active.summary().scheduled,'SETUP_STOP_CALLBACK_ABANDONED');
+  held.resolve();await finishing;assert.ok(done&&stops===1&&!active.summary().pending&&!active.summary().scheduled,'SETUP_STOP_DRAIN_NOT_REAL');
+  const lateError=deferred();let lateActions=0;task=null;
+  const failing=watchPrivacySetupControl({stopped:()=>lateError.promise,bootstrapAllowed:async()=>true},async()=>{lateActions++;},{schedule,cancel});
+  const faultTick=task;task=null;faultTick();const sealed=failing.close();lateError.reject(new Error('SETUP_FAKE_READ_FAILURE'));await sealed;
+  assert.ok(failing.summary().readFailed&&failing.summary().sealed&&!failing.summary().pending&&lateActions===0,'SETUP_SEAL_ERASED_IO_FAILURE_OR_REGRANTED_AUTHORITY');
+});

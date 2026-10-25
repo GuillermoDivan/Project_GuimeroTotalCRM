@@ -10,6 +10,23 @@ public final class BusinessFixtureMain {
     private static PerimeterJulCapture beforeBootJul;
     private static PrivacyCanaries registry;
     private static volatile boolean originalCaptureFailed;
+    private static boolean privacyReady, privacySetup, privacyBootstrapSettled;
+    private static int privacyBootstrapAttempts, privacyBootstrapReturns;
+    private static final List<PrivacyLogCapture> retainedBootstrap = new ArrayList<>();
+    private static final List<PerimeterJulCapture> retainedJul = new ArrayList<>();
+    static boolean privacyBrowserReady(){return privacyReady&&!privacySetup;}
+    static boolean privacyBrowserSetup(){return privacySetup;}
+    static boolean privacyMayExit(boolean resources,boolean bootstrap,boolean streams){return resources&&bootstrap&&streams;}
+    static void markPrivacyCaptureFailure(){originalCaptureFailed=true;}
+    static boolean finishPrivacyBootstrap() {
+        if(!privacyReady)throw new IllegalStateException("PRIVACY_SELECTION_REQUIRED");
+        beforeBoot(); boolean settled=privacyBootstrapAttempts==privacyBootstrapReturns;
+        for(var window:retainedBootstrap){var result=window.evaluateOperation(registry);settled &= result.state()!=PrivacyCanaries.State.INCOMPLETE;
+            if(result.state()!=PrivacyCanaries.State.CLEAN)originalCaptureFailed=true;}
+        for(var window:retainedJul){var result=window.summary();settled &= Boolean.TRUE.equals(result.get("closed"))&&Boolean.TRUE.equals(result.get("restored"))&&!"INCOMPLETE".equals(result.get("state"));
+            if(!window.safe())originalCaptureFailed=true;}
+        privacyBootstrapSettled=settled;return settled;
+    }
     private static final Set<String> STAGES = Set.of("ADMISSION", "MYSQL_FACTORY", "MYSQL_START", "SQL_IDENTITY", "SMTP", "SPRING_INITIALIZER", "SPRING_START", "READY", "HTTP", "ASSERTION");
     private static String diagnosticStage = "ADMISSION";
     private static int expected, observed;
@@ -65,6 +82,11 @@ public final class BusinessFixtureMain {
     static boolean captureHealthy(){return !originalCaptureFailed;}
     static void route(String container,String host,int mapped,int jdbc){output.route(container,host,mapped,jdbc);}
     static void beforeBoot() {
+        if(privacyReady) {
+            if(beforeBootJul!=null){if(retainedJul.size()>=2)throw new IllegalStateException("PRIVACY_CAPTURE_WINDOW_LIMIT");beforeBootJul.close();retainedJul.add(beforeBootJul);beforeBootJul=null;}
+            if(beforeBoot!=null){if(retainedBootstrap.size()>=2)throw new IllegalStateException("PRIVACY_CAPTURE_WINDOW_LIMIT");beforeBoot.close();retainedBootstrap.add(beforeBoot);beforeBoot=null;}
+            return; // Keep originals closed/restored but retained until late values have been registered and R10 closes.
+        }
         if (beforeBootJul != null) {
             beforeBootJul.close();
             if (!beforeBootJul.safe()) throw new IllegalStateException("BUSINESS_BOOTSTRAP_CAPTURE_INCOMPLETE");
@@ -83,54 +105,70 @@ public final class BusinessFixtureMain {
         boolean stopControl = controls && args[0].equals("fixture-stop-control");
         boolean restartStop = controls && args[0].equals("fixture-restart-stop-control");
         String selector = args.length == 0 ? "business-api" : args.length == 1 ? args[0] : "invalid";
+        privacySetup=selector.equals("privacy-browser-auth-mail");
+        privacyReady=selector.equals("privacy-browser-ready-control")||privacySetup;
         boolean api = Set.of("business-api", "business-session-api", "business-confirmation-api", "business-contact-users-api", "business-constraints-api", "business-users-queries-api", "business-uniqueness-api", "business-concurrency-api").contains(selector);
         boolean browser=Set.of("business-browser-fixture","business-browser-failure-control","business-browser-cancel-control").contains(selector);
-        List<String> caseIds = controls ? restartStop ? List.of("BC06") : stopControl ? List.of("BC04") : readyOnly ? List.of("BC01") : List.of("BC01", "BC02", "BC03", "BC05","BC07","BC08") : browser?List.of("BF01"):api ? BusinessApiContract.selection(selector).stream().map(BusinessApiContract.Selection::id).toList() : List.of();
+        List<String> caseIds = privacyReady?List.of(privacySetup?"PF01":"PF00"):controls ? restartStop ? List.of("BC06") : stopControl ? List.of("BC04") : readyOnly ? List.of("BC01") : List.of("BC01", "BC02", "BC03", "BC05","BC07","BC08") : browser?List.of("BF01"):api ? BusinessApiContract.selection(selector).stream().map(BusinessApiContract.Selection::id).toList() : List.of();
         var results = new LinkedHashMap<String, String>();
         caseIds.forEach(id -> results.put(id, "MISSING"));
         registry = new PrivacyCanaries();
         BusinessFixtureSession session = null;
         PrivacyTestLauncher.Outcome outcome = null;
-        boolean resourcesClosed = false, captureSafe = false, cancelled = false;
+        boolean resourcesClosed = false, captureSafe = false, cancelled = false, privacyOutputSettled=false;
         try {
             // No boundary/listener/logger class is initialized before original stream installation.
             var ids = new BusinessFixtureOutput.Ids(System.getenv("CRM_QA_RUN_ID"),
                     UUID.fromString(System.getenv("CRM_QA_BUSINESS_OPERATION")), UUID.fromString(System.getenv("CRM_QA_CONTROL_RESOURCE")));
             output = BusinessFixtureOutput.install(ids, registry);
             System.out.println("BUSINESS_STDOUT_CONTROL"); System.err.println("BUSINESS_STDERR_CONTROL");
-            if (!controls && !api && !browser) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
+            if (!controls && !api && !browser && !privacyReady) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
             try (var manifest = BusinessFixtureMain.class.getResourceAsStream("/business-selectors.json")) { BusinessApiContract.manifest(manifest); }
             session = BusinessFixtureSession.open(ids, registry, output);
-            beforeBoot = new PrivacyLogCapture();
-            beforeBootJul = PerimeterJulCapture.businessBootstrap();
+            if(privacyReady)privacyBootstrapAttempts++;beforeBoot = new PrivacyLogCapture();if(privacyReady)privacyBootstrapReturns++;
+            if(privacyReady)privacyBootstrapAttempts++;beforeBootJul = PerimeterJulCapture.businessBootstrap();if(privacyReady)privacyBootstrapReturns++;
             if(browser)BusinessBrowserFixtureIT.prepare(System.in);
-            outcome = browser?PrivacyTestLauncher.executeBusinessBrowser(results):controls ? restartStop ? PrivacyTestLauncher.executeBusinessRestartStop(results) : stopControl ? PrivacyTestLauncher.executeBusinessStop(results) : PrivacyTestLauncher.executeBusinessControls(results, readyOnly) : PrivacyTestLauncher.executeBusiness(results, selector);
+            if(privacySetup)PrivacyBrowserFixtureIT.prepare(System.in);
+            outcome = privacySetup?PrivacyTestLauncher.executePrivacyBrowserSetup(results):privacyReady?PrivacyTestLauncher.executePrivacyBrowserReady(results):browser?PrivacyTestLauncher.executeBusinessBrowser(results):controls ? restartStop ? PrivacyTestLauncher.executeBusinessRestartStop(results) : stopControl ? PrivacyTestLauncher.executeBusinessStop(results) : PrivacyTestLauncher.executeBusinessControls(results, readyOnly) : PrivacyTestLauncher.executeBusiness(results, selector);
         } catch (Throwable failure) {
             if (output != null) try { output.notice(BusinessFixtureOutput.Notice.BOOTSTRAP_REJECTED); } catch (Throwable ignored) { }
         } finally {
-            if (session != null) try { session.close(); resourcesClosed = true; } catch (Throwable failure) { resourcesClosed = false; }
+            if (session != null) try {
+                if(privacyReady){session.closeResources();if(!finishPrivacyBootstrap())throw new IllegalStateException("PRIVACY_BOOTSTRAP_UNSETTLED");}
+                session.close(); resourcesClosed = true;
+            } catch (Throwable failure) { resourcesClosed = false; }
             if (session != null) cancelled = session.cancelledByControl();
-            try { beforeBoot(); } catch (Throwable failure) { resourcesClosed = false; }
-            if (output != null) {
+            try { if(privacyReady){if(!finishPrivacyBootstrap())resourcesClosed=false;}else beforeBoot(); } catch (Throwable failure) { resourcesClosed = false; }
+            if (output != null && (!privacyReady || resourcesClosed && privacyBootstrapSettled)) {
                 try {
                     output.close(); var snapshot = output.snapshot();
+                    privacyOutputSettled=snapshot.restored()&&snapshot.streams()!=PrivacyCanaries.State.INCOMPLETE;
                     captureSafe = !originalCaptureFailed && snapshot.streams() == PrivacyCanaries.State.CLEAN && snapshot.restored() && snapshot.metadataHealthy();
                 } catch (Throwable failure) { captureSafe = false; }
             }
         }
         int tests = outcome == null ? 0 : outcome.tests(), failed = outcome == null ? 1 : outcome.failed(), skipped = outcome == null ? 0 : outcome.skipped();
         boolean complete = outcome != null && outcome.complete() && !outcome.secondaryFailure() && tests == caseIds.size();
-        boolean passed = !cancelled && complete && failed == 0 && skipped == 0 && resourcesClosed && captureSafe && results.values().stream().allMatch("PASS"::equals);
+        boolean controlPassed = !cancelled && complete && failed == 0 && skipped == 0 && resourcesClosed && captureSafe && results.values().stream().allMatch("PASS"::equals);
+        boolean passed = controlPassed&&!privacySetup;
         // Values are closed statuses, bounded numbers and fixed stage strings; never original failure data.
         String cases = String.join(",", caseIds.stream().map(id -> "\"" + id + "\":\""
                 + ("PASS".equals(results.get(id)) ? "PASS" : "MISSING".equals(results.get(id)) ? "MISSING" : "FAIL") + "\"").toList());
-        report.println("CRM_QA_BUSINESS_END {\"schema\":1,\"selector\":\"" + (controls || api || browser ? selector : "invalid") + "\",\"tests\":" + tests + ",\"failed\":" + failed + ",\"skipped\":" + skipped
+        report.println("CRM_QA_BUSINESS_END {\"schema\":1,\"selector\":\"" + (controls || api || browser || privacyReady ? selector : "invalid") + "\",\"tests\":" + tests + ",\"failed\":" + failed + ",\"skipped\":" + skipped
                 + ",\"complete\":" + complete + ",\"resourcesClosed\":" + resourcesClosed + ",\"captureSafe\":" + captureSafe
                 + ",\"cancelled\":" + cancelled
-                + ",\"stage\":\"" + diagnosticStage + "\",\"expectedStatus\":" + expected + ",\"observedStatus\":" + observed
+                + ",\"stage\":\"" + (privacySetup?"FLOW_NOT_IMPLEMENTED":diagnosticStage) + "\",\"expectedStatus\":" + expected + ",\"observedStatus\":" + observed
                 + ",\"failureCode\":\"" + failureCode + "\",\"failureLine\":" + failureLine + ",\"failureCategory\":" + failureCategory
                 + ",\"failureType\":\"" + failureType + "\",\"failureBean\":\"" + failureBean + "\""
+                + (privacySetup?",\"scope\":\"INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL\",\"controlPassed\":"+controlPassed+",\"expectedIncomplete\":"+controlPassed
+                        +",\"bootstrapStage\":\""+diagnosticStage+"\",\"privacySetup\":"+PrivacyBrowserFixtureIT.setupSummaryJson():privacyReady?",\"scope\":\"PRIVACY_BACKEND_BROKER_READY_NOT_E2B\",\"privacyReady\":"+PrivacyBrowserFixtureIT.summaryJson():"")
                 + ",\"cases\":{" + cases + "},\"passed\":" + passed + "}");
+        if(privacyReady) {
+            if(!privacyMayExit(resourcesClosed,privacyBootstrapSettled,privacyOutputSettled)) {
+                for(;;)java.util.concurrent.locks.LockSupport.parkNanos(1_000_000_000L); // Keep UNKNOWN refs/captures alive; no fabricated EOF/forced exit.
+            }
+            return; // Natural JVM lifetime only; passed/captureSafe remain independent of exit0 (including a known content failure).
+        }
         System.exit(passed ? 0 : cancelled ? 130 : 1);
     }
 }

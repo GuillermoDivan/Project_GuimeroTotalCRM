@@ -23,22 +23,29 @@ public final class PrivacyCanaries {
     private static final List<String> OPERATION_PATTERNS = new ArrayList<>();
     private final Map<Kind, Set<String>> patterns = new EnumMap<>(Kind.class);
 
+    static boolean validValue(String value) {
+        return value != null && value.length() >= 8 && value.length() <= 4096
+                && StandardCharsets.UTF_8.newEncoder().canEncode(value) && value.getBytes(StandardCharsets.UTF_8).length <= 4096;
+    }
     public void register(Kind kind, String value) {
-        if (value == null || value.length() < 8 || value.length() > 4096) throw new IllegalArgumentException("CANARY_REGISTRATION_INVALID");
+        if (kind == null || !validValue(value)) throw new IllegalArgumentException("CANARY_REGISTRATION_INVALID");
         try {
             var variants = new LinkedHashSet<String>();
             variants.add(value);
             String json = new ObjectMapper().writeValueAsString(value);
             variants.add(json.substring(1, json.length() - 1));
-            variants.add(URLEncoder.encode(value, StandardCharsets.UTF_8));
+            String form = URLEncoder.encode(value, StandardCharsets.UTF_8);
+            variants.add(form); // Keep Java form-URL: '+' for a space is still a known representation.
+            variants.add(form.replace("+", "%20").replace("%21", "!").replace("%27", "'")
+                    .replace("%28", "(").replace("%29", ")").replace("%7E", "~")); // ECMAScript encodeURIComponent, no decoding.
             byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
             variants.add(Base64.getEncoder().encodeToString(bytes));
             variants.add(Base64.getEncoder().withoutPadding().encodeToString(bytes));
             variants.add(Base64.getUrlEncoder().encodeToString(bytes));
             variants.add(Base64.getUrlEncoder().withoutPadding().encodeToString(bytes));
-            patterns.computeIfAbsent(kind, ignored -> new LinkedHashSet<>()).addAll(variants);
             synchronized (OPERATION_PATTERNS) {
                 if (OPERATION_PATTERNS.size() + variants.size() > 4096) throw new IllegalStateException("CANARY_REGISTRY_LIMIT");
+                patterns.computeIfAbsent(kind, ignored -> new LinkedHashSet<>()).addAll(variants);
                 OPERATION_PATTERNS.addAll(variants);
             }
         } catch (Exception failure) { throw new IllegalStateException("CANARY_REGISTRATION_FAILED"); }

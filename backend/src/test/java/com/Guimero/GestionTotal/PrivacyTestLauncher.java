@@ -76,6 +76,15 @@ public final class PrivacyTestLauncher {
         return failureCode(failure.getCause(), depth + 1);
     }
     static List<Selection> manifest(String mode) throws Exception {
+        if (mode.equals("browser-protocol")) return List.of(
+                new Selection("PB00", "com.Guimero.GestionTotal.BusinessBrowserProtocolTest", "privateFramesRejectForeignIdentityNonceOperationsLimitsAndPartialData"),
+                new Selection("PB01", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "retrospectiveRegistrationDetectsEcmaUriAndBenignCaptureIsClean"),
+                new Selection("PB02", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "authenticatedFramesRejectWrongFieldsValuesAndFramingWithoutRegistering"),
+                new Selection("PB03", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "sequencePhaseClosureAndCaseArePrivateStickyCapabilities"),
+                new Selection("PB04", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "sequenceAndRegistrationBoundsDoNotResetOperationBudgets"),
+                new Selection("PB05", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "pureSelectorHasOnlyLiteralProtocolMethods"),
+                new Selection("PB06", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "setupBootstrapHasDistinctResourcesStrictTypesAndNoFreeOriginAuthority"),
+                new Selection("PB07", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "setupReplyIsSingleAndOnlyAuthenticatedBootstrapEofIsExpectedIncomplete"));
         if (mode.equals("detector")) {
             var list = new ArrayList<Selection>();
             for (int i = 0; i < METHODS.size(); i++) list.add(new Selection("D%02d".formatted(i + 1), PrivacyCanaryTest.class.getName(), METHODS.get(i)));
@@ -158,6 +167,16 @@ public final class PrivacyTestLauncher {
         BusinessFixtureSession.current();
         return executeSelections(List.of(new Selection("BF01",BusinessBrowserFixtureIT.class.getName(),"serveBoundBrokerUntilBrowserResourcesClose")),null,false,results);
     }
+    static Outcome executePrivacyBrowserReady(Map<String,String> results) {
+        BusinessFixtureSession.current();
+        return executeSelections(List.of(new Selection("PF00",PrivacyBrowserFixtureIT.class.getName(),"backendReadinessAndBoundRegistrationBridge")),null,false,results);
+    }
+    static List<Selection> privacyBrowserSetupSelections() {
+        return List.of(new Selection("PF01",PrivacyBrowserFixtureIT.class.getName(),"nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal"));
+    }
+    static Outcome executePrivacyBrowserSetup(Map<String,String> results) {
+        BusinessFixtureSession.current();return executeSelections(privacyBrowserSetupSelections(),null,false,results);
+    }
     static Outcome discoveryFailureControl() {
         return execute(PrivacyCanaryTest.BenignControl.class, List.of("exercise"), null, true);
     }
@@ -225,10 +244,11 @@ public final class PrivacyTestLauncher {
             capture.installSystemStreams();
             if (args.length > 1) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
             String requested = args.length == 0 ? "detector" : args[0];
-            if (!Set.of("detector", "auth-mail", "regression", "conflicts", "not-found", "other-not-found", "sql-errors", "sql-warnings", "warning-access", "warning-traversal", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics", "perimeter-config", "perimeter-mvc", "perimeter-body-unit", "perimeter-policy-mvc", "perimeter-body-wire", "perimeter-replay-wire", "perimeter-contract-wire", "perimeter-contract-edge", "perimeter-lifecycle").contains(requested)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
+            if (!Set.of("detector", "auth-mail", "regression", "conflicts", "not-found", "other-not-found", "sql-errors", "sql-warnings", "warning-access", "warning-traversal", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics", "browser-protocol", "perimeter-config", "perimeter-mvc", "perimeter-body-unit", "perimeter-policy-mvc", "perimeter-body-wire", "perimeter-replay-wire", "perimeter-contract-wire", "perimeter-contract-edge", "perimeter-lifecycle").contains(requested)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
             if (requested.startsWith("perimeter-")) PrivacyCase.require("classpath:/application.properties".equals(System.getProperty("spring.config.location")));
             mode = requested; selections = manifest(mode);
             QaBoundary.requireFixtureLayer("default");
+            if (mode.equals("browser-protocol")) System.out.println("PRIVACY_BROWSER_PROTOCOL_PURE_CONTROL"); // Fixed runner diagnostic, captured before any export.
             if (!mode.equals("detector")) logs = new PrivacyLogCapture();
             if (isWire(mode)) jul = new PerimeterJulCapture();
             outcome = executeSelections(selections, null, false, results);

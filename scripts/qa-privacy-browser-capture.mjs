@@ -240,6 +240,22 @@ export class PrivacyBrowserCapture {
       pending: this.#pending.size, events: Object.freeze(Object.fromEntries(SINK_NAMES.map(name => [name,
         Object.freeze({ count: this.#sinks[name].events, bytes: this.#sinks[name].bytes })]))), secrets: this.secretSummary() });
   }
+  /** Read-only query of the SAME append-only registry, for one collector-owned UTF8 original (<=8MiB).
+   * No input/variant retention, cloning or regex; this scratch/input bound is not a new helper ledger or RSS guarantee.
+   * Empty text is supported only with a genuine sealed, complete source; it does not certify C3 nonempty/CLEAN.
+   */
+  matchOriginal(text) {
+    try {
+      if (this.#code !== 'OK' || this.#captureCode !== 'OK' || !this.#sealed || this.#counts.some(count => count === 0)
+          || this.#sourceState !== 'FROZEN' || this.#pending.size !== 0 || typeof text !== 'string'
+          || text.length > 8 * 1024 * 1024 || !text.isWellFormed() || Buffer.byteLength(text, 'utf8') > 8 * 1024 * 1024) return 'INCOMPLETE';
+      let matched = false;
+      for (const secret of this.#secrets.values()) for (const variant of secret.variants) {
+        if (variant.length <= text.length && text.includes(variant)) matched = true;
+      }
+      return matched ? 'MATCH' : 'NOMATCH';
+    } catch { return 'INCOMPLETE'; } // Includes missing/private-field brand, proxies and unsupported inputs; never coerce/call hooks.
+  }
   evaluate() {
     if (!this.#evaluationMetadata) {
       // Fixed three-sink projection allowance in the SAME ledger, once; no retained verdict cache.

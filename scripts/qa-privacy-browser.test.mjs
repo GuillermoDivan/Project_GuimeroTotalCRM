@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { OriginalOutputCapture, owned, root, cache, shaFile, environment, hash as createTestHash } from './qa-runtime.mjs';
-import { installPrivacyBrowserNativeGuard, preparePrivacyBrowserFiles, openOwnedPrivacyBrowser, observePrivacyBrowserNativeSink, retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
+import { installPrivacyBrowserNativeGuard, preparePrivacyBrowserFiles, openOwnedPrivacyBrowser, observePrivacyBrowserNativeSink, retainPrivacyBrowserLifetime,
+  createPrivacyBrowserOriginals, admitPrivacyBrowserFixture } from './qa-privacy-browser-child.mjs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { mkdir, lstat, realpath, open, rename, symlink, link, rm } from 'node:fs/promises';
+import { mkdir, lstat, realpath, open, rename, symlink, link, rm, writeFile } from 'node:fs/promises';
+import * as workerThreads from 'node:worker_threads';
 import { samePhysicalPath } from './qa-path-identity.mjs';
 import { privacyBrowserControlScope, privacyBrowserControls, projectPrivacyBrowserBootstrap, privacyBrowserCanaries, projectPrivacyBrowserControlEnd, startPrivacyBrowserControlActor,
   privacyBrowserControlOutcome, privacyBrowserControlExit, privacyBrowserFailureMatches, projectPrivacyBrowserReceiptBytes, privacyBrowserSourceMatches, privacyBrowserCampaignComplete, runPrivacyBrowserControls } from './qa-privacy-browser.mjs';
@@ -15,8 +17,9 @@ import { privateMessages } from './qa-business-browser-child.mjs';
 import { main as qaMain } from './qa.mjs';
 import { finalizeRun, cancellationState } from './qa-finalizer.mjs';
 import { FrontendReservationOwner as ReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
+import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 
-// Native modules/process/streams below are explicit Node fakes. No real spawn, Worker, signal or browser.
+// fixture() uses explicit Node fakes, no native effects. Separate REAL Node/FS/Worker controls below are labelled.
 const tick = () => new Promise(resolve => setImmediate(resolve));
 function fixture({ limit = 8 * 1024 * 1024, spawnAction } = {}) {
   const effects = { spawn: 0, other: 0, kill: 0, worker: 0, sync: 0 }, calls = {};
@@ -881,5 +884,314 @@ test('N4 parent fake native cancel accepts one bound READY/STOP and rejects miss
     const result = await actor.done;
     assert.ok(result.expectedControlOutcome === (count === 1) && result.disposed && result.childClosed && result.stdoutEof && result.stderrEof && controller.kills === 0,
       'NATIVE_CANCEL_PROTOCOL_NOT_BOUND');
+  });
+});
+
+function producerFixture() {
+  const originals = createPrivacyBrowserOriginals(), f = fixture();
+  const guard = installPrivacyBrowserNativeGuard({ ...f.input, capture: originals.browserCapture() });
+  f.launch();
+  return { originals, f, guard, close: async () => {
+    await finish(f); const state = guard.restore();
+    for (const channel of ['stdout', 'stderr']) { try { originals.endWrapper(channel); } catch { /* Check remains sticky below. */ } }
+    return state;
+  } };
+}
+
+test('AR54-F1 split canary and nonce are detected in each physical producer/channel despite interleaved ordinary diagnostics', async () => {
+  const nonce = 'bc'.repeat(16), canary = privacyBrowserCanaries(nonce).access;
+  for (const token of [canary, nonce]) for (const producer of ['wrapper', 'browser']) for (const channel of ['stdout', 'stderr']) {
+    const p = producerFixture(), half = Math.floor(token.length / 2);
+    const put = (source, value) => source === 'wrapper' ? p.originals.writeWrapper(channel, value) : p.f.child[channel].write(Buffer.from(value));
+    put(producer, token.slice(0, half)); put(producer === 'wrapper' ? 'browser' : 'wrapper', 'ordinary-diagnostic'); put(producer, token.slice(half));
+    const physical = await p.close();
+    assert.ok(physical.restored && physical.observedSettled && physical.code === 'OK', 'ORIGINALS_TEST_PHYSICAL_CLOSE');
+    assert.ok(!p.originals.check(nonce) && !p.originals.healthy() && !p.originals.check(), 'ORIGINALS_INTERLEAVED_SECRET_OR_NONCE_MISSED');
+  }
+});
+
+test('AR54-F1 independent UTF8 decoders preserve four valid streams that would be invalid if their bytes were interleaved', async () => {
+  const p = producerFixture();
+  for (const channel of ['stdout', 'stderr']) {
+    p.f.child[channel].write(Buffer.from([0xc3])); p.originals.writeWrapper(channel, Buffer.from([0xe2]));
+    p.f.child[channel].write(Buffer.from([0xb1])); p.originals.writeWrapper(channel, Buffer.from([0x82, 0xac]));
+  }
+  const physical = await p.close(), state = p.originals.summary();
+  assert.ok(physical.restored && physical.code === 'OK' && p.originals.check('bd'.repeat(16)) && state.bytes === 10
+    && state.wrapperStdoutEof && state.wrapperStderrEof && state.browserStdoutEof && state.browserStderrEof, 'ORIGINALS_UTF8_PRODUCERS_MERGED');
+  assert.ok(Object.getPrototypeOf(p.originals.browserCapture()) === OriginalOutputCapture.prototype
+    && !Object.hasOwn(p.originals.browserCapture(), 'write'), 'ORIGINALS_BROWSER_CAPTURE_API_CHANGED');
+});
+
+test('AR54-F1 one global 8MiB admission rejects before either producer copies an overflowing chunk and cannot bless a prefix', async () => {
+  for (const overflowProducer of ['wrapper', 'browser']) {
+    const p = producerFixture(), chunk = Buffer.alloc(4 * 1024 * 1024, 0x78);
+    p.originals.writeWrapper('stdout', chunk); p.f.child.stderr.write(chunk);
+    const before = p.originals.summary();
+    if (overflowProducer === 'wrapper') rejected(() => p.originals.writeWrapper('stderr', 'x'), 'PRIVACY_BROWSER_ORIGINALS_INCOMPLETE');
+    else p.f.child.stdout.write(Buffer.from('x')); // Guard catches the callback error; ledger failure must survive that catch.
+    const after = p.originals.summary(); await p.close();
+    assert.ok(before.bytes === 8 * 1024 * 1024 && after.bytes === before.bytes && after.wrapperBytes === before.wrapperBytes
+      && after.browserBytes === before.browserBytes && after.failed && !p.originals.check('be'.repeat(16)), 'ORIGINALS_GLOBAL_OVERFLOW_RETAINED_OR_PREFIX_CLEAN');
+    assert.ok(p.guard.summary().observedSettled && p.guard.summary().restored && p.f.effects.kill === 0, 'ORIGINALS_OVERFLOW_FORCED_CLEANUP');
+  }
+  const empty = createPrivacyBrowserOriginals(); empty.writeWrapper('stdout', Buffer.alloc(8 * 1024 * 1024, 0x78));
+  rejected(() => empty.writeWrapper('stdout', 'x'), 'PRIVACY_BROWSER_ORIGINALS_INCOMPLETE');
+  assert.ok(empty.summary().browserBytes === 0 && !empty.check('bf'.repeat(16)), 'ORIGINALS_EMPTY_BROWSER_ERASED_WRAPPER_FAILURE');
+});
+
+test('AR54-F1 per-producer EOF is required and a late EOF cannot erase an incomplete original observation', async () => {
+  const p = producerFixture(); p.originals.endWrapper('stdout'); p.originals.endWrapper('stderr');
+  p.f.child.stdout.end(); p.f.child.emit('exit', 0, null); p.f.child.emit('close', 0, null); await tick();
+  const before = p.originals.summary();
+  assert.ok(before.wrapperStdoutEof && before.wrapperStderrEof && before.browserStdoutEof && !before.browserStderrEof
+    && !p.originals.check('ca'.repeat(16)), 'ORIGINALS_MISSING_PHYSICAL_EOF_ACCEPTED');
+  p.f.child.stderr.end(); await tick(); p.guard.restore();
+  assert.ok(!p.originals.check() && p.guard.summary().observedSettled, 'ORIGINALS_LATE_EOF_CLEARED_INCOMPLETE');
+  const wrapperMissing = producerFixture(); await finish(wrapperMissing.f); wrapperMissing.guard.restore(); wrapperMissing.originals.endWrapper('stdout');
+  assert.ok(!wrapperMissing.originals.check('cb'.repeat(16)) && !wrapperMissing.originals.summary().wrapperStderrEof, 'ORIGINALS_BROWSER_EOF_SUBSTITUTED_WRAPPER_EOF');
+});
+
+test('AR54-F1 swallowed UTF8/write failures remain unsafe independently of physical owner closure', async () => {
+  for (const producer of ['wrapper', 'browser']) {
+    const p = producerFixture();
+    if (producer === 'wrapper') { try { p.originals.writeWrapper('stderr', Buffer.from([0xc3, 0x28])); } catch { /* Simulate wrapper callback catch. */ } }
+    else p.f.child.stderr.write(Buffer.from([0xc3, 0x28]));
+    await p.close();
+    assert.ok(p.guard.summary().restored && p.guard.summary().observedSettled && !p.originals.check('cc'.repeat(16))
+      && p.originals.summary().failed, 'ORIGINALS_SWALLOWED_ERROR_ACCEPTED');
+  }
+});
+
+test('AR54-F2 actual N4 file gate rejects collision, retained prefix drift and forged READY before HTTP factory/listen or browser', async () => {
+  for (const mode of ['collision', 'verify-false', 'forged']) await withBrowserFiles(async ({ actorDir, fixtureDir }) => {
+    let files, identity, factory = 0, listen = 0, browser = 0, retained;
+    if (mode === 'collision') { await mkdir(actorDir); identity = await lstat(actorDir); files = await preparePrivacyBrowserFiles(actorDir); }
+    else if (mode === 'verify-false') {
+      files = await preparePrivacyBrowserFiles(actorDir); identity = await lstat(actorDir);
+      assert.ok(files.summary().state === 'READY', 'FILES_GATE_FIXTURE_NOT_READY');
+      await rename(files.paths().tmpDir, path.join(fixtureDir, 'retained-prefix')); await mkdir(path.join(actorDir, 'tmp'));
+    } else files = { summary: () => ({ state: 'READY' }), verify: async () => true };
+    let rejected = false;
+    try {
+      await admitPrivacyBrowserFixture(files, () => { factory++; return { ready: Promise.resolve().then(() => { listen++; }) }; }, value => { retained = value; });
+      await retained.ready; browser++;
+    } catch (error) { rejected = error.message === 'PRIVACY_BROWSER_FILES_ADMISSION' && error.cause === undefined; }
+    assert.ok(rejected && factory === 0 && listen === 0 && browser === 0 && retained === undefined, 'FILES_GATE_NETWORK_OR_BROWSER_AFTER_REJECTION');
+    if (identity) { const current = await lstat(actorDir); assert.ok(current.dev === identity.dev && current.ino === identity.ino, 'FILES_GATE_DELETED_OR_ADOPTED_PREFIX'); }
+    if (mode === 'verify-false') assert.ok((await lstat(path.join(fixtureDir, 'retained-prefix'))).isDirectory() && files.summary().state === 'INCOMPLETE', 'FILES_GATE_DRIFT_IGNORED_OR_PREFIX_REMOVED');
+  });
+});
+
+test('AR54-F2 genuine physically verified READY retains the fixture before its fake listen microtask', async () => {
+  await withBrowserFiles(async ({ actorDir }) => {
+    const files = await preparePrivacyBrowserFiles(actorDir); let retained, factories = 0, listens = 0;
+    await admitPrivacyBrowserFixture(files, () => { factories++; return { ready: Promise.resolve().then(() => {
+      assert.ok(retained !== undefined, 'FILES_GATE_LISTEN_BEFORE_RETENTION'); listens++;
+    }) }; }, value => { retained = value; });
+    await retained.ready;
+    assert.ok(factories === 1 && listens === 1 && files.summary().state === 'READY', 'FILES_GATE_GENUINE_READY_REJECTED');
+  });
+});
+
+// A1 explicit Node fakes, not runtime credentials or a browser/app integration test.
+const registryRuntimeValues = { email: 'registry-user@example.invalid', password: 'Fixture-Pw!+/#', body: 'Fixture-private-body',
+  access: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyLWEifQ.ZnV0dXJlLXJ1bnRpbWUtc2lnbmF0dXJl',
+  refresh: '9wRn4gT_v3rC5ZsX2nL6yQK8hE1oI0pB', verification: '26c02ffe-32c6-499f-a738-31f3e86e346c' };
+async function registryForOriginals({ seal = true, omit, diagnostic = 'ordinary-context-diagnostic' } = {}) {
+  const registry = new PrivacyBrowserCapture(), context = new EventEmitter();
+  context.pages = () => []; context.close = async () => { context.emit('close'); };
+  const attachment = registry.attach(context);
+  context.emit('console', { args: () => [], text: () => diagnostic, type: () => 'log',
+    location: () => ({ url: 'http://127.0.0.1/ordinary', line: 0, column: 0 }) });
+  await attachment.close();
+  for (const [kind, value] of Object.entries(registryRuntimeValues)) if (kind !== omit) registry.registerSecret(kind, value);
+  if (seal) registry.sealSecrets(); return registry;
+}
+
+test('A1 collector matches runtime registry values and variants captured earlier in all four split interleaved physical streams', async () => {
+  for (const value of [registryRuntimeValues.access, registryRuntimeValues.refresh, registryRuntimeValues.verification]) {
+    for (const variant of knownSecretVariants(value)) for (const producer of ['wrapper', 'browser']) for (const channel of ['stdout', 'stderr']) {
+      const p = producerFixture(), half = Math.floor(variant.length / 2);
+      const put = (source, text) => source === 'wrapper' ? p.originals.writeWrapper(channel, text) : p.f.child[channel].write(Buffer.from(text));
+      put(producer, variant.slice(0, half)); put(producer === 'wrapper' ? 'browser' : 'wrapper', 'ordinary-other-producer'); put(producer, variant.slice(half));
+      await p.close(); const registry = await registryForOriginals(); // Register only AFTER these originals were captured and closed.
+      assert.ok(p.originals.check('db'.repeat(16)) && !p.originals.checkRegistry(registry) && !p.originals.healthy(), 'ORIGINALS_REAL_VALUE_HIDDEN_BY_NONCE_OR_INTERLEAVING');
+    }
+  }
+});
+
+test('A1 collector uses genuine private-field registry intrinsic, never a forged proxy callback or overridden public matcher', async () => {
+  const genuine = await registryForOriginals(); let called = false;
+  const overridden = await registryForOriginals(); Object.defineProperty(overridden, 'matchOriginal', { get() { called = true; return () => 'NOMATCH'; } });
+  const prototypeFake = Object.create(PrivacyBrowserCapture.prototype); prototypeFake.matchOriginal = () => { called = true; return 'NOMATCH'; };
+  const proxy = new Proxy(genuine, { get() { called = true; return () => 'NOMATCH'; } });
+  for (const registry of [undefined, { matchOriginal() { called = true; return 'NOMATCH'; } }, prototypeFake, proxy, overridden]) {
+    const p = producerFixture(); p.originals.writeWrapper('stdout', registryRuntimeValues.refresh); await p.close();
+    assert.ok(!p.originals.checkRegistry(registry) && !p.originals.check('dc'.repeat(16)), 'ORIGINALS_FAKE_REGISTRY_BYPASS');
+  }
+  assert.ok(!called, 'ORIGINALS_CALLED_UNTRUSTED_MATCHER');
+});
+
+test('A1 genuine nonempty NOMATCH remains independent of C3 positive LEAK, but invalidation revokes collector state without clean cache', async () => {
+  const registry = await registryForOriginals({ diagnostic: registryRuntimeValues.access }), p = producerFixture();
+  p.originals.writeWrapper('stderr', 'ordinary-wrapper-diagnostic'); p.f.child.stdout.write(Buffer.from('ordinary-browser-diagnostic')); await p.close();
+  assert.ok(registry.evaluate().state === 'LEAK' && !registry.evaluate().captureSafe && p.originals.checkRegistry(registry), 'ORIGINALS_C3_LEAK_CONFUSED_WITH_STDIO');
+  registry.registerSecret('access', 'late-private-token');
+  assert.ok(!p.originals.checkRegistry(registry) && !p.originals.check('dd'.repeat(16)), 'ORIGINALS_CACHED_CLEAN_AFTER_REGISTRY_INVALID');
+  for (const invalid of [await registryForOriginals({ seal: false }), await registryForOriginals({ omit: 'verification' }), new PrivacyBrowserCapture()]) {
+    const other = producerFixture(); await other.close();
+    assert.ok(!other.originals.checkRegistry(invalid), 'ORIGINALS_EMPTY_STDIO_ERASED_INVALID_REGISTRY');
+  }
+});
+
+test('A1 registry comparison cannot bypass global 8MiB admission or missing physical EOF', async () => {
+  const registry = await registryForOriginals(), overflow = producerFixture();
+  overflow.originals.writeWrapper('stdout', Buffer.alloc(8 * 1024 * 1024, 0x78)); overflow.f.child.stderr.write(Buffer.from('x')); await overflow.close();
+  assert.ok(overflow.originals.summary().bytes === 8 * 1024 * 1024 && !overflow.originals.checkRegistry(registry), 'ORIGINALS_REGISTRY_MULTIPLIED_RAW_BUDGET');
+  const pending = producerFixture(); pending.originals.endWrapper('stdout'); pending.originals.endWrapper('stderr'); pending.f.child.stdout.end();
+  pending.f.child.emit('exit', 0, null); pending.f.child.emit('close', 0, null); await tick();
+  try { assert.ok(!pending.originals.checkRegistry(registry), 'ORIGINALS_REGISTRY_ACCEPTED_MISSING_EOF'); }
+  finally { pending.f.child.stderr.end(); await tick(); pending.guard.restore(); }
+  assert.ok(!pending.originals.checkRegistry(registry), 'ORIGINALS_REGISTRY_ERASED_INCOMPLETE');
+});
+
+// A2 Worker transport, not an Angular build. Fakes keep their exact refs and transparent real Node Readables.
+function builderWorkerFake() {
+  const worker = new EventEmitter(); worker.stdout = new PassThrough(); worker.stderr = new PassThrough();
+  worker.signals = 0; worker.terminate = () => { worker.signals++; throw new Error('BUILDER_TEST_FORCED_STOP'); };
+  return worker;
+}
+async function endBuilder(worker, code = 0) { worker.stdout.end(); worker.stderr.end(); worker.emit('exit', code); await tick(); }
+function endWrapper(originals) { for (const channel of ['stdout', 'stderr']) { try { originals.endWrapper(channel); } catch { /* Sticky failure is asserted below. */ } } }
+
+test('A2 builder capability precedes creation, retains exact Worker and installs all readers before ready; stopped message is not settlement', async () => {
+  const originals = createPrivacyBrowserOriginals(), worker = builderWorkerFake(); let calls = 0, settled = false;
+  const cap = originals.startBuilder(() => { calls++; return worker; });
+  assert.ok(calls === 0 && cap.workerRef() === null && JSON.stringify(cap) === '{}', 'BUILDER_CREATED_BEFORE_CAPABILITY');
+  await cap.ready; void cap.settlement.then(() => { settled = true; });
+  assert.ok(calls === 1 && cap.workerRef() === worker && ['error', 'exit'].every(name => worker.listenerCount(name) > 0)
+    && ['stdout','stderr'].every(channel => ['data','error','end','close'].every(name => worker[channel].listenerCount(name) > 0)), 'BUILDER_READERS_OR_IDENTITY');
+  worker.emit('message', { stopped: true }); await tick(); assert.ok(!settled && cap.summary().pending, 'BUILDER_MESSAGE_IS_EXIT');
+  worker.emit('exit', 0); worker.stdout.end(); await tick();
+  assert.ok(!settled && cap.summary().exited && cap.summary().stdoutEof && !cap.summary().stderrEof, 'BUILDER_EXIT_IS_ALL_EOF');
+  worker.stderr.end(); await cap.settlement; endWrapper(originals);
+  assert.ok(cap.summary().sourceComplete && originals.check('da'.repeat(16)) && worker.signals === 0 && !('resourcesClosed' in cap.summary()), 'BUILDER_ZERO_OUTPUT_SOURCE_OR_AUTHORITY');
+});
+
+test('A2 six physical UTF8 streams remain isolated with builder before N0 and interleaved wrapper diagnostics', async () => {
+  const originals = createPrivacyBrowserOriginals(), worker = builderWorkerFake(), cap = originals.startBuilder(() => worker); await cap.ready;
+  for (const channel of ['stdout', 'stderr']) {
+    worker[channel].write(Buffer.from([0xc3])); originals.writeWrapper(channel, Buffer.from([0xe2]));
+    worker[channel].write(Buffer.from([0xb1])); originals.writeWrapper(channel, Buffer.from([0x82, 0xac]));
+  }
+  await endBuilder(worker); await cap.settlement;
+  const f = fixture(), guard = installPrivacyBrowserNativeGuard({ ...f.input, capture: originals.browserCapture() }); f.launch();
+  for (const channel of ['stdout','stderr']) {
+    f.child[channel].write(Buffer.from([0xc3])); originals.writeWrapper(channel, Buffer.from([0xe2]));
+    f.child[channel].write(Buffer.from([0xb1])); originals.writeWrapper(channel, Buffer.from([0x82, 0xac]));
+  }
+  await finish(f); guard.restore(); endWrapper(originals); const state = originals.summary();
+  assert.ok(state.bytes === 20 && state.builderComplete && state.builderBytes === 4 && originals.checkRegistry(await registryForOriginals())
+    && worker.signals === 0 && f.effects.kill === 0, 'BUILDER_UTF8_OR_SHARED_LEDGER_MIXED');
+});
+
+test('A2 late real-shaped secret and nonce comparisons inspect each of six streams across split frames, never a wrapper-forwarded builder', async () => {
+  for (const probe of ['registry', 'nonce']) for (const producer of ['builder', 'wrapper', 'browser']) for (const channel of ['stdout', 'stderr']) {
+    const value = probe === 'nonce' ? privacyBrowserCanaries('de'.repeat(16)).refresh : registryRuntimeValues.refresh, half = Math.floor(value.length / 2);
+    const originals = createPrivacyBrowserOriginals(), worker = builderWorkerFake(), cap = originals.startBuilder(() => worker); await cap.ready;
+    if (producer === 'builder') { worker[channel].write(Buffer.from(value.slice(0, half))); originals.writeWrapper(channel, 'ordinary-wrapper'); worker[channel].write(Buffer.from(value.slice(half))); }
+    if (producer === 'wrapper') { originals.writeWrapper(channel, value.slice(0, half)); worker[channel].write(Buffer.from('ordinary-builder')); originals.writeWrapper(channel, value.slice(half)); }
+    await endBuilder(worker); await cap.settlement;
+    const f = fixture(), guard = installPrivacyBrowserNativeGuard({ ...f.input, capture: originals.browserCapture() }); f.launch();
+    if (producer === 'browser') { f.child[channel].write(Buffer.from(value.slice(0, half))); originals.writeWrapper(channel, 'ordinary-wrapper'); f.child[channel].write(Buffer.from(value.slice(half))); }
+    await finish(f); guard.restore(); endWrapper(originals);
+    if (probe === 'nonce') assert.ok(!originals.check('de'.repeat(16)), 'BUILDER_NONCE_CHECK_OMITTED_SOURCE');
+    else assert.ok(!originals.checkRegistry(await registryForOriginals()), 'BUILDER_REGISTRY_CHECK_OMITTED_SOURCE');
+  }
+});
+
+test('A2 raw admission sums builder browser and wrapper after builder exit, rejects overflow before copy without fresh quota', async () => {
+  const originals = createPrivacyBrowserOriginals(), worker = builderWorkerFake(), cap = originals.startBuilder(() => worker); await cap.ready;
+  worker.stdout.write(Buffer.alloc(3 * 1024 * 1024, 0x78)); await endBuilder(worker); await cap.settlement;
+  const f = fixture(), guard = installPrivacyBrowserNativeGuard({ ...f.input, capture: originals.browserCapture() }); f.launch();
+  f.child.stderr.write(Buffer.alloc(3 * 1024 * 1024, 0x78)); originals.writeWrapper('stdout', Buffer.alloc(2 * 1024 * 1024, 0x78));
+  const before = originals.summary(); f.child.stdout.write(Buffer.from('x')); const after = originals.summary();
+  await finish(f); guard.restore(); endWrapper(originals);
+  assert.ok(before.bytes === 8 * 1024 * 1024 && after.bytes === before.bytes && after.builderBytes === 3 * 1024 * 1024
+    && after.browserBytes === before.browserBytes && !originals.checkRegistry(await registryForOriginals()) && worker.signals === 0, 'BUILDER_MULTIPLIED_RAW_BUDGET_OR_CLEAN_PREFIX');
+});
+
+test('A2 Worker errors nonzero exit UTF8 stream error and missing EOF revoke source cleanliness, not physical observations or late failures', async () => {
+  for (const mode of ['error', 'nonzero', 'utf8', 'stream-error', 'missing-eof', 'late-error']) {
+    const originals = createPrivacyBrowserOriginals(), worker = builderWorkerFake(), cap = originals.startBuilder(() => worker); await cap.ready;
+    let settled = false; void cap.settlement.then(() => { settled = true; });
+    if (mode === 'error') worker.emit('error', new Error('synthetic-private-worker'));
+    if (mode === 'utf8') worker.stderr.write(Buffer.from([0xc3, 0x28]));
+    if (mode === 'stream-error') worker.stdout.emit('error', new Error('synthetic-private-stream'));
+    if (mode === 'missing-eof') {
+      worker.emit('exit', 0); worker.stdout.end(); worker.emit('message', { stopped: true }); await tick();
+      assert.ok(!settled && cap.summary().pending && cap.workerRef() === worker && worker.signals === 0, 'BUILDER_TIMEOUT_OBSERVATION_RELEASED_PENDING');
+      endWrapper(originals); assert.ok(!originals.check('df'.repeat(16)), 'BUILDER_EARLY_CLEAN_PREFIX'); worker.stderr.end();
+    } else await endBuilder(worker, mode === 'nonzero' ? 1 : 0);
+    await cap.settlement; endWrapper(originals);
+    if (mode === 'late-error') {
+      assert.ok(originals.checkRegistry(await registryForOriginals()), 'BUILDER_NEGATIVE_CONTROL'); worker.emit('error', new Error('synthetic-late-private-error'));
+    }
+    assert.ok(!originals.checkRegistry(await registryForOriginals()) && !cap.summary().sourceComplete && worker.signals === 0, 'BUILDER_FAILED_SOURCE_RELABELED_CLEAN');
+  }
+});
+
+test('A2 duplicate builder and creation after N0 before spawn after restore or after capture close reject with zero new factory effects', async () => {
+  const originals = createPrivacyBrowserOriginals(), worker = builderWorkerFake(); let calls = 0;
+  const cap = originals.startBuilder(() => { calls++; return worker; });
+  rejected(() => originals.startBuilder(() => { calls++; return worker; }), 'PRIVACY_BROWSER_BUILDER_ADMISSION');
+  await cap.ready; await endBuilder(worker); await cap.settlement;
+  assert.ok(calls === 1, 'BUILDER_DUPLICATE_FACTORY_CALLED');
+  const native = createPrivacyBrowserOriginals(), f = fixture(), guard = installPrivacyBrowserNativeGuard({ ...f.input, capture: native.browserCapture() });
+  rejected(() => native.startBuilder(() => { calls++; return worker; }), 'PRIVACY_BROWSER_BUILDER_ADMISSION');
+  guard.restore(); rejected(() => native.startBuilder(() => { calls++; return worker; }), 'PRIVACY_BROWSER_BUILDER_ADMISSION');
+  const attempted = createPrivacyBrowserOriginals(), spawned = fixture(), spawnedGuard = installPrivacyBrowserNativeGuard({ ...spawned.input, capture: attempted.browserCapture() }); spawned.launch();
+  rejected(() => attempted.startBuilder(() => { calls++; return worker; }), 'PRIVACY_BROWSER_BUILDER_ADMISSION');
+  await finish(spawned); spawnedGuard.restore();
+  const closed = createPrivacyBrowserOriginals(); endWrapper(closed);
+  rejected(() => closed.startBuilder(() => { calls++; return worker; }), 'PRIVACY_BROWSER_BUILDER_ADMISSION');
+  const pending = createPrivacyBrowserOriginals(), pendingWorker = builderWorkerFake(), pendingCap = pending.startBuilder(() => pendingWorker); await pendingCap.ready;
+  const beforeNative = fixture(); rejected(() => installPrivacyBrowserNativeGuard({ ...beforeNative.input, capture: pending.browserCapture() }), 'PRIVACY_BROWSER_NATIVE_INSTALL');
+  await endBuilder(pendingWorker); await pendingCap.settlement;
+  assert.ok(calls === 1 && f.effects.worker === 0 && f.effects.spawn === 0 && beforeNative.effects.spawn === 0 && pendingWorker.signals === 0, 'BUILDER_NATIVE_PHASE_BYPASS');
+});
+
+test('A2 factory throw stays UNKNOWN and observer installation faults retain the exact Worker without premature settlement or cleanup', async () => {
+  const unknown = createPrivacyBrowserOriginals(); let calls = 0, settled = false;
+  const cap = unknown.startBuilder(() => { calls++; throw new Error('synthetic-private-create'); }); await cap.ready;
+  void cap.settlement.then(() => { settled = true; }); await tick();
+  assert.ok(calls === 1 && cap.summary().creationUnknown && cap.summary().pending && !settled && cap.workerRef() === null && !unknown.check('ea'.repeat(16)), 'BUILDER_THROW_FABRICATED_ZERO_EFFECT');
+  for (const fault of ['data', 'exit']) {
+    const originals = createPrivacyBrowserOriginals(), worker = builderWorkerFake();
+    const target = fault === 'data' ? worker.stdout : worker, method = fault === 'data' ? 'on' : 'once', original = target[method];
+    target[method] = function(name, listener) { if (name === fault) throw new Error('synthetic-install-fault'); return original.call(this, name, listener); };
+    const owned = originals.startBuilder(() => worker); await owned.ready; let done = false; void owned.settlement.then(() => { done = true; });
+    assert.ok(owned.workerRef() === worker && owned.summary().code === 'OBSERVER' && worker.stderr.listenerCount('data') > 0, 'BUILDER_OBSERVER_LOST_PREFIX_OR_OTHER_READERS');
+    if (fault === 'data') worker.stdout.resume(); await endBuilder(worker); await tick();
+    assert.ok(done === (fault === 'data') && !owned.summary().sourceComplete && !originals.checkRegistry(await registryForOriginals()) && worker.signals === 0, 'BUILDER_OBSERVER_ERROR_PREMATURE_CLEANUP');
+  }
+});
+
+test('A2 REAL Node Worker controlled source exits naturally with both EOF, split Unicode and retrospective private marker; no Angular or Chrome', async () => {
+  await withBrowserFiles(async ({ fixtureDir }) => {
+    const file = path.join(fixtureDir, 'controlled-worker.mjs'), originals = createPrivacyBrowserOriginals(); let cap;
+    const source = "import { parentPort } from 'node:worker_threads';\nprocess.stdout.write(Buffer.from([0xc3])); process.stderr.write(Buffer.from([0xe2]));\nsetImmediate(() => { process.stdout.write(Buffer.from([0xb1])); process.stderr.write(Buffer.from([0x82,0xac])); process.stdout.write('9wRn4gT_v3rC5ZsX2nL6yQK8hE1oI0pB'); parentPort.close(); });\n";
+    await writeFile(file, source, { flag: 'wx' });
+    try {
+      cap = originals.startBuilder(() => new workerThreads.Worker(file, { stdout: true, stderr: true }));
+      await cap.ready; await cap.settlement; endWrapper(originals);
+      assert.ok(cap.summary().exited && cap.summary().exitCode === 0 && cap.summary().stdoutEof && cap.summary().stderrEof && cap.summary().sourceComplete,
+        'BUILDER_REAL_EXIT_EOF_UNVERIFIED');
+      assert.ok(!originals.checkRegistry(await registryForOriginals()), 'BUILDER_REAL_RETROSPECTIVE_MARKER_MISSED');
+    } finally {
+      if (cap) { await cap.settlement; const state = cap.summary();
+        assert.ok(state.exited && state.stdoutEof && state.stderrEof, 'BUILDER_REAL_FIXTURE_CLEANUP_BEFORE_SETTLEMENT'); }
+    } // Outer fixture identity guard removes files only after this actual Worker barrier; no terminate/process.exit.
   });
 });

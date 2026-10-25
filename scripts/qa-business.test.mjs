@@ -129,7 +129,7 @@ test('Java literal bindings equal Node and JSON; technical selector is separate 
   assert.equal(rows.some(row => row.className.endsWith('BusinessApiContractTest')), false);
 });
 test('native case inventories and deadlines are closed and cancellation is not business success', () => {
-  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control']);
+  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control','privacy-browser-ready-control']);
   assert.deepEqual(businessNativeSelections['fixture-controls'].ids, ['BC01', 'BC02', 'BC03', 'BC05','BC07','BC08']);
   assert.deepEqual(businessNativeSelections['fixture-restart-stop-control'].ids, ['BC06']);
   assert.deepEqual(businessNativeSelections['business-api'].ids, ['BA01', 'BA02', 'BA03']);
@@ -141,7 +141,8 @@ test('native case inventories and deadlines are closed and cancellation is not b
     const summary = { schema: 1, selector, tests: selection.ids.length, failed: 0, skipped: 0, complete: true,
       resourcesClosed: true, captureSafe: true, cancelled: selection.cancellation, stage: 'ASSERTION',
       expectedStatus: 0, observedStatus: 0, failureCode: 'NONE', failureLine: 0, failureCategory: 0, failureType: 'NONE', failureBean: 'NONE',
-      cases: Object.fromEntries(selection.ids.map(id => [id, 'PASS'])), passed: !selection.cancellation };
+      cases: Object.fromEntries(selection.ids.map(id => [id, 'PASS'])), passed: !selection.cancellation,
+      ...(selector==='privacy-browser-ready-control'?{scope:'PRIVACY_BACKEND_BROKER_READY_NOT_E2B',privacyReady:{manualHttp:2,fixtureHttp:0,nodeRequests:0,registered:6,graphObserved:true,originClosed:true,brokerClosed:true,backendClosed:true}}:{}) };
     assert.equal(summaryShape(summary, selector), true);
     for (const ids of [[], [...selection.ids, 'FOREIGN'], selection.ids.slice(1), ['BA99'], [...selection.ids].reverse()]) {
       if (ids.join() === selection.ids.join()) continue;
@@ -150,4 +151,16 @@ test('native case inventories and deadlines are closed and cancellation is not b
     assert.equal(!!summaryShape({ ...summary, extra: true }, selector), false);
     assert.equal(!!summaryShape(summary, 'arbitrary'), false);
   }
+});
+test('privacy readiness is one PF00 infrastructure method, not a business/browser selector or metadata-only aggregate PASS', async () => {
+  const selector='privacy-browser-ready-control';assert.deepEqual(businessNativeSelections[selector].ids,['PF00']);
+  assert.equal(Object.keys(manifest).includes(selector),false);
+  const launcher=await readFile(path.join(root,'backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java'),'utf8');
+  assert.ok(launcher.includes('new Selection("PF00",PrivacyBrowserFixtureIT.class.getName(),"backendReadinessAndBoundRegistrationBridge")'));
+  const main=await readFile(path.join(root,'backend/src/test/java/com/Guimero/GestionTotal/BusinessFixtureMain.java'),'utf8');
+  const branch=main.slice(main.indexOf('        if(privacyReady) {',main.indexOf('report.println("CRM_QA_BUSINESS_END')));
+  assert.ok(branch.includes('privacyMayExit(resourcesClosed,privacyBootstrapSettled,privacyOutputSettled)')&&branch.indexOf('return;')<branch.indexOf('System.exit(passed'));
+  const runtime=await readFile(path.join(root,'scripts/qa-business-runtime.mjs'),'utf8');
+  assert.ok(runtime.includes('await owner.acquire(open, file)')&&runtime.includes('value.reservation?.removalVerified === true')
+    &&runtime.includes('release: privacyReady ? () => release(evidence) : release')&&runtime.includes('dependencies.length !== 151'));
 });
