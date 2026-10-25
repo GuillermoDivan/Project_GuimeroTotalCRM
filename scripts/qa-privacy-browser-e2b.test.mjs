@@ -6,9 +6,9 @@ import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { createPrivacyBrowserRemember, openPrivacyBrowserChannel } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames } from './qa-business-browser-child.mjs';
-import { createPrivacyApplicationBuild, privacyBuildWorkerMode } from './qa-business-browser-build.mjs';
-import { readFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
+import { readFile, mkdir, writeFile, lstat, realpath, rm, link } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { root } from './qa-runtime.mjs';
 
@@ -419,7 +419,7 @@ test('A7a worker is import-safe outside parentPort and discriminant invalid shap
   const marker='async function runBusinessBuild() {\n',begin=source.indexOf(marker)+marker.length,end=source.indexOf('\n}\n\nif(parentPort)',begin);
   const body=source.slice(begin,end)+'\n';
   assert.ok(createHash('sha256').update(body).digest('hex')==='6e138ca31d9bf2d98cd14f8b976ca544fecc710d6e9793193117be043bd394ca','BUILD_BUSINESS_BODY_CHANGED');
-  assert.ok(source.includes('const hold=setInterval(')&&source.indexOf('await build.settlement;')<source.indexOf('parentPort.postMessage(state)'),'BUILD_UNKNOWN_ENTRY_MAKES_EOF');
+  assert.ok(source.includes('const hold=setInterval(')&&source.indexOf('await build.settlement;')<source.indexOf('parentPort.postMessage({...state,complete,producerManifest})'),'BUILD_UNKNOWN_ENTRY_MAKES_EOF');
 });
 
 test('A7a early STOP has no SDK effects and queued handler STOP does not bootstrap a late generator', async () => {
@@ -484,4 +484,127 @@ test('A7a pending schedule return remains retained, attempts independent cleanup
   try{assert.ok(!observed.closed&&f.state.schedules===1&&f.state.sdkStops===1,'BUILD_PENDING_SCHEDULE_LOST_PREFIX_OR_SKIPPED_SDK');}
   finally{gate.resolve();}await cap.settlement;
   assert.ok(cap.summary().closed&&!cap.summary().complete&&f.state.executes===0&&f.state.stops===1,'BUILD_LATE_SCHEDULE_CLEANED_TO_PASS');
+});
+
+// A7b1: small OWN Node-FS input fixtures and a fake dispatcher. No SDK import/Angular/native helper build.
+const memoryFile=(text='generated-original',type=0)=>({origin:'memory',type,contents:Buffer.from(text),hash:'SDK_HASH_IS_NOT_PROOF'});
+async function withProducerInputs(action) {
+  const base=path.join(root,'reports','privacy-browser');for(const folder of [path.join(root,'reports'),base]){
+    try{await mkdir(folder);}catch(error){if(error.code!=='EEXIST')throw error;}
+    const stat=await lstat(folder);assert.ok(stat.isDirectory()&&!stat.isSymbolicLink(),'PRODUCER_TEST_NAMESPACE');
+  }
+  const runDir=path.join(base,new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID());await mkdir(runDir);const identity=await lstat(runDir);
+  const directory=path.join(runDir,'application');await mkdir(directory);
+  try{
+    for(const name of ['src','public','node_modules'])await mkdir(path.join(directory,name));
+    for(const name of ['angular.json','package.json','package-lock.json','tsconfig.json','tsconfig.app.json'])await writeFile(path.join(directory,name),'{}',{flag:'wx'});
+    const asset=path.join(directory,'public','asset.txt');await writeFile(asset,'verified-copy-asset',{flag:'wx'});
+    const inputs=await snapshotPrivacyBuildInputs(directory);await action({directory,asset,inputs});
+  }catch(error){if(error.code==='ERR_ASSERTION')throw error;throw new Error('PRODUCER_TEST_IO_INCOMPLETE');}
+  finally{const current=await lstat(runDir);assert.ok(current.dev===identity.dev&&current.ino===identity.ino&&!current.isSymbolicLink()&&await realpath(runDir)===runDir,'PRODUCER_TEST_CLEANUP_IDENTITY');
+    await rm(runDir,{recursive:true,force:false});}
+}
+function observeProducer(directory,inputs,emit=function(files,callback){return Promise.all(files.map(file=>callback(file)));}) {
+  const module={emitFilesToDisk:emit};let failures=0;
+  const observer=createPrivacyOutputObserver({directory,inputs,sdkModule:module,version:'21.2.7',onFailure:()=>{failures++;}});
+  return {module,observer,original:emit,failures:()=>failures};
+}
+function producerReject(action) {let error;try{action();}catch(failure){error=failure;}assert.ok(error?.message==='PRIVACY_APPLICATION_BUILD_INVALID'&&error.cause===undefined,'PRODUCER_REJECTION_NOT_FIXED');}
+
+test('A7b1 captures full memory disk and Root rows before SDK callbacks, preserving exact dispatcher args this and Promise',async()=>{
+  await withProducerInputs(async({directory,asset,inputs})=>{
+    const memory=memoryFile(),before=createHash('sha256').update(memory.contents).digest('hex'),receiver={};let calls=0,same=false,returned;
+    const files=[['index.html',memory],['asset.txt',{origin:'disk',type:0,inputPath:asset}],['media/icon.svg',memoryFile('<svg/>',1)],['prerendered-routes.json',memoryFile('{"routes":{}}',4)]];
+    const callback=async entry=>{if(entry===files[0])memory.contents.fill(0x78); // Buggy FAKE writer mutation AFTER recorded producer bytes.
+      const file=path.join(directory,entry[1].type===4?'dist':'dist/browser',entry[0]);await mkdir(path.dirname(file),{recursive:true});
+      await writeFile(file,entry[1].origin==='memory'?entry[1].contents:await readFile(entry[1].inputPath));};
+    const p=observeProducer(directory,inputs,function(actual,write){calls++;same=this===receiver&&actual===files&&write===callback&&actual[0]===files[0]&&actual[0][1]===memory;
+      returned=Promise.all(actual.map(entry=>write(entry)));return returned;});
+    const result=p.module.emitFilesToDisk.call(receiver,files,callback);assert.ok(result===returned&&same&&calls===1,'PRODUCER_DISPATCH_IDENTITIES_CHANGED');await result;
+    await p.observer.settlement;const manifest=p.observer.manifest();
+    assert.ok(manifest.schema===1&&manifest.version==='21.2.7'&&manifest.rows.length===4&&manifest.rows.some(row=>row.path==='dist/browser/index.html'&&row.sha256===before)
+      &&manifest.rows.some(row=>row.path==='dist/prerendered-routes.json'&&row.type===4)&&manifest.rows.some(row=>row.path==='dist/browser/asset.txt'&&row.size===19), 'PRODUCER_ROWS_MAPPING_OR_PREHASH');
+    assert.ok(!JSON.stringify(manifest).includes('verified-copy-asset')&&!JSON.stringify(manifest).includes(memory.hash)&&Buffer.byteLength(JSON.stringify(manifest))<=1048576,'PRODUCER_CONTENTS_EXPORTED');
+    assert.ok(createHash('sha256').update(await readFile(path.join(directory,'dist/browser/index.html'))).digest('hex')!==before,'PRODUCER_FINGERPRINT_WAS_DERIVED_FROM_POSTWRITE_FS');
+    const {fingerprint,...base}=manifest;assert.ok(fingerprint===createHash('sha256').update(JSON.stringify(base)).digest('hex'),'PRODUCER_MANIFEST_FINGERPRINT');
+    p.observer.restore(()=>true);assert.ok(p.module.emitFilesToDisk===p.original&&p.observer.status().valid&&p.observer.status().restored,'PRODUCER_RESTORE_DESCRIPTOR');
+  });
+});
+
+test('A7b1 exact row shapes path aliases case collisions origins types and quotas reject ALL before the first dispatch',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    let touched=false;
+    const getter=Object.defineProperty(memoryFile(),'contents',{get(){touched=true;return Buffer.from('not-read');}});
+    const proxy=new Proxy(memoryFile(),{getOwnPropertyDescriptor(){touched=true;throw new Error('synthetic-hook');}});
+    const cases=[[],Array(2049).fill(['x',memoryFile()]),[['../outside.js',memoryFile()]], [['a\\b.js',memoryFile()]], [['C:alias',memoryFile()]],
+      [['%2e%2e/a',memoryFile()]], [['x',memoryFile('bad',2)]], [['x',{...memoryFile(),origin:'other'}]], [['x',{...memoryFile(),extra:true}]],
+      [['x',getter]], [['x',proxy]], [['a',memoryFile()],['A',memoryFile()]], [['browser/index.html',memoryFile('root',4)],['index.html',memoryFile()]],
+      [['x',{...memoryFile(),contents:Buffer.alloc(33554433)}]], [['x',{...memoryFile(),contents:'not-bytes'}]], [['x'.repeat(1025),memoryFile()]], [['x',memoryFile(),'extra']]];
+    for(const rows of cases){let calls=0;const p=observeProducer(directory,inputs,function(files,callback){calls++;return Promise.all(files.map(callback));});
+      producerReject(()=>p.module.emitFilesToDisk(rows,()=>Promise.resolve()));assert.ok(calls===0&&!p.observer.status().valid,'PRODUCER_INVALID_ROW_DISPATCHED');p.observer.restore(()=>true);}
+    assert.ok(!touched,'PRODUCER_INPUT_GETTER_OR_PROXY_CALLED');
+    const bytes=Buffer.alloc(33554432),rows=Array.from({length:9},(_,index)=>['part'+index,{origin:'memory',type:0,contents:bytes,hash:'unused'}]);
+    let calls=0;const p=observeProducer(directory,inputs,function(files,callback){calls++;return Promise.all(files.map(callback));});
+    producerReject(()=>p.module.emitFilesToDisk(rows,()=>Promise.resolve()));assert.ok(calls===0,'PRODUCER_TOTAL_BYTES_MULTIPLIED');p.observer.restore(()=>true);
+    const metadata=observeProducer(directory,inputs,function(files,callback){calls++;return Promise.resolve();});
+    producerReject(()=>metadata.module.emitFilesToDisk(Array.from({length:2048},(_,index)=>['a'.repeat(500)+index,memoryFile('x')]),()=>Promise.resolve()));
+    assert.ok(calls===0,'PRODUCER_METADATA_BUDGET_MULTIPLIED');metadata.observer.restore(()=>true);
+  });
+});
+
+test('A7b1 disk evidence is preexisting genuine copy metadata with stable hash identity and nlink, not a new output path',async()=>{
+  await withProducerInputs(async({directory,asset,inputs})=>{
+    for(const mode of ['forged','foreign','drift','link']){
+      let calls=0;
+      if(mode==='forged'){producerReject(()=>createPrivacyOutputObserver({directory,inputs:{status:()=>({files:1})},sdkModule:{emitFilesToDisk:function(a,b){}},version:'21.2.7',onFailure(){}}));continue;}
+      if(mode==='drift')await writeFile(asset,'mutated-copy-asset');
+      if(mode==='link')await link(asset,path.join(directory,'public','linked.txt'));
+      const p=observeProducer(directory,inputs,function(files,callback){calls++;return Promise.all(files.map(callback));});
+      const source=mode==='foreign'?path.join(root,'frontend','package.json'):asset;
+      producerReject(()=>p.module.emitFilesToDisk([['asset.txt',{origin:'disk',type:0,inputPath:source}]],()=>Promise.resolve()));
+      assert.ok(calls===0&&!p.observer.status().valid,'PRODUCER_DISK_INPUT_WAS_ADOPTED');p.observer.restore(()=>true);
+    }
+  });
+});
+
+test('A7b1 one-shot/reentry and unreturned or pending dispatcher retain failure and never restore an unconfirmed prefix',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    const rows=[['index.html',memoryFile()]],gate=deferred();let calls=0;
+    const p=observeProducer(directory,inputs,function(files,callback){calls++;return gate.promise;});
+    const work=p.module.emitFilesToDisk(rows,()=>Promise.resolve());producerReject(()=>p.module.emitFilesToDisk(rows,()=>Promise.resolve()));
+    producerReject(()=>p.observer.restore(()=>true));assert.ok(calls===1&&p.observer.status().pending&&!p.observer.status().restored,'PRODUCER_PENDING_RESTORED');
+    gate.resolve();await work;await p.observer.settlement;p.observer.restore(()=>true);assert.ok(!p.observer.status().valid,'PRODUCER_LATE_RECOVERY_CLEANED_FAILURE');
+    const missing=observeProducer(directory,inputs,function(files,callback){return undefined;});
+    producerReject(()=>missing.module.emitFilesToDisk(rows,()=>Promise.resolve()));producerReject(()=>missing.observer.restore(()=>true));
+    assert.ok(missing.observer.status().pending&&!missing.observer.status().restored,'PRODUCER_NO_RETURN_IS_ZERO_EFFECT'); // Fake dispatcher made no FS calls; no actual IO cleanup claim.
+    let nested,originalCalls=0;nested=observeProducer(directory,inputs,function(files,callback){originalCalls++;producerReject(()=>nested.module.emitFilesToDisk(files,callback));return Promise.resolve();});
+    await nested.module.emitFilesToDisk(rows,()=>Promise.resolve());await nested.observer.settlement;nested.observer.restore(()=>true);
+    assert.ok(originalCalls===1&&!nested.observer.status().valid,'PRODUCER_REENTRY_REPLACED_MANIFEST');
+  });
+});
+
+test('A7b1 module data descriptor version callbacks and real closure barrier are mandatory, foreign changes never overwritten',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    let touched=false;const getter=Object.defineProperty({},'emitFilesToDisk',{get(){touched=true;return function(a,b){};}});
+    producerReject(()=>createPrivacyOutputObserver({directory,inputs,sdkModule:getter,version:'21.2.7',onFailure(){}}));
+    producerReject(()=>createPrivacyOutputObserver({directory,inputs,sdkModule:{emitFilesToDisk:function(a,b){}},version:'21.2.8',onFailure(){}}));
+    const p=observeProducer(directory,inputs),installed=p.module.emitFilesToDisk;producerReject(()=>p.observer.restore(()=>false));
+    assert.ok(p.module.emitFilesToDisk===installed&&!p.observer.status().restored&&!touched,'PRODUCER_PREMATURE_RESTORE');p.observer.restore(()=>true);
+    const foreign=observeProducer(directory,inputs),replacement=function(a,b){return Promise.resolve();};foreign.module.emitFilesToDisk=replacement;
+    producerReject(()=>foreign.observer.restore(()=>true));assert.ok(foreign.module.emitFilesToDisk===replacement&&!foreign.observer.status().restored,'PRODUCER_FOREIGN_SLOT_OVERWRITTEN');
+    const callback=observeProducer(directory,inputs);producerReject(()=>callback.module.emitFilesToDisk([['index.html',memoryFile()]],null));
+    assert.ok(!callback.observer.status().dispatchSettled,'PRODUCER_INVALID_CALLBACK_DISPATCHED');callback.observer.restore(()=>true);
+  });
+});
+
+test('A7b1 pre-build snapshot rejects generated/cache/env leftovers and publication remains separate from builder-only completion',async()=>{
+  await withProducerInputs(async({directory,inputs})=>{
+    await writeFile(path.join(directory,'stats.json'),'{}');let rejected=false;try{await snapshotPrivacyBuildInputs(directory);}catch{rejected=true;}assert.ok(rejected,'PRODUCER_SNAPSHOT_ACCEPTED_OUTPUT');
+    let calls=0;const p=observeProducer(directory,inputs,function(files,callback){calls++;return Promise.resolve();});
+    producerReject(()=>p.module.emitFilesToDisk([['index.html',memoryFile()]],()=>Promise.resolve()));assert.ok(calls===0,'PRODUCER_PREEMISSION_EXTRA_ALLOWED');p.observer.restore(()=>true);
+    await rm(path.join(directory,'stats.json'));await mkdir(path.join(directory,'.angular'));rejected=false;
+    try{await snapshotPrivacyBuildInputs(directory);}catch{rejected=true;}assert.ok(rejected,'PRODUCER_SNAPSHOT_ACCEPTED_CACHE');
+  });
+  const f=applicationBuildFixture(),build=f.create();await build.settlement;
+  assert.ok(build.summary().complete&&build.outputManifest()===null,'PRODUCER_BUILDER_ONLY_FALSE_ARTIFACT_EVIDENCE');
 });
