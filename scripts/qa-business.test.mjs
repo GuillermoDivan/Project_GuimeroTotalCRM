@@ -8,9 +8,9 @@ import { businessApiEntries, validateBusinessManifest, parseBusinessManifest, re
 import { options, main, businessControlJavaMethods, preservePureJavaReports } from './qa.mjs';
 import { root } from './qa-runtime.mjs';
 import { requireRunnerPhase } from './qa-process-ownership.mjs';
-import { businessNativeSelections, summaryShape, __createPrivacySetupParent } from './qa-business-runtime.mjs';
+import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __privacyBuildInfrastructureEligible, __reconcilePrivacyBuildInfrastructure } from './qa-business-runtime.mjs';
 import { DirectResources } from './qa-process-effects.mjs';
-import { cancellationState } from './qa-finalizer.mjs';
+import { cancellationState, finalizeRun } from './qa-finalizer.mjs';
 import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
 import { retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 
@@ -134,7 +134,7 @@ test('Java literal bindings equal Node and JSON; technical selector is separate 
   assert.equal(rows.some(row => row.className.endsWith('BusinessApiContractTest')), false);
 });
 test('native case inventories and deadlines are closed and cancellation is not business success', () => {
-  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control','privacy-browser-ready-control','privacy-browser-auth-mail']);
+  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control','privacy-browser-ready-control','privacy-browser-auth-mail','privacy-browser-build-register-control']);
   assert.deepEqual(businessNativeSelections['fixture-controls'].ids, ['BC01', 'BC02', 'BC03', 'BC05','BC07','BC08']);
   assert.deepEqual(businessNativeSelections['fixture-restart-stop-control'].ids, ['BC06']);
   assert.deepEqual(businessNativeSelections['business-api'].ids, ['BA01', 'BA02', 'BA03']);
@@ -149,7 +149,9 @@ test('native case inventories and deadlines are closed and cancellation is not b
       cases: Object.fromEntries(selection.ids.map(id => [id, 'PASS'])), passed: !selection.cancellation,
       ...(selector==='privacy-browser-ready-control'?{scope:'PRIVACY_BACKEND_BROKER_READY_NOT_E2B',privacyReady:{manualHttp:2,fixtureHttp:0,nodeRequests:0,registered:6,graphObserved:true,originClosed:true,brokerClosed:true,backendClosed:true}}:{}),
       ...(selector==='privacy-browser-auth-mail'?{scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',stage:'FLOW_NOT_IMPLEMENTED',bootstrapStage:'ASSERTION',passed:false,controlPassed:true,expectedIncomplete:true,
-        privacySetup:{functionalRegistrations:0,setupObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}}:{}) };
+        privacySetup:{functionalRegistrations:0,setupObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}}:{}),
+      ...(selector==='privacy-browser-build-register-control'?{scope:'BUILD_REGISTER_INFRA_NOT_AUTH_MAIL',stage:'FLOW_NOT_IMPLEMENTED',bootstrapStage:'ASSERTION',passed:false,controlPassed:false,
+        result:'INCOMPLETE_PRIVACY',c3:'INCOMPLETE',javaInfrastructureObserved:true,privacyBuild:{inputs:3,tokenRegistrations:0,functionalRegistrations:0,phaseObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}}:{}) };
     assert.equal(summaryShape(summary, selector), true);
     for (const ids of [[], [...selection.ids, 'FOREIGN'], selection.ids.slice(1), ['BA99'], [...selection.ids].reverse()]) {
       if (ids.join() === selection.ids.join()) continue;
@@ -188,12 +190,27 @@ test('PF01 programmatic setup schema stays incomplete and rejects foreign fields
   assert.ok(launcher.includes('new Selection("PF01",PrivacyBrowserFixtureIT.class.getName(),"nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal")'),'SETUP_JAVA_LITERAL_CHANGED');
 });
 
+test('PF02 Java summary is a distinct literal selection with partial privacy and no CLI or metadata PASS',async()=>{
+  const selector='privacy-browser-build-register-control',base={schema:1,selector,tests:1,failed:0,skipped:0,complete:true,resourcesClosed:true,captureSafe:true,cancelled:false,
+    stage:'FLOW_NOT_IMPLEMENTED',bootstrapStage:'ASSERTION',expectedStatus:0,observedStatus:0,failureCode:'NONE',failureLine:0,failureCategory:0,failureType:'NONE',failureBean:'NONE',cases:{PF02:'PASS'},
+    passed:false,scope:'BUILD_REGISTER_INFRA_NOT_AUTH_MAIL',controlPassed:false,result:'INCOMPLETE_PRIVACY',c3:'INCOMPLETE',javaInfrastructureObserved:true,
+    privacyBuild:{inputs:3,tokenRegistrations:0,functionalRegistrations:0,phaseObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}};
+  assert.ok(summaryShape(base,selector),'BUILD_JAVA_SCHEMA_REJECTED');assert.deepEqual(businessNativeSelections[selector].ids,['PF02']);
+  assert.equal(businessNativeSelections[selector].deadlineMs,240000);assert.throws(()=>options([selector]));
+  for(const delta of [{passed:true},{controlPassed:true},{c3:'CLEAN'},{result:'PASS'},{sourceSafe:true},{javaInfrastructureObserved:1},
+    {cases:{PF01:'PASS'}},{privacyBuild:{...base.privacyBuild,inputs:4}},{privacyBuild:{...base.privacyBuild,tokenRegistrations:1}}])
+    assert.ok(!summaryShape({...base,...delta},selector),'BUILD_JAVA_SCHEMA_ACCEPTED_INVALID');
+  assert.ok(!summaryShape(base,'privacy-browser-auth-mail'),'BUILD_SCHEMA_ALIASED_PF01');
+  const java=await readFile(path.join(root,'backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java'),'utf8');
+  assert.ok(java.includes('new Selection("PF02",PrivacyBrowserFixtureIT.class.getName(),"ownedBuildAndInputRegistrationEndIncomplete")'),'BUILD_JAVA_METHOD_NOT_LITERAL');
+});
+
 // PF01 parent SUT seam: genuine DirectResources/finalizer/reservation owner and real Promise/event ordering.
 // Root EventEmitters, Node capability, FileHandles, signals and clock are EXPLICIT FAKES; no spawn/JVM/FD/Docker/DB proof.
 const parentDeferred = () => { let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject}; };
 const parentTurn = () => new Promise(resolve=>setImmediate(resolve));
 const parentKeepers = () => process.getActiveResourcesInfo().filter(value=>value==='Timeout').length;
-async function privacyParentFixture() {
+async function privacyParentFixture(nodeObservation) {
   const counts={nodeStop:0,jvmStop:0,nodeDispose:0,jvmDispose:0,argsClose:0,launch:0,stdin:0,handoff:0,docker:0,release:0,remove:0};
   const ready=parentDeferred(),nodeTerminal=parentDeferred(),signals=new EventEmitter(),timers=new Map(),changes=[],incidents=[];
   let now=1000,nodeClosed=false;
@@ -207,7 +224,7 @@ async function privacyParentFixture() {
   const fakeNode={ready:ready.promise,done:nodeTerminal.promise,close:()=>{counts.nodeStop++;return nodeTerminal.promise;},
     dispose:async()=>{assert.ok(nodeClosed,'FAKE_NODE_DISPOSE_BEFORE_TERMINAL');counts.nodeDispose++;}};
   const state=cancellationState();
-  const parent=__createPrivacySetupParent({controller,capability,state,startNode:()=>{
+  const parent=__createPrivacySetupParent({controller,capability,state,nodeObservation,startNode:()=>{
     assert.equal(signals.listenerCount('SIGINT'),1,'HANDLER_AFTER_NODE');assert.equal(signals.listenerCount('SIGTERM'),1,'HANDLER_AFTER_NODE');
     assert.equal(timers.size,1,'DEADLINE_AFTER_NODE');return fakeNode;
   },argumentFile:{close:async()=>{counts.argsClose++;}},changed:kind=>changes.push(kind),incident:phase=>incidents.push(phase)},
@@ -221,7 +238,7 @@ async function privacyParentFixture() {
     release:async()=>{counts.release++;await owner.release(!parent.failed&&controller.summary().registeredResourcesClosed,async handle=>{counts.remove++;await handle.close();});},
     persist:async()=>{},incident:phase=>incidents.push(phase)});
   return {counts,parent,ready,signals,timers,changes,incidents,controller,capability,rootAdapter,state,owner,manifest,launch,finalize,
-    advance:()=>{now=241000;},finishNode:()=>{nodeClosed=true;nodeTerminal.resolve({controlPassed:true});}};
+    advance:()=>{now=241000;},finishNode:(outcome={controlPassed:true})=>{nodeClosed=true;nodeTerminal.resolve(outcome);}};
 }
 
 test('PF01 parent seals retained Node preparation on cancel timeout overdue-ready or rejection, retaining lifetime/reservation until settlement',async()=>{
@@ -308,4 +325,48 @@ test('PF01 parent physical terminal barrier also permits normal owned cleanup wi
   assert.equal(f.counts.docker,1);assert.equal(f.counts.remove,1);assert.equal(f.owner.snapshot().removalVerified,true);
   assert.equal(f.signals.listenerCount('SIGINT'),0);assert.equal(f.signals.listenerCount('SIGTERM'),0);assert.equal(f.timers.size,0);
   assert.equal(f.counts.stdin,1);assert.equal(f.counts.handoff,1);assert.equal(f.manifest.passed,false,'FIXTURE_IS_NOT_FUNCTIONAL_FLOW_PASS');
+});
+
+test('PF02 observation policy uses the SAME parent SUT without converting incomplete Node privacy to control PASS or an automatic STOP',async()=>{
+  const f=await privacyParentFixture(outcome=>outcome?.infrastructureObserved===true);f.ready.resolve({schema:1});await f.parent.prepareNode();await f.launch();
+  const binding=f.controller.binding(f.capability);
+  for(const phase of ['BOUND','CLOSED'])assert.ok(f.controller.acknowledge(f.capability,
+    `CRM_QA_CONTROL run=pf01-parent-fake resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424242 phase=${phase}`),'BUILD_FAKE_TERMINAL_ACK');
+  f.finishNode({passed:false,controlPassed:false,infrastructureObserved:true});await parentTurn();
+  assert.ok(!f.parent.failed&&f.counts.nodeStop===0&&f.counts.jvmStop===0,'BUILD_KNOWN_PARTIAL_PRIVACY_AUTO_STOPPED');
+  f.rootAdapter.emit('exit',0,null);f.rootAdapter.emit('close',0,null);await f.parent.settleJvm();await f.finalize();
+  assert.ok(!f.manifest.passed&&!f.manifest.controlPassed&&f.counts.jvmDispose===1&&f.counts.nodeDispose===1,'BUILD_PARTIAL_PRIVACY_BECAME_CONTROL_PASS');
+});
+
+test('AR78-F1 post-finalizer PF02 projection revokes write or post-write stat failures without retry, while expected privacy exit1 is not infrastructure failure',async()=>{
+  // Real finalizer + shared production predicates. Persistence/resource operations below are explicit memory adapters, NOT FS/native proof.
+  for(const mode of ['normal','write-error','stat-error']){
+    const state=cancellationState(),setupParent={failed:false},observations={candidate:true,state,setupParent};
+    const value={passed:false,controlPassed:false,result:'INCOMPLETE_PRIVACY',infrastructureVerified:false,infrastructureSourcesVerified:true,
+      stable:true,cancelled:false,nativeFailure:false,timedOut:false};
+    const calls={persist:0,write:0,stat:0};let provisional;
+    const write=async()=>{calls.write++;if(mode==='write-error')throw Object.assign(new Error('SYNTHETIC_REPORT_WRITE'),{code:'EIO'});provisional=value.infrastructureVerified;};
+    const stat=async()=>{calls.stat++;if(mode==='stat-error')throw Object.assign(new Error('SYNTHETIC_REPORT_STAT'),{code:'ENOENT'});};
+    const code=await finalizeRun({manifest:value,state,originalExitCode:1,
+      cleanup:async()=>({verified:true}),dockerCleanup:async()=>({verified:true}),
+      privacy:async()=>({verified:false,state:'INCOMPLETE',scope:'NODE_C3'}),
+      release:async()=>{value.reservation={removalVerified:true,fdClosed:true};},
+      persist:async()=>{calls.persist++;value.infrastructureVerified=__privacyBuildInfrastructureEligible(value,observations);await write();await stat();},
+      dispose:()=>{},incident:()=>{}});
+    const announced=__reconcilePrivacyBuildInfrastructure(value,observations,code); // Same post-await cut used BEFORE the production console/return.
+    assert.equal(code,1);assert.equal(value.exitCode,1);assert.equal(calls.persist,1);assert.equal(calls.write,1);
+    assert.equal(calls.stat,mode==='write-error'?0:1);assert.equal(value.passed,false);assert.equal(value.controlPassed,false);assert.equal(value.privacy.verified,false);
+    assert.equal(value.infrastructureVerified,mode==='normal');assert.equal(announced,mode==='normal');
+    if(mode==='normal'){
+      assert.equal(value.reportFailures.length,0);assert.equal(value.result,'INCOMPLETE_PRIVACY');
+      setupParent.failed=true;assert.equal(__reconcilePrivacyBuildInfrastructure(value,observations,code),false);
+      setupParent.failed=false;assert.equal(__reconcilePrivacyBuildInfrastructure(value,observations,code),false,'INFRA_REVOCATION_WAS_NOT_MONOTONIC');
+    }else{
+      assert.deepEqual(value.reportFailures,[{phase:'report-write',code:mode==='write-error'?'EIO':'ENOENT'}]);
+      assert.equal(value.result,'INCOMPLETO');
+      if(mode==='stat-error')assert.equal(provisional,true,'FIXTURE_DID_NOT_REACH_PROVISIONAL_WRITE');
+      // No rewrite of a failed/uncorroborated file to repair its provisional observation.
+      assert.equal(calls.write,1);assert.equal(__reconcilePrivacyBuildInfrastructure(value,observations,code),false);
+    }
+  }
 });

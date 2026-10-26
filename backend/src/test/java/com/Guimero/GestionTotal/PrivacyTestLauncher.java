@@ -179,6 +179,12 @@ public final class PrivacyTestLauncher {
     static Outcome executePrivacyBrowserSetup(Map<String,String> results) {
         BusinessFixtureSession.current();return executeSelections(privacyBrowserSetupSelections(),null,false,results);
     }
+    static List<Selection> privacyBrowserBuildSelections() {
+        return List.of(new Selection("PF02",PrivacyBrowserFixtureIT.class.getName(),"ownedBuildAndInputRegistrationEndIncomplete"));
+    }
+    static Outcome executePrivacyBrowserBuild(Map<String,String> results) {
+        BusinessFixtureSession.current();return executeSelections(privacyBrowserBuildSelections(),null,false,results);
+    }
     static Outcome discoveryFailureControl() {
         return execute(PrivacyCanaryTest.BenignControl.class, List.of("exercise"), null, true);
     }

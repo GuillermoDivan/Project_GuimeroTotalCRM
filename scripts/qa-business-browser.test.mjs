@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {PassThrough} from 'node:stream';
-import {businessBrowserCases,privateFrames,privateMessages,browserOutcomeAccepted,startPrivacyBrowserE2BChild,privacySetupEnd,privacySetupBootstrap,privacySetupJvmBinding} from './qa-business-browser-child.mjs';
+import {businessBrowserCases,privateFrames,privateMessages,browserOutcomeAccepted,startPrivacyBrowserE2BChild,startPrivacyBrowserBuildChild,privacySetupEnd,privacySetupBootstrap,privacyBuildBootstrap,privacyBuildEnd,privacySetupJvmBinding} from './qa-business-browser-child.mjs';
 import {DirectResources} from './qa-process-effects.mjs';
 import {EventEmitter} from 'node:events';
 import net from 'node:net';
@@ -49,6 +49,21 @@ test('A8a child cannot launch from JSON controller/capability and setup metadata
   const boot={...expected,schema:1,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',nonce:'n'.repeat(43),origin:'http://127.0.0.1:45123'};
   assert.equal(privacySetupBootstrap(boot,expected).nonce.length,43);for(const delta of [{nonce:'n'.repeat(32)},{jvmResource:expected.nodeResource},{caseId:'B1'},{origin:'http://127.0.0.1:45123/?private'}])assert.throws(()=>privacySetupBootstrap({...boot,...delta},expected));
   let touched=false;const getter=Object.defineProperty({...boot},'nonce',{get(){touched=true;throw new Error();}});assert.throws(()=>privacySetupBootstrap(getter,expected));assert.equal(touched,false);
+});
+
+test('PF02 source-fixed wrapper schemas cannot accept PF01 stage aliases secrets or any privacy/control PASS',()=>{
+  const run='20261025090000000-11111111-1111-4111-8111-111111111111',expected={run,operation:'11111111-1111-4111-8111-111111111111',nodeResource:'22222222-2222-4222-8222-222222222222',jvmResource:'33333333-3333-4333-8333-333333333333'};
+  const boot={schema:1,...expected,caseId:'AUTH_MAIL',stage:'BUILD_REGISTER_INPUTS',nonce:'n'.repeat(43),origin:'http://127.0.0.1:45123'};
+  assert.ok(privacyBuildBootstrap(boot,expected).stage==='BUILD_REGISTER_INPUTS','BUILD_BOOTSTRAP_REJECTED');
+  assert.throws(()=>privacySetupBootstrap(boot,expected));assert.throws(()=>privacyBuildBootstrap({...boot,stage:'BOOTSTRAP_ONLY'},expected));
+  const end={schema:1,scope:'BUILD_REGISTER_INFRA_NOT_AUTH_MAIL',caseId:'AUTH_MAIL',stage:'BUILD_REGISTER_INPUTS',result:'INCOMPLETE_PRIVACY',passed:false,controlPassed:false,
+    c3:'INCOMPLETE',c3Reason:'BROWSER_SOURCE_AND_TOKEN_KINDS_MISSING',c3SourceComplete:false,c3KindsComplete:false,code:'OK',inputs:3,phase:'TOKENS',tokenRegistrations:0,functionalRegistrations:0,
+    setupObserved:true,standbyObserved:true,buildObserved:true,phaseObserved:true,applicationClosed:true,channelClosed:true,channelEof:true,channelFinished:true,channelSourceClosed:true,closed:true,originalsVerified:true,fdClosed:true};
+  assert.ok(!privacyBuildEnd(end).controlPassed,'BUILD_INFRA_BECAME_CONTROL_PASS');
+  for(const delta of [{passed:true},{controlPassed:true},{sourceSafe:true},{transportVerified:true},{c3:'CLEAN'},{c3KindsComplete:true},{c3SourceComplete:true},{inputs:4},{tokenRegistrations:1},{nonce:'not-public'},{stage:'BOOTSTRAP_ONLY'}])
+    assert.throws(()=>privacyBuildEnd({...end,...delta}));
+  const controller=new DirectResources({runId:run,guard:async()=>{throw new Error('BUILD_EFFECT_BEFORE_CAPABILITY');}});
+  assert.throws(()=>startPrivacyBrowserBuildChild({controller,directory:'unused',env:{},run,operation:expected.operation,jvmCapability:{}}));
 });
 test('AR74-F1 genuine DirectResources FD disposed or CLOSED-before-exit rejects the real admission/handoff gate with zero new effects',async()=>{
   const base=path.join(root,'reports','privacy-browser');for(const folder of [path.join(root,'reports'),base]){try{await mkdir(folder);}catch(error){if(error.code!=='EEXIST')throw error;}const stat=await lstat(folder);assert.ok(stat.isDirectory()&&!stat.isSymbolicLink(),'SETUP_FD_NAMESPACE');}

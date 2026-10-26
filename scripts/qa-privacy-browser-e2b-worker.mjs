@@ -153,12 +153,19 @@ export function createPrivacyBuildInputControl(options) {
 
 /** One socket by original ref. TCP connect/terminal ACK are not authentication, Java ownership or application PASS. */
 export function openPrivacyBrowserChannel(options, dependencies = {}) {
+  return openPrivacyBrowserChannelInternal(options,dependencies,false);
+}
+/** Source-fixed PF02 channel profile, never selected by a peer frame or CLI option. */
+export function openPrivacyBuildInputChannel(options, dependencies = {}) {
+  return openPrivacyBrowserChannelInternal(options,dependencies,true);
+}
+function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs) {
   let cfg, binding, createConnection;
   try {
     cfg = data(options, ['binding','flow','port','admitPeer','afterBrowserClosed','observationMs'], ['binding','flow','port','admitPeer','afterBrowserClosed']);
     binding = projectBinding(cfg.binding);
     const dep = data(dependencies, ['createConnection'], []); createConnection = dep.createConnection ?? (options => net.createConnection(options));
-    if (!['AUTH_MAIL','SESSION','CONTACT_LIMIT'].includes(cfg.flow) || typeof cfg.admitPeer !== 'function' || typeof cfg.afterBrowserClosed !== 'function'
+    if (!['AUTH_MAIL','SESSION','CONTACT_LIMIT'].includes(cfg.flow) || buildInputs&&cfg.flow!=='AUTH_MAIL' || typeof cfg.admitPeer !== 'function' || typeof cfg.afterBrowserClosed !== 'function'
       || !Number.isInteger(cfg.port) || cfg.port < 1024 || cfg.port > 65535 || [8080,4200].includes(cfg.port) || typeof createConnection !== 'function') throw new Error();
     cfg.observationMs ??= 5000;
     if (!Number.isInteger(cfg.observationMs) || cfg.observationMs < 1 || cfg.observationMs > 5000) throw new Error();
@@ -206,7 +213,7 @@ export function openPrivacyBrowserChannel(options, dependencies = {}) {
   const healthy = () => {
     const s = source();
     const ok = code === 'OK' && connected && !!s && !s.failed && s.queuedCount <= (transaction ? 1 : 0)
-      && (!s.bufferedBytes || reading) && (!s.ended || terminalAck || phase === 'FINISHING' && terminalFrame)
+      && (!s.bufferedBytes || reading || buildInputs&&transaction) && (!s.ended || terminalAck || phase === 'FINISHING' && terminalFrame)
       && (!socketClosed || terminalAck || phase === 'FINISHING' && terminalFrame);
     if (!ok && code === 'OK' && phase !== 'CONNECTING') stopOnFailure('SOURCE'); return ok;
   };
@@ -238,7 +245,9 @@ export function openPrivacyBrowserChannel(options, dependencies = {}) {
         const names = ['run','resource','operation','session','nonce'];
         const projected = data(frame, names.concat(['op','caseId','phase','seq','kind','value']), names);
         need(names.every(key => projected[key] === binding[key]));
-        if (Object.keys(projected).length !== 5) {
+        if (buildInputs&&Object.keys(projected).length===7) {
+          need(projected.op==='inputs-complete'&&projected.caseId==='AUTH_MAIL');
+        } else if (Object.keys(projected).length !== 5) {
           need(Object.keys(projected).length === 11 && projected.op === 'register-known' && projected.caseId === cfg.flow
             && ['INPUTS','TOKENS'].includes(projected.phase) && Number.isInteger(projected.seq) && projected.seq >= 1 && projected.seq <= 256
             && kinds.some(kind => kind.toUpperCase() === projected.kind) && typeof projected.value === 'string'
@@ -259,7 +268,7 @@ export function openPrivacyBrowserChannel(options, dependencies = {}) {
   const finish = () => finishWork ??= (async () => {
     finishDeadline = performance.now() + cfg.observationMs;
     try {
-      need(phase === 'OPEN' && !transaction && !reading && healthy()); phase = 'FINISHING';
+      need(!buildInputs&&phase === 'OPEN' && !transaction && !reading && healthy()); phase = 'FINISHING';
       need(await observe(Promise.resolve().then(() => cfg.afterBrowserClosed()), finishDeadline) === true); need(code === 'OK' && cleanSource(false));
       transaction = true;
       await observe(frames.send(Object.freeze(Object.assign(Object.create(null), binding, { op: 'browser-closed', caseId: cfg.flow }))), finishDeadline);
@@ -587,28 +596,46 @@ function setupProbe(origin,slots){
 }
 /** Private refs from the FD entry; dependency refs below are explicit Node unit seams, never IPC/CLI options. */
 export function createPrivacyBrowserSetup(options,dependencies={}) {
+  return createPrivacyBrowserSetupInternal(options,dependencies,false);
+}
+/** Import-safe joint PF02 component. Runtime/entry admission is deliberately separate. */
+export function createPrivacyBrowserBuildRegistration(options,dependencies={}) {
+  return createPrivacyBrowserSetupInternal(options,dependencies,true);
+}
+function createPrivacyBrowserSetupInternal(options,dependencies,buildInputs) {
   const cfg=data(options,['runId','operation','nodeResource','jvmResource','receiver','wire','originals']);
   cfg.receiver=data(cfg.receiver,['controlHash','bootstrapAllowed','stopped','close']);cfg.wire=data(cfg.wire,['send','next','healthy']);
   if(![cfg.runId,cfg.operation,cfg.nodeResource,cfg.jvmResource].every(value=>typeof value==='string')||!run.test(cfg.runId)||!uuid.test(cfg.operation)||!uuid.test(cfg.nodeResource)||!uuid.test(cfg.jvmResource)||cfg.nodeResource===cfg.jvmResource
     ||typeof cfg.receiver.controlHash!=='string'||!/^[a-f0-9]{64}$/.test(cfg.receiver.controlHash)
     ||!cfg.originals||typeof cfg.originals!=='object'||types.isProxy(cfg.originals)||typeof Object.getOwnPropertyDescriptor(cfg.originals,'startBuilder')?.value!=='function'
     ||![cfg.receiver.bootstrapAllowed,cfg.receiver.stopped,cfg.receiver.close,cfg.wire.send,cfg.wire.next,cfg.wire.healthy].every(value=>typeof value==='function'))throw invalid('PRIVACY_SETUP_ADMISSION');
-  const extra=data(dependencies,['createApplication','createChannel','probe'],[]),dep={createApplication:createPrivacyBrowserApplication,createChannel:openPrivacyBrowserChannel,probe:setupProbe,...extra};
+  const extra=data(dependencies,['createApplication','createChannel','probe'],[]),dep={createApplication:createPrivacyBrowserApplication,createChannel:buildInputs?openPrivacyBuildInputChannel:openPrivacyBrowserChannel,probe:setupProbe,...extra};
   if(!Object.values(dep).every(value=>typeof value==='function'))throw invalid('PRIVACY_SETUP_ADMISSION');
-  const nonce=randomBytes(32).toString('base64url'),probes=new Set();let app,channel,appAttempt=false,channelAttempt=false,closing=false,closed=false,code='OK',setupObserved=false,standby=0,closeWork;
+  const nonce=randomBytes(32).toString('base64url'),probes=new Set(),stage=buildInputs?'BUILD_REGISTER_INPUTS':'BOOTSTRAP_ONLY';
+  let app,channel,inputControl,apiOrigin,appAttempt=false,channelAttempt=false,closing=false,closed=false,code='OK',setupObserved=false,standby=0,closeWork;
   let signalStop;const stop=new Promise(resolve=>{signalStop=resolve;});
   const need=value=>{if(!value)throw invalid('PRIVACY_SETUP_INVALID');};
   const active=async()=>!closing&&code==='OK'&&cfg.wire.healthy()&&await cfg.receiver.bootstrapAllowed()&&!await cfg.receiver.stopped();
-  const summary=()=>{const c=channel?.summary();return Object.freeze({schema:1,scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',caseId:'AUTH_MAIL',stage:'FLOW_NOT_IMPLEMENTED',passed:false,code,
+  const summary=()=>{const c=channel?.summary();if(buildInputs){const a=app?.summary(),r=inputControl?.status();return Object.freeze({
+      schema:1,scope:'BUILD_REGISTER_INFRA_NOT_AUTH_MAIL',caseId:'AUTH_MAIL',stage:'BUILD_REGISTER_INPUTS',result:'INCOMPLETE_PRIVACY',passed:false,controlPassed:false,
+      c3:'INCOMPLETE',c3Reason:'BROWSER_SOURCE_AND_TOKEN_KINDS_MISSING',c3SourceComplete:false,c3KindsComplete:false,code,
+      setupObserved,standbyObserved:standby===1,buildObserved:a?.buildAttempted===true&&a.verified===true&&a.code==='OK',
+      inputs:r?.inputs??0,phase:r?.phase??'INPUTS',tokenRegistrations:0,functionalRegistrations:0,
+      applicationClosed:!!a?.closed,channelClosed:!!c?.socketClosed,channelEof:!!c?.peerEnded,channelFinished:!!c?.writeFinished,
+      channelSourceClosed:!!c?.source&&c.source.ended===true&&c.source.failed===false&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead,
+      closed,phaseObserved:r?.code==='OK'&&r.phase==='TOKENS'&&r.inputs===3&&!r.pending,
+    });}return Object.freeze({schema:1,scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',caseId:'AUTH_MAIL',stage:'FLOW_NOT_IMPLEMENTED',passed:false,code,
     setupObserved,standbyObserved:standby===2,applicationClosed:!!app?.summary().closed,channelClosed:!!c?.socketClosed,channelEof:!!c?.peerEnded,channelFinished:!!c?.writeFinished,
     closed,controlPassed:code==='OK'&&setupObserved&&standby===2&&closed&&!!c?.peerEnded&&!!c?.writeFinished&&!c.hadError&&!!c.source&&!c.source.failed
       &&c.source.ended&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead,expectedIncomplete:setupObserved&&closed});};
   const ready=Promise.resolve().then(async()=>{need(await active());appAttempt=true;
-    app=dep.createApplication({runId:cfg.runId,originals:cfg.originals,admitApplication:active,admitApi:async()=>false});await app.ready;need(await active());
+    app=dep.createApplication({runId:cfg.runId,originals:cfg.originals,admitApplication:active,
+      admitApi:async origin=>buildInputs&&!!apiOrigin&&origin===apiOrigin&&await active()&&channel.wire().healthy()});await app.ready;need(await active());
     const origin=setupOrigin(app.origin());await dep.probe(origin,probes);standby++;need(await active());
-    await cfg.wire.send({schema:1,run:cfg.runId,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',nonce,origin});
+    await cfg.wire.send({schema:1,run:cfg.runId,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource,caseId:'AUTH_MAIL',stage,nonce,origin});
   });void ready.catch(()=>{});
   const close=()=>closeWork??=(async()=>{closing=true;signalStop();
+    if(buildInputs&&inputControl?.status().phase!=='TOKENS')inputControl?.stop();
     const closeKnown=async()=>{await Promise.allSettled([app?.close(),channel?.close()]);for(const slot of probes)if(!slot.closed)slot.request?.destroy();};
     await closeKnown();await ready.catch(()=>{});await closeKnown();await Promise.all([...probes].map(slot=>slot.settlement));
     closed=(!appAttempt||!!app&&app.summary().closed)&&(!channelAttempt||!!channel&&channel.summary().socketClosed)
@@ -617,14 +644,24 @@ export function createPrivacyBrowserSetup(options,dependencies={}) {
     const incoming=cfg.wire.next(180000),value=await Promise.race([incoming,stop.then(()=>{throw invalid('PRIVACY_SETUP_STOPPED');})]);need(await active());
     const peer=data(value,['schema','run','operation','nodeResource','jvmResource','caseId','stage','port','session']);
     need(peer.schema===1&&peer.run===cfg.runId&&peer.operation===cfg.operation&&peer.nodeResource===cfg.nodeResource&&peer.jvmResource===cfg.jvmResource
-      &&peer.caseId==='AUTH_MAIL'&&peer.stage==='BOOTSTRAP_ONLY'&&Number.isInteger(peer.port)&&peer.port>=1024&&peer.port<=65535&&![8080,4200].includes(peer.port)&&typeof peer.session==='string'&&uuid.test(peer.session));
+      &&peer.caseId==='AUTH_MAIL'&&peer.stage===stage&&Number.isInteger(peer.port)&&peer.port>=1024&&peer.port<=65535&&![8080,4200].includes(peer.port)&&typeof peer.session==='string'&&uuid.test(peer.session));
     Object.freeze(peer);channelAttempt=true;channel=dep.createChannel({binding:{run:cfg.runId,operation:cfg.operation,resource:cfg.jvmResource,session:peer.session,nonce},flow:'AUTH_MAIL',port:peer.port,
       admitPeer:active,afterBrowserClosed:async()=>false});await channel.ready;need(await active());
     await channel.wire().send({run:cfg.runId,operation:cfg.operation,resource:cfg.jvmResource,session:peer.session,nonce});
     const answer=data(await channel.wire().next(5000),['schema','ok','caseId','stage','apiOrigin']);
-    need(answer.schema===1&&answer.ok===true&&answer.caseId==='AUTH_MAIL'&&answer.stage==='BOOTSTRAP_ONLY');setupOrigin(answer.apiOrigin);need(await active());
+    need(answer.schema===1&&answer.ok===true&&answer.caseId==='AUTH_MAIL'&&answer.stage===stage);const authenticatedOrigin=setupOrigin(answer.apiOrigin);need(await active());
     // Authority for this API reply is the live FD chain + admitted JVM broker + nonce binding, not the URI regex alone.
-    await dep.probe(app.origin(),probes);standby++;setupObserved=true;
+    if(buildInputs){
+      apiOrigin=authenticatedOrigin;setupObserved=true;
+      inputControl=createPrivacyBuildInputControl({wire:channel.wire(),capture:new PrivacyBrowserCapture(),
+        binding:{run:cfg.runId,operation:cfg.operation,resource:cfg.jvmResource,session:peer.session,nonce},application:app});
+      // Three fictitious, non-operational inputs exist only for private registration. No value catalogue, config or Worker input.
+      need(await active());await inputControl.input('email','input-'+randomBytes(16).toString('hex')+'@example.invalid');
+      need(await active());await inputControl.input('password','input-'+randomBytes(24).toString('base64url'));
+      need(await active());await inputControl.input('body','fixture input '+randomBytes(24).toString('base64url'));
+      need(await active());await app.build(apiOrigin);need(await active());
+      await inputControl.completeInputs();need(await active());
+    }else{await dep.probe(app.origin(),probes);standby++;setupObserved=true;}
     await channel.endIncomplete(); // No terminal browser frame or ACK; PF01 expects genuine EOF after setup.
   }catch{if(code==='OK')code='SETUP';}finally{await close();}return summary();},async()=>{code='BOOTSTRAP';await close();return summary();});
   const cap={};Object.defineProperties(cap,{ready:{value:ready},done:{value:work},close:{value:close},summary:{value:summary},nonceRef:{value:()=>nonce}});return Object.freeze(cap);
@@ -644,7 +681,7 @@ export function watchPrivacySetupControl(receiver,onStop,dependencies={}){
   timer=schedule(poll,100);const cap={};Object.defineProperties(cap,{close:{value:()=>{sealed=true;if(timer!==null){cancel(timer);timer=null;}return closing??=Promise.resolve(busy).then(()=>undefined);}},
     summary:{value:()=>Object.freeze({sealed,pending:busy!==null,scheduled:timer!==null,stopObserved,readFailed})}});return Object.freeze(cap);
 }
-async function privacySetupEntry(){
+async function privacySetupEntry(buildInputs=false){
   const originals=createPrivacyBrowserOriginals(),protocol=process.stdout.write.bind(process.stdout),slots=[];let receiver,setup,watcher,fdClosed=false,sourceSafe=false,failed=false,receiverAttempt=false;
   let nonce,patterns=[],tails={stdout:'',stderr:''};
   for(const name of ['stdout','stderr']){const stream=process[name],original=Object.getOwnPropertyDescriptor(stream,'write');
@@ -657,8 +694,9 @@ async function privacySetupEntry(){
   try{requireProcessEffectsActive();if(process.argv.length!==2||process.versions.node!=='24.14.1'||!process.connected||process.env.CRM_QA_CHECKOUT_ROOT!==await realpath(root))throw new Error();
     receiverAttempt=true;receiver=await openControlReceiver(process.env.CRM_QA_STOP_FILE,process.env.CRM_QA_RUN_ID,process.env.CRM_QA_CONTROL_RESOURCE,process.env.CRM_QA_CONTROL_HASH,owned);ack('BOUND');
     const cfg=data(await wire.next(5000),['schema','run','operation','nodeResource','jvmResource','caseId','stage']);
-    if(cfg.schema!==1||cfg.run!==process.env.CRM_QA_RUN_ID||cfg.operation!==process.env.CRM_QA_BUSINESS_OPERATION||cfg.nodeResource!==process.env.CRM_QA_CONTROL_RESOURCE||cfg.caseId!=='AUTH_MAIL'||cfg.stage!=='BOOTSTRAP_ONLY')throw new Error();
-    setup=createPrivacyBrowserSetup({runId:cfg.run,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource,receiver,wire,originals});nonce=setup.nonceRef();patterns=knownSecretVariants(nonce);
+    if(cfg.schema!==1||cfg.run!==process.env.CRM_QA_RUN_ID||cfg.operation!==process.env.CRM_QA_BUSINESS_OPERATION||cfg.nodeResource!==process.env.CRM_QA_CONTROL_RESOURCE||cfg.caseId!=='AUTH_MAIL'||cfg.stage!==(buildInputs?'BUILD_REGISTER_INPUTS':'BOOTSTRAP_ONLY'))throw new Error();
+    const create=buildInputs?createPrivacyBrowserBuildRegistration:createPrivacyBrowserSetup;
+    setup=create({runId:cfg.run,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource,receiver,wire,originals});nonce=setup.nonceRef();patterns=knownSecretVariants(nonce);
     watcher=watchPrivacySetupControl(receiver,async()=>{failed=true;const stopped=setup.close();if(process.connected)process.disconnect();await stopped;});
     const overall=setTimeout(()=>{failed=true;void setup.close();if(process.connected)process.disconnect();},240000);try{await setup.done;}finally{clearTimeout(overall);}
   }catch{failed=true;}finally{
@@ -667,10 +705,18 @@ async function privacySetupEntry(){
     if(process.connected){const disconnected=new Promise(resolve=>process.once('disconnect',resolve));process.disconnect();await disconnected;}
     process.off('message',count);if(!wire.healthy()||setup?.summary().setupObserved&&messages!==2)failed=true;if(receiver){try{await receiver.close();fdClosed=true;ack('CLOSED');}catch{failed=true;}}
     if(receiver&&!fdClosed)await new Promise(()=>{}); // Failed FD close cannot manufacture CLOSED/END/EOF.
-    try{for(const slot of slots)if(slot.stream.write!==slot.write)throw new Error();originals.endWrapper('stdout');originals.endWrapper('stderr');sourceSafe=!failed&&originals.check();}catch{failed=true;}
+    try{for(const slot of slots)if(slot.stream.write!==slot.write)throw new Error();originals.endWrapper('stdout');originals.endWrapper('stderr');
+      sourceSafe=!failed&&(buildInputs?originals.checkBootstrapNonce(nonce):originals.check());}catch{failed=true;}
     for(const slot of slots)if(slot.stream.write===slot.write){if(slot.original)Object.defineProperty(slot.stream,'write',slot.original);else delete slot.stream.write;}
-    const result=setup?.summary()??{schema:1,scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',caseId:'AUTH_MAIL',stage:'FLOW_NOT_IMPLEMENTED',passed:false,code:'ADMISSION',setupObserved:false,standbyObserved:false,applicationClosed:false,channelClosed:false,channelEof:false,channelFinished:false,closed:false,controlPassed:false,expectedIncomplete:false};
-    protocol('CRM_QA_PRIVACY_SETUP_END '+JSON.stringify({...result,controlPassed:result.controlPassed&&sourceSafe&&fdClosed,sourceSafe,fdClosed})+'\n');process.exitCode=failed||result.code!=='OK'||!fdClosed||!sourceSafe?1:0;
+    if(buildInputs){
+      if(setup)protocol('CRM_QA_PRIVACY_BUILD_END '+JSON.stringify({...setup.summary(),originalsVerified:sourceSafe,fdClosed})+'\n');
+      process.exitCode=failed||!setup||setup.summary().code!=='OK'||!fdClosed||!sourceSafe?1:0;
+    }else{
+      const result=setup?.summary()??{schema:1,scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',caseId:'AUTH_MAIL',stage:'FLOW_NOT_IMPLEMENTED',passed:false,code:'ADMISSION',setupObserved:false,standbyObserved:false,applicationClosed:false,channelClosed:false,channelEof:false,channelFinished:false,closed:false,controlPassed:false,expectedIncomplete:false};
+      protocol('CRM_QA_PRIVACY_SETUP_END '+JSON.stringify({...result,controlPassed:result.controlPassed&&sourceSafe&&fdClosed,sourceSafe,fdClosed})+'\n');process.exitCode=failed||result.code!=='OK'||!fdClosed||!sourceSafe?1:0;
+    }
   }
 }
+/** Only the fixed sibling entry calls this; its source chooses PF02 BEFORE parsing any IPC/bootstrap frame. */
+export function runPrivacyBuildRegistrationEntry(){return retainPrivacyBrowserLifetime(privacySetupEntry(true));}
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url))void retainPrivacyBrowserLifetime(privacySetupEntry()).catch(()=>{process.exitCode=1;});

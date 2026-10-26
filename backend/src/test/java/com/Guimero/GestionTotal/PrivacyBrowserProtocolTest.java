@@ -142,6 +142,13 @@ class PrivacyBrowserProtocolTest {
         require(denied&&!BusinessFixtureSession.present()); // Before fixture construction/registration/SQL/SMTP: parsing is NOT a live admission.
         var selections=PrivacyTestLauncher.privacyBrowserSetupSelections();require(selections.size()==1&&selections.getFirst().id().equals("PF01")
                 &&selections.getFirst().className().equals(PrivacyBrowserFixtureIT.class.getName())&&selections.getFirst().method().equals("nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal"));
+        var build=new LinkedHashMap<>(base);build.put("stage","BUILD_REGISTER_INPUTS");
+        require(PrivacyBrowserFixtureIT.parseBuild(JSON.valueToTree(build),ids).equals(parsed));
+        boolean cross=false;try{PrivacyBrowserFixtureIT.parseBuild(JSON.valueToTree(base),ids);}catch(RuntimeException failure){cross=true;}require(cross);
+        cross=false;try{PrivacyBrowserFixtureIT.parseSetup(JSON.valueToTree(build),ids);}catch(RuntimeException failure){cross=true;}require(cross);
+        var buildSelections=PrivacyTestLauncher.privacyBrowserBuildSelections();require(buildSelections.size()==1&&buildSelections.getFirst().id().equals("PF02")
+                &&buildSelections.getFirst().method().equals("ownedBuildAndInputRegistrationEndIncomplete"));
+        require(PrivacyTestLauncher.manifest("browser-protocol").stream().noneMatch(selection->selection.id().startsWith("PF")));
     }
     @Test void setupReplyIsSingleAndOnlyAuthenticatedBootstrapEofIsExpectedIncomplete() throws Exception {
         var binding=binding();var auth=Map.of("run",binding.run(),"resource",binding.resource(),"operation",binding.operation(),"session",binding.session(),"nonce",binding.nonce());
