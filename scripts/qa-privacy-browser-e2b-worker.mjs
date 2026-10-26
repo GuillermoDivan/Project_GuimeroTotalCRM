@@ -40,18 +40,23 @@ function stringBytes(value) {
   return bytes;
 }
 const invalid = code => new Error(code); // Fixed codes only; no native message, payload, stack/cause forwarding.
+function applicationErrorCode(error){
+  if(error&&!types.isProxy(error)&&types.isNativeError(error)){const d=Object.getOwnPropertyDescriptor(error,'code');
+    if(d&&'value'in d&&privacyApplicationErrorCodes.includes(d.value))return d.value;}
+  return 'UNKNOWN';
+}
 /** Bounded negative prefix only. No paths, values, callbacks or ownership inferred from these observations. */
-export function createPrivacyApplicationDiagnostic(now=()=>performance.now()){
+export function createPrivacyApplicationDiagnostic(now=()=>performance.now(),onNegative=()=>{}){
   const started=now();let current=null,last={stage:'PREPARE',operation:'NONE',started,pending:false},failure;
   const totals=Object.fromEntries(privacyApplicationStages.map(stage=>[stage,0]));
   const counts={completedOperations:0,sourceFiles:0,sourceBytes:0,copiedFiles:0,copiedBytes:0,filesRead:0,bytesRead:0};
   const bounded=(n,max)=>Math.max(0,Math.min(max,Math.floor(n)));
-  const record=(trigger,error)=>{if(failure)return;let errorCode='UNKNOWN';
-    if(error&&!types.isProxy(error)&&types.isNativeError(error)){const d=Object.getOwnPropertyDescriptor(error,'code');if(d&&'value'in d&&privacyApplicationErrorCodes.includes(d.value))errorCode=d.value;}
+  const record=(trigger,error)=>{if(failure)return;const errorCode=applicationErrorCode(error);
     const prefix=current??last;let root=current;while(root?.parent)root=root.parent;
     const waitMsByStage=Object.fromEntries(privacyApplicationStages.map(stage=>[stage,bounded(totals[stage]+(root?.stage===stage?now()-root.started:0),2147483647)]));
     failure=projectPrivacyApplicationDiagnostic({schema:1,trigger,stage:prefix.stage,operation:prefix.operation,pending:prefix.pending,
       elapsedMs:bounded(now()-started,2147483647),operationMs:bounded(now()-prefix.started,2147483647),...counts,errorCode,waitMsByStage});
+    onNegative(failure);
   };
   const wait=async(stage,operation,action)=>{
     if(!privacyApplicationStages.includes(stage)||!privacyApplicationOperations.includes(operation))throw invalid('PRIVACY_APPLICATION_INVALID');
@@ -424,7 +429,25 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
       ||!Number.isInteger(dep.observationMs)||dep.observationMs<1||dep.observationMs>15000)throw new Error();
   }catch{throw invalid('PRIVACY_APPLICATION_ADMISSION');}
   const runDir=path.join(root,'reports','privacy-browser',cfg.runId),directory=path.join(runDir,'application'),temp=path.join(runDir,'application-tmp');
-  const diagnostic=createPrivacyApplicationDiagnostic(),wait=diagnostic.wait;
+  let runIdentity,journalWork,journalHandle,journalClosed=false,journalState,journalErrorCode;
+  // One retained write, installed synchronously by record, BEFORE its first await. Never joins build/Worker settlement.
+  const publishDiagnostic=prefix=>{journalState='PENDING';journalWork??=Promise.resolve().then(async()=>{
+    try{
+      const text=JSON.stringify({schema:1,scope:'PARTIAL_APPLICATION_DIAGNOSTIC_NOT_RESULT',applicationDiagnostic:projectPrivacyApplicationDiagnostic(prefix)})+'\n';
+      need(Buffer.byteLength(text)<=4096&&!!runIdentity);
+      const parent=await lstat(await owned(runDir),{bigint:true});need(parent.isDirectory()&&!parent.isSymbolicLink()&&parent.dev===runIdentity.dev&&parent.ino===runIdentity.ino);
+      const file=await owned(path.join(runDir,'application-diagnostic.json'));
+      journalHandle=await dep.fileIo.open(file,'wx',0o600);
+      try{
+        need(regular(await journalHandle.stat({bigint:true})).size===0n);
+        await journalHandle.writeFile(text,'utf8');await journalHandle.sync();
+        const accepted=regular(await journalHandle.stat({bigint:true}));need(accepted.size===BigInt(Buffer.byteLength(text))&&fileIdentity(accepted,regular(await lstat(file,{bigint:true}))));
+      }catch(error){journalErrorCode??=applicationErrorCode(error);throw error;}
+      finally{try{await journalHandle.close();journalClosed=true;}catch(error){journalErrorCode??=applicationErrorCode(error);throw error;}}
+      journalState='WRITTEN';
+    }catch(error){journalErrorCode??=applicationErrorCode(error);journalState='FAILED';fail('DIAGNOSTIC_WRITE');}
+  });};
+  const diagnostic=createPrivacyApplicationDiagnostic(undefined,publishDiagnostic),wait=diagnostic.wait;
   let code='OK',closing=false,closed=false,servable=false,created=false,identity,tempIdentity,server,listenDone=false,serverClosed=false,serverAttempt=false;
   let building,workerCap,worker,workerAttempt=false,stopSent=false,producer,producerMessages=0,copy,sourceBefore,receiptBefore,verified=false,closeWork,closeView,boundApiOrigin,httpFailure;
   const indexProbes=new Set();let indexProbeWork,indexProbed=false;
@@ -505,7 +528,7 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
   };
   const ready=Promise.resolve().then(async()=>{
     try{
-      await gate();await owned(runDir);const parent=await lstat(runDir);need(parent.isDirectory()&&!parent.isSymbolicLink()&&samePhysicalPath(runDir,await realpath(runDir)));
+      await gate();await owned(runDir);const parent=await lstat(runDir,{bigint:true});need(parent.isDirectory()&&!parent.isSymbolicLink()&&samePhysicalPath(runDir,await realpath(runDir)));runIdentity=parent;
       await gate();await mkdir(directory);created=true;identity=await lstat(directory,{bigint:true});await mkdir(temp);tempIdentity=await lstat(temp,{bigint:true});
       await gate();serverAttempt=true;server=dep.createServer((req,res)=>{if(closing||tasks.size>=64){sendFixed(res,503);return;}
         const task=request(req,res);tasks.add(task);void task.finally(()=>tasks.delete(task)).catch(()=>{fail('HTTP');});});server.maxConnections=64;
@@ -597,16 +620,17 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
     if(server){if(listenDone&&!serverClosed)await serverTerminal;}else if(serverAttempt)await new Promise(()=>{});
     while(socketJoins.size)await Promise.all([...socketJoins]);while(tasks.size)await Promise.all([...tasks]);
     if(indexProbeWork)await indexProbeWork.catch(()=>{});while(indexProbes.size)await Promise.all([...indexProbes].map(slot=>slot.done));
-    while(handles.size)await Promise.all([...handles].map(slot=>slot.done));closed=created&&!!identity&&!!tempIdentity&&(!server||serverClosed)&&(!workerCap||!workerCap.summary().pending);
+    while(handles.size)await Promise.all([...handles].map(slot=>slot.done));await journalWork;closed=created&&!!identity&&!!tempIdentity&&(!server||serverClosed)&&(!workerCap||!workerCap.summary().pending);
   })();
-  const summary=()=>Object.freeze({schema:1,scope:'OWN_FRONTEND_INFRA_NOT_E2B',code,ready:listenDone&&!closing&&!serverClosed&&code==='OK',servable,created,closed:closed&&handles.size===0&&streams.size===0&&sockets.size===0&&tasks.size===0,verified,
+  const summary=()=>Object.freeze({schema:1,scope:'OWN_FRONTEND_INFRA_NOT_E2B',code,ready:listenDone&&!closing&&!serverClosed&&code==='OK',servable,created,closed:closed&&journalState!=='PENDING'&&(!journalHandle||journalClosed)&&handles.size===0&&streams.size===0&&sockets.size===0&&tasks.size===0,verified,
     buildAttempted:!!building,workerAttempted:workerAttempt,producerMessages,copiedFiles:copy?.files.size??0,outputFiles:producer?.rows.length??0,requests,openFiles:handles.size,openStreams:streams.size,openSockets:sockets.size,
-    ...(httpFailure?{httpDiagnostic:Object.freeze({schema:1,stage:httpFailure.stage,errorCode:httpFailure.errorCode,...httpFailure.state})}:{}),
+     ...(httpFailure?{httpDiagnostic:Object.freeze({schema:1,stage:httpFailure.stage,errorCode:httpFailure.errorCode,...httpFailure.state})}:{}),
+     ...(journalState?{applicationDiagnosticJournal:Object.freeze({state:journalState,closed:journalState!=='PENDING'&&(!journalHandle||journalClosed),...(journalErrorCode?{errorCode:journalErrorCode}:{})})}:{}),
     ...(diagnostic.snapshot()?{applicationDiagnostic:diagnostic.snapshot()}:{})});
   const close=()=>{const actual=closeActual();return closeView??=observe(actual).then(async()=>{if(copy&&producer){
       // closeWork is settled now; readonly verification will not recursively wait on itself.
-      await verifyTree();}return summary();},()=>{fail('CLOSE_TIMEOUT');return summary();});};
-  const verify=async()=>{try{if(closing&&closeWork)await closeWork;return await verifyTree();}catch{fail('VERIFY');return false;}};
+      await verifyTree();}await journalWork;return summary();},()=>{closeView=undefined;fail('CLOSE_TIMEOUT');return summary();});};
+  const verify=async()=>{try{if(closing&&closeWork)await closeWork;const result=await verifyTree();if(closing)await journalWork;return result;}catch{fail('VERIFY');return false;}};
   const capability={};Object.defineProperties(capability,{ready:{value:ready},origin:{value:()=>{need(listenDone&&!closing&&!serverClosed&&code==='OK');return `http://127.0.0.1:${server.address().port}`;}},
      build:{value:build},probeIndex:{value:probeIndex},close:{value:close},verify:{value:verify},summary:{value:summary}});
    applicationProofs.set(capability,Object.freeze({runId:cfg.runId,check:async()=>{
@@ -670,7 +694,10 @@ function createPrivacyBrowserSetupInternal(options,dependencies,buildInputs) {
   });void ready.catch(()=>{});
   const close=()=>closeWork??=(async()=>{closing=true;signalStop();
     if(buildInputs&&inputControl?.status().phase!=='TOKENS')inputControl?.stop();
-    const closeKnown=async()=>{await Promise.allSettled([app?.close(),channel?.close()]);for(const slot of probes)if(!slot.closed)slot.request?.destroy();};
+    const closeKnown=async()=>{await Promise.allSettled([app?.close(),channel?.close()]);for(const slot of probes)if(!slot.closed)slot.request?.destroy();
+      // close() may return a bounded observation, NOT settlement. This existing owner method joins closeWork/journal.
+      // Standby PF01 has no build tree to verify; do not turn that absence into a new negative observation.
+      if(app?.summary().buildAttempted)await app.verify();};
     await closeKnown();await ready.catch(()=>{});await closeKnown();await Promise.all([...probes].map(slot=>slot.settlement));
     closed=(!appAttempt||!!app&&app.summary().closed)&&(!channelAttempt||!!channel&&channel.summary().socketClosed)
       &&[...probes].every(slot=>slot.closed&&slot.socketClosed);return summary();})();

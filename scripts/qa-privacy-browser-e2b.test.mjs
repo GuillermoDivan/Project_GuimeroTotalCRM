@@ -7,7 +7,7 @@ import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser
 import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
-import { readFile, mkdir, writeFile, lstat, realpath, rm, link, open } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, open } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { root, treeDigest } from './qa-runtime.mjs';
@@ -720,7 +720,7 @@ test('A7b2 exact expected tree rejects generated extra cache and primary SDK or 
 
 test('A7b2 missing false or duplicate producer metadata cannot pass even when fake Worker exits0 with both EOF',async()=>{
   for(const mode of ['bad-message','no-message','duplicate-message'])await withApplicationFixture(mode,async({create,apiOrigin})=>{
-    const app=create();await app.ready;await applicationReject(()=>app.build(apiOrigin));await app.close();
+    const app=create();await app.ready;await applicationReject(()=>app.build(apiOrigin));await app.close();await app.verify();
     assert.ok(app.summary().closed&&!app.summary().verified&&!app.summary().servable,'APPLICATION_WORKER_EXIT_IS_ARTIFACT_AUTHORITY');
   });
 });
@@ -846,7 +846,7 @@ test('QA80-F1 HTTP EOF keeps the SAME FD for poststat and one close; post-read d
       else assert.ok(observed.stats===3&&app.summary().code!=='OK'&&!app.summary().verified&&!app.summary().servable,'APPLICATION_HTTP_POSTSTAT_DRIFT_HIDDEN');
     }
     await fdClosed.promise;assert.ok(observed.closes===1&&observed.liveAtClose&&observed.streamReads>0,'APPLICATION_HTTP_FD_EARLY_OR_DOUBLE_CLOSE');await applicationFdClosed(observed.handle);
-    await app.close();assert.ok(app.summary().closed&&app.summary().openFiles===0&&app.summary().openStreams===0&&app.summary().openSockets===0,'APPLICATION_HTTP_PHYSICAL_CLOSE_PENDING');
+    await app.close();await app.verify();assert.ok(app.summary().closed&&app.summary().openFiles===0&&app.summary().openStreams===0&&app.summary().openSockets===0,'APPLICATION_HTTP_PHYSICAL_CLOSE_PENDING');
     if(outcome!=='normal')assert.ok(app.summary().code!=='OK'&&!app.summary().verified,'APPLICATION_HTTP_NEGATIVE_ERASED');
   });
 });
@@ -1066,7 +1066,7 @@ test('QA84-F2 real incomplete peer abort waits its admitted read and FD; read er
       }finally{client.destroy();release.resolve();}
       assert.ok(!await app.verify(),'HTTP_ABORT_VERIFIED');
     }else{if(fault==='gate')admitted=false;await closedAgentGet(origin,'/main.js').catch(()=>null);if(fault==='read')await fdClosed.promise;await app.close();}
-    await app.close();if(state.handle){await fdClosed.promise;await applicationFdClosed(state.handle);assert.ok(state.closes===1,'HTTP_ERROR_FD_DOUBLE_CLOSE');}
+    await app.close();await app.verify();if(state.handle){await fdClosed.promise;await applicationFdClosed(state.handle);assert.ok(state.closes===1,'HTTP_ERROR_FD_DOUBLE_CLOSE');}
     const summary=app.summary(),diagnostic=summary.httpDiagnostic,text=JSON.stringify(diagnostic);
     assert.ok(summary.closed&&summary.code!=='OK'&&!summary.verified&&!summary.servable&&summary.openFiles===0&&summary.openStreams===0&&summary.openSockets===0
       &&diagnostic&&text.length<1024&&!Object.values(values).some(value=>text.includes(value))&&!text.includes('main.js'),'HTTP_ERROR_DIAGNOSTIC_OR_CLOSE');
@@ -1236,7 +1236,7 @@ test('A8b index probe rejects forged body header length MIME cache and aborted r
         if(mode==='aborted'){res.write('short');res.socket.destroy();}else res.end(body);
       });state.servers.push(server);return server;
     }});await app.ready;await app.build(apiOrigin);intercept=true;
-    await applicationReject(()=>app.probeIndex());await app.close();
+    await applicationReject(()=>app.probeIndex());await app.close();await app.verify();
     assert.ok(app.summary().code!=='OK'&&app.summary().closed&&app.summary().openFiles===0&&app.summary().openSockets===0,'BUILD_PROBE_ERROR_OR_CLIENT_CLOSE_ERASED');
   });
 });
@@ -1384,5 +1384,129 @@ test('QA90-F1 app receipt failure reaches strict Node END diagnostic, never a co
       &&diagnostic.errorCode==='EIO'&&diagnostic.sourceFiles===0&&diagnostic.copiedFiles===0,'DIAG_RECEIPT_FAILURE_PREFIX_NOT_PROJECTED');
     const end=privacyBuildEnd({...s,originalsVerified:false,fdClosed:false});assert.ok(end.applicationDiagnostic.errorCode==='EIO'&&!end.passed&&!end.controlPassed,'DIAG_END_BECAME_PASS');
     assert.ok(Buffer.byteLength(JSON.stringify(end))<4096&&!JSON.stringify(end).includes('PRIVATE'),'DIAG_END_NOT_BOUNDED_OR_RAW');
+  });
+});
+
+// Real, small fixture FS/HTTP; journal IO barriers wrap the SUT's own FD. No SDK/Java/Native execution.
+function applicationJournalIo({holdWrite=false,writeFailure=false,closeFailure=false}={}){
+  const writing=deferred(),releaseWrite=deferred(),closing=deferred(),settled=deferred();
+  const state={opens:0,writes:0,syncs:0,closes:0,handle:null,physicalClosed:false,writing:writing.promise,closing:closing.promise,settled:settled.promise,
+    release:()=>releaseWrite.resolve()};
+  const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags,mode){
+    if(path.basename(file)!=='application-diagnostic.json')return open(file,flags,mode);
+    state.opens++;assert.equal(flags,'wx');assert.equal(mode,0o600);const handle=state.handle=await open(file,flags,mode);
+    return {stat:options=>handle.stat(options),async writeFile(text,encoding){state.writes++;writing.resolve();if(holdWrite)await releaseWrite.promise;
+      if(writeFailure)throw Object.assign(new Error(values.password),{code:'ENOSPC',cause:new Error(values.body)});
+      return handle.writeFile(text,encoding);},async sync(){state.syncs++;await handle.sync();},async close(){state.closes++;closing.resolve();
+        if(closeFailure){settled.resolve();throw Object.assign(new Error(values.email),{code:'EACCES'});}
+        await handle.close();state.physicalClosed=true;settled.resolve();}};
+  }};
+  return {io,state};
+}
+async function readApplicationJournal(runDir){
+  const file=path.join(runDir,'application-diagnostic.json'),text=await readFile(file,'utf8'),value=JSON.parse(text),stat=await lstat(file);
+  assert.ok(Buffer.byteLength(text)<=4096&&stat.isFile()&&!stat.isSymbolicLink(),'JOURNAL_NOT_BOUNDED_REGULAR');
+  if(process.platform!=='win32')assert.equal(stat.mode&0o777,0o600);
+  assert.deepEqual(Object.keys(value).sort(),['applicationDiagnostic','schema','scope']);assert.equal(value.schema,1);
+  assert.equal(value.scope,'PARTIAL_APPLICATION_DIAGNOSTIC_NOT_RESULT');
+  assert.deepEqual(value.applicationDiagnostic,projectPrivacyApplicationDiagnostic(value.applicationDiagnostic));
+  for(const secret of [...Object.values(values),'PRIVATE_FIRST_ERROR',runDir,binding().nonce])assert.ok(!text.includes(secret),'JOURNAL_PRIVATE_DATA');
+  for(const key of ['passed','closed','result','cleanup','path','url','nonce','message','stack','cause'])assert.ok(!Object.hasOwn(value,key),'JOURNAL_FINAL_AUTHORITY_OR_RAW');
+  assert.deepEqual((await readdir(runDir)).sort(),['application','application-diagnostic.json','application-tmp','fixture-primary']);
+  return {text,value};
+}
+test('partial journal persists first EIO before the original source FD close and lifecycle settle, then never rewrites',async()=>{
+  await withApplicationFixture('normal',async({create,primary,runDir,apiOrigin,state:owner})=>{
+    const journal=applicationJournalIo(),sourceClose=deferred(),releaseSource=deferred();let sourceHandle;
+    const io={...journal.io,async open(file,flags,mode){const handle=await journal.io.open(file,flags,mode);
+      if(file!==path.join(primary,'src/main.ts'))return handle;sourceHandle=handle;
+      return {stat:options=>handle.stat(options),async read(){throw Object.assign(new Error('PRIVATE_FIRST_ERROR'),{code:'EIO'});},
+        async close(){sourceClose.resolve();await releaseSource.promise;await handle.close();}};}};
+    const app=create({}, {fileIo:io});await app.ready;
+    await assert.rejects(readFile(path.join(runDir,'application-diagnostic.json')),error=>error.code==='ENOENT');
+    let buildSettled=false;const build=applicationReject(()=>app.build(apiOrigin)).finally(()=>{buildSettled=true;});
+    try{
+      await sourceClose.promise;await journal.state.settled;
+      const first=await readApplicationJournal(runDir),prefix=first.value.applicationDiagnostic;
+      assert.ok(prefix.trigger==='ERROR'&&prefix.stage==='SOURCE_SNAPSHOT'&&prefix.operation==='READ'&&prefix.pending&&prefix.errorCode==='EIO');
+      assert.ok(!buildSettled&&!app.summary().closed&&app.summary().openFiles===1&&owner.workers===0,'JOURNAL_WAITED_FOR_LIFECYCLE');
+      assert.deepEqual(prefix,app.summary().applicationDiagnostic);assert.ok((await sourceHandle.stat()).isFile());
+      releaseSource.resolve();await build;await app.close();await app.verify(); // A second VERIFY error cannot replace the first observation.
+      assert.equal((await readApplicationJournal(runDir)).text,first.text);assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);
+      assert.equal(journal.state.syncs,1);assert.equal(journal.state.closes,1);assert.ok(journal.state.physicalClosed&&app.summary().closed);
+    }finally{releaseSource.resolve();await build;}
+  });
+});
+test('partial CLOSE_REQUESTED journal is durable while receipt remains pending; later EIO cannot turn it into a final result or rewrite it',async()=>{
+  await withApplicationFixture('normal',async({create,runDir,apiOrigin})=>{
+    const receipt=deferred(),entered=deferred(),journal=applicationJournalIo();
+    const app=create({}, {fileIo:journal.io,receipt:()=>{entered.resolve();return receipt.promise;}});await app.ready;
+    const build=applicationReject(()=>app.build(apiOrigin));await entered.promise;
+    const close=app.close();
+    try{
+      await journal.state.settled;const first=await readApplicationJournal(runDir),prefix=first.value.applicationDiagnostic;
+      assert.ok(prefix.trigger==='CLOSE_REQUESTED'&&prefix.stage==='RECEIPT'&&prefix.operation==='RECEIPT'&&prefix.pending&&prefix.errorCode==='UNKNOWN');
+      assert.ok(!app.summary().closed&&!app.summary().verified,'JOURNAL_FABRICATED_PENDING_RESOURCE_CLOSE');
+      receipt.reject(Object.assign(new Error('PRIVATE_FIRST_ERROR'),{code:'EIO'}));await build;await close;await app.verify();
+      assert.equal((await readApplicationJournal(runDir)).text,first.text);assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);
+      assert.ok(app.summary().closed&&app.summary().code!=='OK'&&!app.summary().servable);
+    }finally{receipt.resolve({actual:{}});await build;await close;await app.verify();}
+  });
+});
+test('journal write failure is observed without replacing original EIO; physical close joins its own IO and never retries or invents FD closure',async()=>{
+  for(const closeFailure of [false,true])await withApplicationFixture(closeFailure?'factory-unknown':'normal',async({create,runDir,apiOrigin})=>{
+    const journal=applicationJournalIo({holdWrite:true,writeFailure:true,closeFailure});
+    const app=create({}, {fileIo:journal.io,receipt:async()=>{throw Object.assign(new Error('PRIVATE_FIRST_ERROR'),{code:'EIO'});}});await app.ready;
+    const build=applicationReject(()=>app.build(apiOrigin));
+    try{
+      await journal.state.writing;await build;
+      assert.ok(!app.summary().closed&&app.summary().applicationDiagnosticJournal.state==='PENDING','JOURNAL_PENDING_WRITE_NOT_JOINED');
+      journal.state.release();await journal.state.settled;await app.close();await app.verify();
+      const s=app.summary();assert.equal(s.applicationDiagnostic.errorCode,'EIO');assert.equal(s.applicationDiagnosticJournal.state,'FAILED');
+      assert.equal(s.applicationDiagnosticJournal.errorCode,'ENOSPC');assert.equal(s.code,'BUILD');
+      assert.ok(!s.verified&&!s.servable&&s.closed===!closeFailure&&s.applicationDiagnosticJournal.closed===!closeFailure);
+      assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);assert.equal(journal.state.syncs,0);assert.equal(journal.state.closes,1);
+      assert.equal(await readFile(path.join(runDir,'application-diagnostic.json'),'utf8'),''); // Failed provisional artifact is not blessed/repaired.
+      if(closeFailure)assert.ok((await journal.state.handle.stat()).isFile(),'JOURNAL_CLOSE_FAILURE_LOST_OWN_REF');
+      assert.ok(!JSON.stringify(s).includes('PRIVATE_FIRST_ERROR')&&!JSON.stringify(s).includes(values.password));
+    }finally{journal.state.release();await build;await journal.state.settled;if(!journal.state.physicalClosed&&journal.state.handle)await journal.state.handle.close();}
+    await applicationFdClosed(journal.state.handle);
+    if(closeFailure)assert.ok(!app.summary().closed,'JOURNAL_EXTERNAL_FIXTURE_CLOSE_ADOPTED');
+  });
+});
+test('nonempty successful app build and physical close create no negative journal or empty snapshot',async()=>{
+  await withApplicationFixture('normal',async({create,runDir,apiOrigin})=>{
+    const journal=applicationJournalIo(),app=create({}, {fileIo:journal.io});await app.ready;await app.build(apiOrigin);
+    assert.ok(app.summary().copiedFiles>0&&app.summary().outputFiles>0&&await app.verify());await app.close();
+    assert.ok(app.summary().closed&&app.summary().code==='OK'&&!Object.hasOwn(app.summary(),'applicationDiagnosticJournal'));
+    assert.equal(journal.state.opens,0);assert.equal(journal.state.writes,0);
+    await assert.rejects(readFile(path.join(runDir,'application-diagnostic.json')),error=>error.code==='ENOENT');
+  });
+});
+test('partial journal wx refusal never adopts or overwrites an existing fixture file and preserves the original error',async()=>{
+  await withApplicationFixture('normal',async({create,runDir,apiOrigin})=>{
+    const file=path.join(runDir,'application-diagnostic.json'),original='own preexisting fixture, not diagnostic evidence';
+    await writeFile(file,original,{flag:'wx',mode:0o600});const journal=applicationJournalIo();
+    const app=create({}, {fileIo:journal.io,receipt:async()=>{throw Object.assign(new Error('PRIVATE_FIRST_ERROR'),{code:'EIO'});}});await app.ready;
+    await applicationReject(()=>app.build(apiOrigin));await app.close();await app.verify();const s=app.summary();
+    assert.equal(await readFile(file,'utf8'),original);assert.equal(s.applicationDiagnostic.errorCode,'EIO');
+    assert.deepEqual(s.applicationDiagnosticJournal,{state:'FAILED',closed:true,errorCode:'EEXIST'});
+    assert.ok(s.code!=='OK'&&s.closed&&!s.verified&&!s.servable);
+    assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,0);assert.equal(journal.state.closes,0);assert.equal(journal.state.handle,null);
+  });
+});
+test('bounded close observation is not cached as physical settlement after the same retained journal finally closes',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin})=>{
+    const journal=applicationJournalIo({holdWrite:true});
+    const app=create({}, {fileIo:journal.io,receipt:async()=>{throw Object.assign(new Error('PRIVATE_FIRST_ERROR'),{code:'EIO'});}});await app.ready;
+    const build=applicationReject(()=>app.build(apiOrigin));
+    try{
+      await journal.state.writing;await build;const pending=await app.close();
+      assert.ok(!pending.closed&&pending.applicationDiagnosticJournal.state==='PENDING'&&!pending.verified,'JOURNAL_TIMEOUT_FABRICATED_SETTLEMENT');
+      journal.state.release();assert.equal(await app.verify(),false); // Existing private owner barrier, not sleep/poll/a larger deadline.
+      const settled=await app.close();assert.ok(settled.closed&&settled.applicationDiagnosticJournal.state==='WRITTEN'&&!settled.verified&&!settled.servable);
+      assert.equal(settled.applicationDiagnostic.errorCode,'EIO');assert.equal(settled.code,'BUILD');
+      assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);assert.equal(journal.state.closes,1);
+    }finally{journal.state.release();await build;await app.verify();}
   });
 });
