@@ -8,9 +8,9 @@ import { businessApiEntries, validateBusinessManifest, parseBusinessManifest, re
 import { options, main, businessControlJavaMethods, preservePureJavaReports } from './qa.mjs';
 import { root } from './qa-runtime.mjs';
 import { requireRunnerPhase } from './qa-process-ownership.mjs';
-import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __privacyBuildInfrastructureEligible, __reconcilePrivacyBuildInfrastructure } from './qa-business-runtime.mjs';
+import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __privacyBuildInfrastructureEligible, __reconcilePrivacyBuildInfrastructure, __privacyBuildResult } from './qa-business-runtime.mjs';
 import { DirectResources } from './qa-process-effects.mjs';
-import { cancellationState, finalizeRun } from './qa-finalizer.mjs';
+import { cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
 import { retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 
@@ -368,5 +368,29 @@ test('AR78-F1 post-finalizer PF02 projection revokes write or post-write stat fa
       // No rewrite of a failed/uncorroborated file to repair its provisional observation.
       assert.equal(calls.write,1);assert.equal(__reconcilePrivacyBuildInfrastructure(value,observations,code),false);
     }
+  }
+});
+
+test('QA90-F2 PF02 persisted and final states agree for nominal cancellation and pre-persist failure; failed writes remain uncorroborated without retry',async()=>{
+  for(const mode of ['nominal','deadline','source-error','failed-owner','write-error','stat-error']){
+    const state=cancellationState(),setupParent={failed:mode==='failed-owner'},observations={candidate:true,state,setupParent};
+    const value={passed:false,controlPassed:false,result:'INCOMPLETE_PRIVACY',infrastructureVerified:false,infrastructureSourcesVerified:true,
+      stable:true,cancelled:false,timedOut:mode==='deadline',nativeFailure:false,unknownOutput:false};
+    if(mode==='deadline')admitCancellation(state);
+    let writes=0,stats=0,serialized;
+    const code=await finalizeRun({manifest:value,state,originalExitCode:1,cleanup:async()=>({verified:true}),dockerCleanup:async()=>({verified:true}),
+      privacy:async()=>{if(mode==='source-error')throw Object.assign(new Error('SYNTHETIC_SOURCE_FAILURE'),{code:'EIO'});return {verified:false,state:'INCOMPLETE'};},
+      release:async()=>{value.reservation={removalVerified:true,fdClosed:true};},
+      persist:async()=>{value.cancelled=state.cancelled;value.infrastructureVerified=__privacyBuildInfrastructureEligible(value,observations);value.result=__privacyBuildResult(value,observations);
+        writes++;if(mode==='write-error')throw Object.assign(new Error('SYNTHETIC_WRITE_FAILURE'),{code:'EIO'});
+        serialized=value.result;stats++;if(mode==='stat-error')throw Object.assign(new Error('SYNTHETIC_STAT_FAILURE'),{code:'ENOENT'});},dispose:()=>{},incident:()=>{}});
+    __reconcilePrivacyBuildInfrastructure(value,observations,code);value.result=__privacyBuildResult(value,observations);
+    const expected=mode==='nominal'?'INCOMPLETE_PRIVACY':mode==='deadline'?'CANCELLED':'INCOMPLETO';
+    assert.equal(value.result,expected);assert.equal(writes,1);assert.equal(stats,mode==='write-error'?0:1);
+    assert.equal(value.passed,false);assert.equal(value.controlPassed,false);assert.equal(value.privacy.verified,false);assert.equal(value.infrastructureVerified,mode==='nominal');
+    assert.equal(code,mode==='deadline'?130:1);
+    if(!['write-error','stat-error'].includes(mode))assert.equal(serialized,value.result,'CORROBORATED_REPORT_STATE_DIFFERS_FROM_RETURN');
+    else assert.ok(value.reportFailures.some(failure=>failure.phase==='report-write'),'FAILED_FILE_TREATED_AS_CORROBORATED');
+    if(mode==='source-error')assert.ok(value.reportFailures.some(failure=>failure.phase==='privacy'&&failure.code==='EIO'),'REAL_SOURCE_FAILURE_ABSORBED_AS_C3');
   }
 });

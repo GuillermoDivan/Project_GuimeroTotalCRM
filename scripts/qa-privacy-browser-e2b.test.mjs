@@ -4,8 +4,8 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
-import { privateFrames } from './qa-business-browser-child.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
+import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
 import { readFile, mkdir, writeFile, lstat, realpath, rm, link, open } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1328,7 +1328,7 @@ async function jointBuildFixture(fault,action){
     });
     await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
     try{
-      cap=createPrivacyBrowserBuildRegistration(refs.options,{createApplication:options=>create(options)});await cap.ready;const boot=await refs.bootstrap;
+      cap=createPrivacyBrowserBuildRegistration(refs.options,{createApplication:options=>create(options,fault==='receipt-error'?{receipt:async()=>{throw Object.assign(new Error('PRIVATE_RECEIPT_ERROR_NOT_EXPORTED'),{code:'EIO'});}}:{})});await cap.ready;const boot=await refs.bootstrap;
       assert.ok(boot.stage==='BUILD_REGISTER_INPUTS'&&(await applicationGet(boot.origin)).status===503,'JOINT_BOOTSTRAP_NOT_STANDBY');
       refs.deliver({stage:'BUILD_REGISTER_INPUTS',port:server.address().port});
       await action({cap,originals,state,counts,finish:async()=>{const result=await cap.done;await Promise.all(jobs);return {result,registrations,milestones,peerEof,unexpected};}});
@@ -1361,5 +1361,28 @@ test('PF02 joint originals retain a nonce emitted by the fake builder and deny i
     await state.workerCreated;state.worker.stderr.write(cap.nonceRef());await finish();
     for(const name of ['stdout','stderr'])originals.endWrapper(name);
     assert.ok(!originals.checkBootstrapNonce(cap.nonceRef())&&!originals.healthy(),'JOINT_BUILDER_NONCE_NOT_CHECKED');
+  });
+});
+
+test('QA90-F1 negative diagnostic retains actual pending await prefix first error and bounded counters without raw or getter access',async()=>{
+  let time=10,touched=false;const d=createPrivacyApplicationDiagnostic(()=>time),held=deferred(),scope=d.scope('COPY_FILES');
+  const pending=scope.wait('READ',()=>held.promise);scope.read(64);time=35;d.record('CLOSE_REQUESTED');
+  const prefix=d.snapshot();assert.ok(prefix.stage==='COPY_FILES'&&prefix.operation==='READ'&&prefix.pending&&prefix.operationMs===25&&prefix.bytesRead===64
+    &&prefix.trigger==='CLOSE_REQUESTED'&&prefix.errorCode==='UNKNOWN'&&prefix.waitMsByStage.COPY_FILES===25,'DIAG_PENDING_PREFIX_LOST');
+  held.resolve();await pending;d.record('ERROR',Object.assign(new Error('PRIVATE_LATE_ERROR'),{code:'EIO'}));assert.equal(d.snapshot(),prefix);
+  const e=createPrivacyApplicationDiagnostic(()=>time);await assert.rejects(e.wait('SOURCE_SNAPSHOT','TREE',async()=>{throw Object.assign(new Error('PRIVATE_ORIGINAL_ERROR'),{code:'EACCES'});}));
+  const first=e.snapshot();e.record('ERROR',Object.assign(new Error('PRIVATE_SECOND_ERROR'),{code:'ENOSPC'}));
+  assert.ok(first.errorCode==='EACCES'&&e.snapshot()===first&&!JSON.stringify(first).includes('PRIVATE'),'DIAG_ERROR_NOT_FIRST_OR_EXPOSED_RAW');
+  const getter=createPrivacyApplicationDiagnostic(),error=new Error('PRIVATE_GETTER');Object.defineProperty(error,'code',{get(){touched=true;return 'EIO';}});getter.record('ERROR',error);
+  assert.ok(!touched&&getter.snapshot().errorCode==='UNKNOWN','DIAG_ERROR_GETTER_CALLED');
+  for(const changed of [{...first,path:'private'},{...first,stage:'FREE_STAGE'},{...first,bytesRead:214748364801},{...first,errorCode:'PRIVATE_ERROR'}])assert.throws(()=>projectPrivacyApplicationDiagnostic(changed));
+});
+test('QA90-F1 app receipt failure reaches strict Node END diagnostic, never a completed copy build or expected C3-only success',async()=>{
+  await jointBuildFixture('receipt-error',async({finish,state})=>{
+    const {result:s}=await finish(),diagnostic=s.applicationDiagnostic;
+    assert.ok(s.code!=='OK'&&s.closed&&!s.buildObserved&&state.workers===0&&diagnostic.stage==='RECEIPT'&&diagnostic.operation==='RECEIPT'
+      &&diagnostic.errorCode==='EIO'&&diagnostic.sourceFiles===0&&diagnostic.copiedFiles===0,'DIAG_RECEIPT_FAILURE_PREFIX_NOT_PROJECTED');
+    const end=privacyBuildEnd({...s,originalsVerified:false,fdClosed:false});assert.ok(end.applicationDiagnostic.errorCode==='EIO'&&!end.passed&&!end.controlPassed,'DIAG_END_BECAME_PASS');
+    assert.ok(Buffer.byteLength(JSON.stringify(end))<4096&&!JSON.stringify(end).includes('PRIVATE'),'DIAG_END_NOT_BOUNDED_OR_RAW');
   });
 });

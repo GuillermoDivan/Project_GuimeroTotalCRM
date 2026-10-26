@@ -127,6 +127,20 @@ export async function startBusinessBrowserChild({controller,directory,env,run,op
 function setupData(value,keys){if(!value||typeof value!=='object'||types.isProxy(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value))
   ||Reflect.ownKeys(value).length!==keys.length)throw new Error('PRIVACY_SETUP_MESSAGE');const result={};
   for(const key of keys){const d=Object.getOwnPropertyDescriptor(value,key);if(!d||!('value'in d))throw new Error('PRIVACY_SETUP_MESSAGE');result[key]=d.value;}return result;}
+export const privacyApplicationStages=Object.freeze(['PREPARE','RECEIPT','SOURCE_SNAPSHOT','COPY_DIRS','COPY_FILES','TRANSFORM','PREPARED_VERIFY','SOURCE_RECHECK','RECEIPT_RECHECK','WORKER_CREATE','WORKER_READY','WORKER_SETTLEMENT','OUTPUT_VERIFY','PROBE_VERIFY','PROBE_GET','PROBE_HEAD']);
+export const privacyApplicationOperations=Object.freeze(['NONE','GATE','RECEIPT','TREE','MKDIR','STAT','COPY','FILE_VERIFY','OPEN','READ','CLOSE_FD','WRITE','CREATE','READY','SETTLE','VERIFY','HTTP']);
+export const privacyApplicationErrorCodes=Object.freeze(['UNKNOWN','ENOENT','EACCES','EPERM','EEXIST','ENOTDIR','EISDIR','ELOOP','EMFILE','ENFILE','ENOMEM','ENOSPC','EINVAL','EIO','EBADF','ETIMEDOUT','ECONNRESET','EPIPE']);
+export function projectPrivacyApplicationDiagnostic(value){
+  const s=setupData(value,['schema','trigger','stage','operation','pending','elapsedMs','operationMs','completedOperations','sourceFiles','sourceBytes','copiedFiles','copiedBytes','filesRead','bytesRead','errorCode','waitMsByStage']);
+  if(s.schema!==1||!['ERROR','CLOSE_REQUESTED'].includes(s.trigger)||!privacyApplicationStages.includes(s.stage)||!privacyApplicationOperations.includes(s.operation)
+    ||!privacyApplicationErrorCodes.includes(s.errorCode)||typeof s.pending!=='boolean')throw new Error('PRIVACY_SETUP_MESSAGE');
+  for(const [key,max]of Object.entries({elapsedMs:2147483647,operationMs:2147483647,completedOperations:10000000,sourceFiles:100000,sourceBytes:2147483648,copiedFiles:100000,copiedBytes:2147483648,filesRead:10000000,bytesRead:214748364800}))
+    if(!Number.isSafeInteger(s[key])||s[key]<0||s[key]>max)throw new Error('PRIVACY_SETUP_MESSAGE');
+  const waits=setupData(s.waitMsByStage,privacyApplicationStages);
+  if(Object.values(waits).some(value=>!Number.isSafeInteger(value)||value<0||value>2147483647))throw new Error('PRIVACY_SETUP_MESSAGE');
+  s.waitMsByStage=Object.freeze(waits);
+  return Object.freeze(s);
+}
 export function privacySetupEnd(value){
   const flags=['passed','setupObserved','standbyObserved','applicationClosed','channelClosed','channelEof','channelFinished','closed','controlPassed','expectedIncomplete','sourceSafe','fdClosed'];
   const s=setupData(value,['schema','scope','caseId','stage','code',...flags]);
@@ -151,7 +165,9 @@ function privacyBootstrap(value,expected,stage){try{
 export function privacyBuildEnd(value){
   const flags=['passed','controlPassed','c3SourceComplete','c3KindsComplete','setupObserved','standbyObserved','buildObserved','phaseObserved',
     'applicationClosed','channelClosed','channelEof','channelFinished','channelSourceClosed','closed','originalsVerified','fdClosed'];
-  const s=setupData(value,['schema','scope','caseId','stage','result','c3','c3Reason','code','inputs','phase','tokenRegistrations','functionalRegistrations',...flags]);
+  const hasDiagnostic=!!value&&typeof value==='object'&&!types.isProxy(value)&&Object.hasOwn(value,'applicationDiagnostic');
+  const s=setupData(value,['schema','scope','caseId','stage','result','c3','c3Reason','code','inputs','phase','tokenRegistrations','functionalRegistrations',...flags,...(hasDiagnostic?['applicationDiagnostic']:[])]);
+  if(hasDiagnostic)s.applicationDiagnostic=projectPrivacyApplicationDiagnostic(s.applicationDiagnostic);
   if(s.schema!==1||s.scope!=='BUILD_REGISTER_INFRA_NOT_AUTH_MAIL'||s.caseId!=='AUTH_MAIL'||s.stage!=='BUILD_REGISTER_INPUTS'
     ||s.result!=='INCOMPLETE_PRIVACY'||s.c3!=='INCOMPLETE'||s.c3Reason!=='BROWSER_SOURCE_AND_TOKEN_KINDS_MISSING'
     ||!['OK','SETUP','BOOTSTRAP','ADMISSION'].includes(s.code)||!['INPUTS','TOKENS'].includes(s.phase)||!Number.isInteger(s.inputs)||s.inputs<0||s.inputs>3

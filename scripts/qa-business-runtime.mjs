@@ -154,6 +154,10 @@ export function __reconcilePrivacyBuildInfrastructure(value,observations,code) {
     &&__privacyBuildInfrastructureEligible(value,observations);
   return value.infrastructureVerified;
 }
+export function __privacyBuildResult(value,observations) {
+  if(observations.state.cancelled||value.cancelled||value.timedOut||value.exitCode===130)return 'CANCELLED';
+  return !value.unknownOutput&&__privacyBuildInfrastructureEligible(value,observations)?'INCOMPLETE_PRIVACY':'INCOMPLETO';
+}
 export function summaryShape(value, selector) {
   const build=selector==='privacy-browser-build-register-control',setup = selector === 'privacy-browser-auth-mail'||build, privacy = selector === 'privacy-browser-ready-control';
   const fields = ('schema selector tests failed skipped complete resourcesClosed captureSafe cancelled stage expectedStatus observedStatus failureCode failureLine failureCategory failureType failureBean cases passed'
@@ -594,7 +598,7 @@ async function runSelection(javaHome, selector, controls = null, release = async
          && (!privacyReady || value.reservation?.removalVerified === true && value.reservation.fdClosed === true);
          if(privacySetup){value.controlPassed=value.passed;value.expectedIncomplete=value.controlPassed;value.passed=false;value.result=value.controlPassed?'EXPECTED_INCOMPLETE':'INCOMPLETO';}
           if(privacyBuild){value.infrastructureVerified=__privacyBuildInfrastructureEligible(value,{candidate,state,setupParent});
-           value.passed=false;value.controlPassed=false;value.expectedIncomplete=false;value.result='INCOMPLETE_PRIVACY';}
+            value.passed=false;value.controlPassed=false;value.expectedIncomplete=false;value.result=__privacyBuildResult(value,{candidate,state,setupParent});}
       if (reportIdentity) {
         const current = await lstat(await owned(report));
         if (current.dev !== reportIdentity.dev || current.ino !== reportIdentity.ino) throw new Error('BUSINESS_REPORT_IDENTITY_CHANGED');
@@ -607,7 +611,7 @@ async function runSelection(javaHome, selector, controls = null, release = async
   });
    evidence.passed = evidence.passed && code === 0;
    if(privacySetup)evidence.controlPassed=evidence.controlPassed&&code===0;
-   if(privacyBuild)__reconcilePrivacyBuildInfrastructure(evidence,{candidate,state,setupParent},code);
+    if(privacyBuild){__reconcilePrivacyBuildInfrastructure(evidence,{candidate,state,setupParent},code);evidence.result=__privacyBuildResult(evidence,{candidate,state,setupParent});}
    const buildResult=['INCOMPLETE_PRIVACY','INCOMPLETO','CANCELLED'].includes(evidence.result)?evidence.result:'INCOMPLETO';
    console.log(`${privacySetup?'CRM-052':'CRM-054'} ${selector} result=${privacyBuild?buildResult:privacySetup&&evidence.controlPassed?'EXPECTED_INCOMPLETE':evidence.passed ? 'PASS' : 'FAIL_OR_INCOMPLETE'} tests=${summary?.tests ?? 0} failed=${summary?.failed ?? 0} stage=${summary?.stage ?? 'NO_SUMMARY'} cleanup=${!!evidence.cleanup?.verified && !!evidence.dockerCleanup?.verified}${privacyBuild?' infrastructureVerified='+evidence.infrastructureVerified:''} report=${path.relative(root, directory)}/summary.json`);
    if (privacyBuild?!evidence.infrastructureVerified:!(privacySetup?evidence.controlPassed:evidence.passed)) console.error(`INCIDENCIA: native validation failed/incomplete; code=${summary?.failureCode ?? 'NONE'} type=${summary?.failureType ?? 'NONE'} bean=${summary?.failureBean ?? 'NONE'} line=${summary?.failureLine ?? 0} cases=${summary ? Object.entries(summary.cases).map(([id, value]) => `${id}:${value}`).join(',') : 'MISSING'}; no raw diagnostics forwarded.`);

@@ -14,7 +14,7 @@ import { root, frontend, owned } from './qa-runtime.mjs';
 import { samePhysicalPath } from './qa-path-identity.mjs';
 import { frontendReceipt } from './qa-frontend.mjs';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { privateFrames, privateMessages } from './qa-business-browser-child.mjs';
+import { privateFrames, privateMessages, privacyApplicationStages, privacyApplicationOperations, privacyApplicationErrorCodes, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { openControlReceiver, requireProcessEffectsActive } from './qa-process-effects.mjs';
 import { createPrivacyBrowserOriginals, retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 
@@ -40,6 +40,34 @@ function stringBytes(value) {
   return bytes;
 }
 const invalid = code => new Error(code); // Fixed codes only; no native message, payload, stack/cause forwarding.
+/** Bounded negative prefix only. No paths, values, callbacks or ownership inferred from these observations. */
+export function createPrivacyApplicationDiagnostic(now=()=>performance.now()){
+  const started=now();let current=null,last={stage:'PREPARE',operation:'NONE',started,pending:false},failure;
+  const totals=Object.fromEntries(privacyApplicationStages.map(stage=>[stage,0]));
+  const counts={completedOperations:0,sourceFiles:0,sourceBytes:0,copiedFiles:0,copiedBytes:0,filesRead:0,bytesRead:0};
+  const bounded=(n,max)=>Math.max(0,Math.min(max,Math.floor(n)));
+  const record=(trigger,error)=>{if(failure)return;let errorCode='UNKNOWN';
+    if(error&&!types.isProxy(error)&&types.isNativeError(error)){const d=Object.getOwnPropertyDescriptor(error,'code');if(d&&'value'in d&&privacyApplicationErrorCodes.includes(d.value))errorCode=d.value;}
+    const prefix=current??last;let root=current;while(root?.parent)root=root.parent;
+    const waitMsByStage=Object.fromEntries(privacyApplicationStages.map(stage=>[stage,bounded(totals[stage]+(root?.stage===stage?now()-root.started:0),2147483647)]));
+    failure=projectPrivacyApplicationDiagnostic({schema:1,trigger,stage:prefix.stage,operation:prefix.operation,pending:prefix.pending,
+      elapsedMs:bounded(now()-started,2147483647),operationMs:bounded(now()-prefix.started,2147483647),...counts,errorCode,waitMsByStage});
+  };
+  const wait=async(stage,operation,action)=>{
+    if(!privacyApplicationStages.includes(stage)||!privacyApplicationOperations.includes(operation))throw invalid('PRIVACY_APPLICATION_INVALID');
+    const parent=current,frame={stage,operation,started:now(),pending:true,parent};current=frame;
+    try{const result=await action();counts.completedOperations=Math.min(10000000,counts.completedOperations+1);return result;}
+    catch(error){record('ERROR',error);throw error;}finally{if(!parent)totals[stage]+=now()-frame.started;frame.pending=false;last=frame;current=parent;}
+  };
+  const sync=(stage,operation,action)=>{const parent=current,frame={stage,operation,started:now(),pending:true,parent};current=frame;
+    try{const result=action();counts.completedOperations=Math.min(10000000,counts.completedOperations+1);return result;}
+    catch(error){record('ERROR',error);throw error;}finally{if(!parent)totals[stage]+=now()-frame.started;frame.pending=false;last=frame;current=parent;}};
+  return Object.freeze({wait,sync,scope:stage=>Object.freeze({wait:(operation,action)=>wait(stage,operation,action),
+    read:bytes=>{counts.bytesRead=Math.min(214748364800,counts.bytesRead+bytes);},file:()=>{counts.filesRead=Math.min(10000000,counts.filesRead+1);}}),
+    source:tree=>{counts.sourceFiles=tree.files.size;counts.sourceBytes=tree.bytes;},
+    copied:bytes=>{counts.copiedFiles=Math.min(100000,counts.copiedFiles+1);counts.copiedBytes=Math.min(2147483648,counts.copiedBytes+bytes);},
+    record,snapshot:()=>failure});
+}
 function projectBinding(value) {
   const binding = data(value, ['run', 'resource', 'operation', 'session', 'nonce']);
   if (typeof binding.run !== 'string' || binding.run.length !== 54 || !run.test(binding.run)
@@ -310,25 +338,26 @@ const fileIdentity=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtime
 const regular=stat=>{if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1n)throw invalid('PRIVACY_APPLICATION_INVALID');return stat;};
 function applicationSlot(handles){let resolve;const slot={handle:null,closed:false,done:new Promise(done=>{resolve=done;})};slot.resolve=resolve;handles.add(slot);return slot;}
 const applicationFileIo=Object.freeze({open,lstat,allocate:size=>Buffer.allocUnsafe(size)});
-async function applicationFile(file,handles,{remaining=2147483648,maxSize=2147483648,expectedSize,observed,text=false}={},io=applicationFileIo) {
-  await owned(file);const before=regular(await io.lstat(file,{bigint:true}));if(!samePhysicalPath(file,await realpath(file)))throw invalid('PRIVACY_APPLICATION_INVALID');
+async function applicationFile(file,handles,{remaining=2147483648,maxSize=2147483648,expectedSize,observed,text=false}={},io=applicationFileIo,trace) {
+  const step=(op,action)=>trace?trace.wait(op,action):action();
+  await step('GATE',()=>owned(file));const before=regular(await step('STAT',()=>io.lstat(file,{bigint:true})));if(!samePhysicalPath(file,await step('STAT',()=>realpath(file))))throw invalid('PRIVACY_APPLICATION_INVALID');
   const slot=applicationSlot(handles);let size,hash,content;
-  try{slot.handle=await io.open(file,'r');const accepted=regular(await slot.handle.stat({bigint:true}));
+   try{slot.handle=await step('OPEN',()=>io.open(file,'r'));const accepted=regular(await step('STAT',()=>slot.handle.stat({bigint:true})));
     if(!Number.isSafeInteger(remaining)||remaining<0||!Number.isSafeInteger(maxSize)||maxSize<0||accepted.size<0n
       ||accepted.size>BigInt(remaining)||accepted.size>BigInt(maxSize)||expectedSize!==undefined&&(!Number.isSafeInteger(expectedSize)||expectedSize<0||accepted.size!==BigInt(expectedSize))
       ||!fileIdentity(before,accepted)||observed&&!fileIdentity(observed,accepted)
       ||!fileIdentity(accepted,regular(await lstat(file,{bigint:true}))))throw invalid('PRIVACY_APPLICATION_INVALID');
     // Quota/identity are admitted on THIS FD before allocation, decoding, hashing or the first read.
     size=Number(accepted.size);hash=createHash('sha256');const scratch=io.allocate(Math.min(65536,size));if(text)content=io.allocate(size);
-    for(let position=0;position<size;){const length=Math.min(scratch.length,size-position),result=await slot.handle.read(scratch,0,length,position);
+     for(let position=0;position<size;){const length=Math.min(scratch.length,size-position),result=await step('READ',()=>slot.handle.read(scratch,0,length,position));
       if(!Number.isInteger(result.bytesRead)||result.bytesRead<1||result.bytesRead>length)throw invalid('PRIVACY_APPLICATION_INVALID');
-      const chunk=scratch.subarray(0,result.bytesRead);hash.update(chunk);if(text)chunk.copy(content,position);position+=result.bytesRead;}
+       const chunk=scratch.subarray(0,result.bytesRead);hash.update(chunk);if(text)chunk.copy(content,position);position+=result.bytesRead;trace?.read(result.bytesRead);}
     if(!fileIdentity(accepted,regular(await slot.handle.stat({bigint:true})))||!fileIdentity(accepted,regular(await lstat(file,{bigint:true}))))throw invalid('PRIVACY_APPLICATION_INVALID');
-  }finally{if(slot.handle){await slot.handle.close();slot.closed=true;handles.delete(slot);slot.resolve();}}
+   }finally{if(slot.handle){await step('CLOSE_FD',()=>slot.handle.close());slot.closed=true;handles.delete(slot);slot.resolve();}}
   if(!fileIdentity(before,regular(await lstat(file,{bigint:true}))))throw invalid('PRIVACY_APPLICATION_INVALID');
-  return {size,sha256:hash.digest('hex'),identity:before,...(text?{text:content.toString('utf8')}:{})};
+   trace?.file();return {size,sha256:hash.digest('hex'),identity:before,...(text?{text:content.toString('utf8')}:{})};
 }
-async function applicationTree(directory,handles,primary=false,entryLimit=100000,byteLimit=2147483648,expectedFiles,io=applicationFileIo) {
+async function applicationTree(directory,handles,primary=false,entryLimit=100000,byteLimit=2147483648,expectedFiles,io=applicationFileIo,trace) {
   const files=new Map(),dirs=new Set(['']),dirIds=new Map(),aliases=new Set();let entries=0,bytes=0;
   const walk=async(folder,relative,depth)=>{
     if(depth>64)throw invalid('PRIVACY_APPLICATION_INVALID');await owned(folder);const s=await lstat(folder);
@@ -343,7 +372,7 @@ async function applicationTree(directory,handles,primary=false,entryLimit=100000
       if(stat.isSymbolicLink())throw invalid('PRIVACY_APPLICATION_INVALID');
       if(stat.isDirectory()){dirs.add(name);await walk(file,name,depth+1);}else{
         const wanted=expectedFiles?.get(name);if(expectedFiles&&!wanted)throw invalid('PRIVACY_APPLICATION_INVALID');
-        const row=await applicationFile(file,handles,{remaining:byteLimit-bytes,maxSize:wanted?.size??2147483648,expectedSize:wanted?.size,observed:stat},io);
+         const row=await applicationFile(file,handles,{remaining:byteLimit-bytes,maxSize:wanted?.size??2147483648,expectedSize:wanted?.size,observed:stat},io,trace);
         bytes+=row.size;files.set(name,row);
       }
     }
@@ -395,6 +424,7 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
       ||!Number.isInteger(dep.observationMs)||dep.observationMs<1||dep.observationMs>15000)throw new Error();
   }catch{throw invalid('PRIVACY_APPLICATION_ADMISSION');}
   const runDir=path.join(root,'reports','privacy-browser',cfg.runId),directory=path.join(runDir,'application'),temp=path.join(runDir,'application-tmp');
+  const diagnostic=createPrivacyApplicationDiagnostic(),wait=diagnostic.wait;
   let code='OK',closing=false,closed=false,servable=false,created=false,identity,tempIdentity,server,listenDone=false,serverClosed=false,serverAttempt=false;
   let building,workerCap,worker,workerAttempt=false,stopSent=false,producer,producerMessages=0,copy,sourceBefore,receiptBefore,verified=false,closeWork,closeView,boundApiOrigin,httpFailure;
   const indexProbes=new Set();let indexProbeWork,indexProbed=false;
@@ -410,18 +440,18 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
     try{
       need(created&&identity&&copy&&producer);const now=await lstat(await owned(directory),{bigint:true});need(now.dev===identity.dev&&now.ino===identity.ino&&!now.isSymbolicLink());
       const limitBytes=[...expected.values()].reduce((sum,row)=>sum+row.size,0);
-      const actual=await applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,limitBytes,expected,dep.fileIo);need(actual.files.size===expected.size&&actual.dirs.size===expectedDirs.size);
+      const actual=await wait('OUTPUT_VERIFY','TREE',()=>applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,limitBytes,expected,dep.fileIo,diagnostic.scope('OUTPUT_VERIFY')));need(actual.files.size===expected.size&&actual.dirs.size===expectedDirs.size);
       for(const name of actual.dirs){need(expectedDirs.has(name));const current=actual.dirIds.get(name),before=directoryIds.get(name);
         if(before)need(before.dev===current.dev&&before.ino===current.ino);else directoryIds.set(name,current);}
       for(const [name,row] of actual.files){const wanted=expected.get(name);need(wanted&&wanted.size===row.size&&wanted.sha256===row.sha256);
         if(wanted.identity)need(fileIdentity(wanted.identity,row.identity));else wanted.identity=row.identity;}
-      const source=await applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo);need(primaryFingerprint(source)===sourceBefore);
+      const source=await wait('SOURCE_RECHECK','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo,diagnostic.scope('SOURCE_RECHECK')));need(primaryFingerprint(source)===sourceBefore);
       for(const [name,row]of copy.files)need(fileIdentity(row.identity,source.files.get(name).identity));
       for(const [name,before]of copy.dirIds){const current=source.dirIds.get(name);need(current&&current.dev===before.dev&&current.ino===before.ino);}
-      need(receiptFingerprint(await dep.receipt(dep.frontend))===receiptBefore);
+      need(receiptFingerprint(await wait('RECEIPT_RECHECK','RECEIPT',()=>dep.receipt(dep.frontend)))===receiptBefore);
       const tempNow=await lstat(await owned(temp),{bigint:true});need(tempIdentity&&tempNow.dev===tempIdentity.dev&&tempNow.ino===tempIdentity.ino&&!tempNow.isSymbolicLink());
       const scratch=await applicationTree(temp,handles,false,0,0,undefined,dep.fileIo);need(scratch.files.size===0&&scratch.dirs.size===1);verified=code==='OK';return verified;
-    }catch{fail('VERIFY');verified=false;return false;}
+    }catch(error){diagnostic.record('ERROR',error);fail('VERIFY');verified=false;return false;}
   };
   const sendFixed=(response,status)=>{response.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});response.end();};
   const routes=new Set(['/','/iniciar-sesion','/registrarse','/verificar-email','/dashboard','/dashboard/clientes','/dashboard/usuarios','/dashboard/contactos','/dashboard/empresas','/dashboard/tareas']);
@@ -491,37 +521,38 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
     if(building||closing||code!=='OK'){fail('BUILD_ADMISSION');return Promise.reject(invalid('PRIVACY_APPLICATION_INVALID'));}
     building=(async()=>{try{
       await ready;await gate();need(typeof apiOrigin==='string'&&/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(apiOrigin));const uri=new URL(apiOrigin);need(uri.origin===apiOrigin&&+uri.port>=1024&&+uri.port<=65535&&![8080,4200].includes(+uri.port));
-      need(await cfg.admitApi(apiOrigin)===true);boundApiOrigin=apiOrigin;await gate();receiptBefore=receiptFingerprint(await dep.receipt(dep.frontend));
-      copy=await applicationTree(dep.frontend,handles,true,100000,2147483648,undefined,dep.fileIo);sourceBefore=primaryFingerprint(copy);
-      for(const dir of [...copy.dirs].filter(Boolean).sort((a,b)=>a.split('/').length-b.split('/').length)){await gate();await mkdir(path.join(directory,...dir.split('/')));expectedDirs.add(dir);}
-      for(const [name,row] of copy.files){await gate();const from=path.join(dep.frontend,...name.split('/')),to=path.join(directory,...name.split('/'));
-        need(fileIdentity(row.identity,regular(await lstat(from,{bigint:true}))));await copyFile(from,to,constants.COPYFILE_EXCL);
-        const actual=await applicationFile(to,handles,{remaining:row.size,maxSize:row.size,expectedSize:row.size},dep.fileIo);need(actual.sha256===row.sha256&&fileIdentity(row.identity,regular(await lstat(from,{bigint:true}))));expected.set(name,actual);}
+      need(await cfg.admitApi(apiOrigin)===true);boundApiOrigin=apiOrigin;await gate();receiptBefore=receiptFingerprint(await wait('RECEIPT','RECEIPT',()=>dep.receipt(dep.frontend)));
+      copy=await wait('SOURCE_SNAPSHOT','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,undefined,dep.fileIo,diagnostic.scope('SOURCE_SNAPSHOT')));sourceBefore=primaryFingerprint(copy);diagnostic.source(copy);
+      for(const dir of [...copy.dirs].filter(Boolean).sort((a,b)=>a.split('/').length-b.split('/').length)){await wait('COPY_DIRS','GATE',gate);await wait('COPY_DIRS','MKDIR',()=>mkdir(path.join(directory,...dir.split('/'))));expectedDirs.add(dir);}
+      for(const [name,row] of copy.files){await wait('COPY_FILES','GATE',gate);const from=path.join(dep.frontend,...name.split('/')),to=path.join(directory,...name.split('/'));
+        need(fileIdentity(row.identity,regular(await wait('COPY_FILES','STAT',()=>lstat(from,{bigint:true})))));await wait('COPY_FILES','COPY',()=>copyFile(from,to,constants.COPYFILE_EXCL));
+        const actual=await wait('COPY_FILES','FILE_VERIFY',()=>applicationFile(to,handles,{remaining:row.size,maxSize:row.size,expectedSize:row.size},dep.fileIo,diagnostic.scope('COPY_FILES')));need(actual.sha256===row.sha256&&fileIdentity(row.identity,regular(await wait('COPY_FILES','STAT',()=>lstat(from,{bigint:true})))));expected.set(name,actual);diagnostic.copied(row.size);}
       const envName='src/environments/environment.development.ts',envText=`export const environment = {\n  production: false,\n  apiUrl: '${apiOrigin}/api'\n};\n`;
       const angularName='angular.json';need(expected.has(envName)&&expected.has(angularName));
-      const configRow=expected.get(angularName),configFile=await applicationFile(path.join(directory,angularName),handles,
-        {remaining:configRow.size,maxSize:configRow.size,expectedSize:configRow.size,observed:configRow.identity,text:true},dep.fileIo);
+      const configRow=expected.get(angularName),configFile=await wait('TRANSFORM','FILE_VERIFY',()=>applicationFile(path.join(directory,angularName),handles,
+        {remaining:configRow.size,maxSize:configRow.size,expectedSize:configRow.size,observed:configRow.identity,text:true},dep.fileIo,diagnostic.scope('TRANSFORM')));
       need(configFile.sha256===configRow.sha256);const angular=JSON.parse(configFile.text);angular.cli={...angular.cli,analytics:false,cache:{...angular.cli?.cache,enabled:false}};
-      for(const [name,text] of [[envName,envText],[angularName,JSON.stringify(angular,null,2)+'\n']]){await gate();const file=path.join(directory,...name.split('/')),slot=applicationSlot(handles);
-        try{slot.handle=await open(await owned(file),'r+');need(fileIdentity(expected.get(name).identity,regular(await slot.handle.stat({bigint:true}))));await slot.handle.truncate(0);await slot.handle.writeFile(text);}
-        finally{if(slot.handle){await slot.handle.close();slot.closed=true;handles.delete(slot);slot.resolve();}}
-        const size=Buffer.byteLength(text),actual=await applicationFile(path.join(directory,...name.split('/')),handles,{remaining:size,maxSize:size,expectedSize:size},dep.fileIo);need(actual.sha256===digest(Buffer.from(text)));expected.set(name,actual);}
+      for(const [name,text] of [[envName,envText],[angularName,JSON.stringify(angular,null,2)+'\n']]){await wait('TRANSFORM','GATE',gate);const file=path.join(directory,...name.split('/')),slot=applicationSlot(handles);
+        try{slot.handle=await wait('TRANSFORM','OPEN',async()=>open(await owned(file),'r+'));need(fileIdentity(expected.get(name).identity,regular(await wait('TRANSFORM','STAT',()=>slot.handle.stat({bigint:true})))));await wait('TRANSFORM','WRITE',()=>slot.handle.truncate(0));await wait('TRANSFORM','WRITE',()=>slot.handle.writeFile(text));}
+        finally{if(slot.handle){await wait('TRANSFORM','CLOSE_FD',()=>slot.handle.close());slot.closed=true;handles.delete(slot);slot.resolve();}}
+        const size=Buffer.byteLength(text),actual=await wait('TRANSFORM','FILE_VERIFY',()=>applicationFile(path.join(directory,...name.split('/')),handles,{remaining:size,maxSize:size,expectedSize:size},dep.fileIo,diagnostic.scope('TRANSFORM')));need(actual.sha256===digest(Buffer.from(text)));expected.set(name,actual);}
       const preparedBytes=[...expected.values()].reduce((sum,row)=>sum+row.size,0);
-      const prepared=await applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,preparedBytes,expected,dep.fileIo);need(prepared.files.size===expected.size&&prepared.dirs.size===expectedDirs.size);
+      const prepared=await wait('PREPARED_VERIFY','TREE',()=>applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,preparedBytes,expected,dep.fileIo,diagnostic.scope('PREPARED_VERIFY')));need(prepared.files.size===expected.size&&prepared.dirs.size===expectedDirs.size);
       for(const name of prepared.dirs)need(expectedDirs.has(name));for(const [name,row] of prepared.files)need(expected.get(name)?.sha256===row.sha256);
       for(const [name,id]of prepared.dirIds)directoryIds.set(name,id);
-      need(sourceBefore===primaryFingerprint(await applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo))&&receiptBefore===receiptFingerprint(await dep.receipt(dep.frontend)));
+      need(sourceBefore===primaryFingerprint(await wait('SOURCE_RECHECK','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo,diagnostic.scope('SOURCE_RECHECK'))))&&receiptBefore===receiptFingerprint(await wait('RECEIPT_RECHECK','RECEIPT',()=>dep.receipt(dep.frontend))));
       need(await cfg.admitApi(apiOrigin)===true);await gate();
       const env={};for(const key of ['PATH','SystemRoot','WINDIR','COMSPEC','PATHEXT','HOME','USERPROFILE','APPDATA','LOCALAPPDATA','LANG','LC_ALL']){const actual=Object.keys(process.env).find(name=>name.toUpperCase()===key.toUpperCase());if(actual)env[key]=process.env[actual];}
       env.TEMP=env.TMP=env.TMPDIR=temp;env.NG_CLI_ANALYTICS='false';
-      workerCap=cfg.originals.startBuilder(()=>{workerAttempt=true;worker=new dep.Worker(new URL('./qa-business-browser-build.mjs',import.meta.url),{workerData:{directory,privacyBuild:true},env,execArgv:[],stdout:true,stderr:true});
+      workerCap=cfg.originals.startBuilder(()=>{workerAttempt=true;diagnostic.sync('WORKER_CREATE','CREATE',()=>{worker=new dep.Worker(new URL('./qa-business-browser-build.mjs',import.meta.url),{workerData:{directory,privacyBuild:true},env,execArgv:[],stdout:true,stderr:true});});
+        worker.on('error',error=>diagnostic.record('ERROR',error));
         try{worker.on('message',value=>{producerMessages=Math.min(2,producerMessages+1);try{need(producerMessages===1);producer=producerState(value);}catch{fail('PRODUCER');}});
           if(closing&&!stopSent){stopSent=true;worker.postMessage('STOP');}}catch{fail('OBSERVER');}return worker;});
-      await workerCap.ready;if(closing&&worker&&!stopSent&&!workerCap.summary().exited){stopSent=true;worker.postMessage('STOP');}await workerCap.settlement;
+      await wait('WORKER_READY','READY',()=>workerCap.ready);if(closing&&worker&&!stopSent&&!workerCap.summary().exited){stopSent=true;worker.postMessage('STOP');}await wait('WORKER_SETTLEMENT','SETTLE',()=>workerCap.settlement);
       const source=workerCap.summary();need(source.sourceComplete&&source.exitCode===0&&source.exited&&source.stdoutEof&&source.stderrEof&&producerMessages===1&&producer&&code==='OK'&&!closing);
       for(const row of producer.rows){need(!expected.has(row.path));expected.set(row.path,{size:row.size,sha256:row.sha256});const parts=row.path.split('/');for(let i=1;i<parts.length;i++)expectedDirs.add(parts.slice(0,i).join('/'));}
       need(await cfg.admitApi(apiOrigin)===true);await gate();need(await verifyTree());need(!closing&&code==='OK');servable=true;return true;
-    }catch{fail('BUILD');throw invalid('PRIVACY_APPLICATION_INVALID');}})();void building.catch(()=>{});return building;
+    }catch(error){diagnostic.record('ERROR',error);fail('BUILD');throw invalid('PRIVACY_APPLICATION_INVALID');}})();void building.catch(()=>{});return building;
   };
   // This expectation comes ONLY from the producer row already verified by this same owner.
   const probeIndex=()=>indexProbeWork??=(async()=>{
@@ -549,13 +580,14 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
       await gate();need(servable&&verified&&producer&&await verifyTree());
       need(await cfg.admitApi(boundApiOrigin)===true);await gate();
       const row=expected.get('dist/browser/index.html');need(row&&row.identity&&row.size<=33554432&&/^[a-f0-9]{64}$/.test(row.sha256));
-      await probeOne('GET',row);await Promise.all([...tasks]);await gate();need(await cfg.admitApi(boundApiOrigin)===true);
-      await probeOne('HEAD',row);await Promise.all([...tasks]);await gate();need(await cfg.admitApi(boundApiOrigin)===true&&await verifyTree());
+      await wait('PROBE_GET','HTTP',()=>probeOne('GET',row));await Promise.all([...tasks]);await gate();need(await cfg.admitApi(boundApiOrigin)===true);
+      await wait('PROBE_HEAD','HTTP',()=>probeOne('HEAD',row));await Promise.all([...tasks]);await gate();need(await cfg.admitApi(boundApiOrigin)===true&&await verifyTree());
       need(!closing&&code==='OK');indexProbed=true;
       return Object.freeze({schema:1,scope:'OWN_INDEX_GET_HEAD_ONLY',size:row.size,sha256:row.sha256});
-    }catch{fail('HTTP_PROBE');throw invalid('PRIVACY_APPLICATION_INVALID');}
+    }catch(error){diagnostic.record('ERROR',error);fail('HTTP_PROBE');throw invalid('PRIVACY_APPLICATION_INVALID');}
   })();
   const closeActual=()=>closeWork??=(async()=>{
+    if(building&&!servable)diagnostic.record('CLOSE_REQUESTED');
     closing=true;servable=false;
     const stopWorker=()=>{try{if(worker&&!stopSent&&!workerCap?.summary().exited){stopSent=true;worker.postMessage('STOP');}}catch{fail('STOP');}};stopWorker();
     const stopHttp=()=>{for(const probe of indexProbes)for(const resource of [probe.request,probe.socket])try{resource?.destroy();}catch{fail('HTTP_CLOSE');}
@@ -569,7 +601,8 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
   })();
   const summary=()=>Object.freeze({schema:1,scope:'OWN_FRONTEND_INFRA_NOT_E2B',code,ready:listenDone&&!closing&&!serverClosed&&code==='OK',servable,created,closed:closed&&handles.size===0&&streams.size===0&&sockets.size===0&&tasks.size===0,verified,
     buildAttempted:!!building,workerAttempted:workerAttempt,producerMessages,copiedFiles:copy?.files.size??0,outputFiles:producer?.rows.length??0,requests,openFiles:handles.size,openStreams:streams.size,openSockets:sockets.size,
-    ...(httpFailure?{httpDiagnostic:Object.freeze({schema:1,stage:httpFailure.stage,errorCode:httpFailure.errorCode,...httpFailure.state})}:{})});
+    ...(httpFailure?{httpDiagnostic:Object.freeze({schema:1,stage:httpFailure.stage,errorCode:httpFailure.errorCode,...httpFailure.state})}:{}),
+    ...(diagnostic.snapshot()?{applicationDiagnostic:diagnostic.snapshot()}:{})});
   const close=()=>{const actual=closeActual();return closeView??=observe(actual).then(async()=>{if(copy&&producer){
       // closeWork is settled now; readonly verification will not recursively wait on itself.
       await verifyTree();}return summary();},()=>{fail('CLOSE_TIMEOUT');return summary();});};
@@ -624,6 +657,7 @@ function createPrivacyBrowserSetupInternal(options,dependencies,buildInputs) {
       applicationClosed:!!a?.closed,channelClosed:!!c?.socketClosed,channelEof:!!c?.peerEnded,channelFinished:!!c?.writeFinished,
       channelSourceClosed:!!c?.source&&c.source.ended===true&&c.source.failed===false&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead,
       closed,phaseObserved:r?.code==='OK'&&r.phase==='TOKENS'&&r.inputs===3&&!r.pending,
+      ...(a?.applicationDiagnostic?{applicationDiagnostic:a.applicationDiagnostic}:{}),
     });}return Object.freeze({schema:1,scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',caseId:'AUTH_MAIL',stage:'FLOW_NOT_IMPLEMENTED',passed:false,code,
     setupObserved,standbyObserved:standby===2,applicationClosed:!!app?.summary().closed,channelClosed:!!c?.socketClosed,channelEof:!!c?.peerEnded,channelFinished:!!c?.writeFinished,
     closed,controlPassed:code==='OK'&&setupObserved&&standby===2&&closed&&!!c?.peerEnded&&!!c?.writeFinished&&!c.hadError&&!!c.source&&!c.source.failed
