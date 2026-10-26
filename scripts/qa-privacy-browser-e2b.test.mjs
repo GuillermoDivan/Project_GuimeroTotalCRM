@@ -210,14 +210,21 @@ async function withPeer(mode, action) {
   const stats = { registrations: 0, terminals: 0, auth: 0, listenerClosed: false, registered: registered.promise };
   const server = net.createServer({ allowHalfOpen: true }, peer => {
     peers.add(peer); joins.push(new Promise(resolve => peer.once('close', () => { closed.add(peer); resolve(); })));
-    peer.on('error', () => {}); peer.on('end', () => { if (mode !== 'no-terminal-eof' && !peer.writableEnded) peer.end(); });
+    peer.on('error', () => {}); peer.on('end', () => { if (!['no-terminal-eof','setup-no-eof'].includes(mode) && !peer.writableEnded) peer.end(); });
     if (mode === 'reset') { peer.destroy(); return; }
     const frames = privateFrames(peer), counts = Object.fromEntries(keys.map(key => [key, 0]));
     jobs.push((async () => {
       for (;;) {
         const request = await frames.next(500);
         assert.ok(Object.keys(binding()).every(key => request[key] === binding()[key]), 'NODE_PEER_BINDING_MISMATCH');
-        if (Object.keys(request).length === 5) { stats.auth++; await frames.send({ schema: 1, ok: true }); continue; }
+        if (Object.keys(request).length === 5) { stats.auth++;
+          if(mode.startsWith('setup-')){
+            await frames.send({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',apiOrigin:'http://127.0.0.1:45124'});
+            if(mode==='setup-partial')peer.write(Buffer.from([0,0]));
+            return; // Explicit Node peer emulating PF01, NOT a Java fixture or E2-B.
+          }
+          await frames.send({ schema: 1, ok: true }); continue;
+        }
         if (request.op === 'register-known') {
           stats.registrations++; registered.resolve(); counts[request.kind]++;
           if (mode === 'unexpected-eof') { peer.end(); return; }
@@ -1078,6 +1085,7 @@ function setupReferences(runId,originals){const peer=deferred(),bootstrap=deferr
   const deliver=extra=>peer.resolve({schema:1,run:runId,operation:options.operation,nodeResource:options.nodeResource,jvmResource:options.jvmResource,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',port:45123,session:'44444444-4444-4444-8444-444444444444',...extra});
   const channel=answer=>cfg=>{state.channels++;assert.ok(cfg.binding.resource===options.jvmResource&&cfg.binding.resource!==options.nodeResource&&cfg.binding.nonce.length===43,'SETUP_BINDING_NAMESPACE');
     return {ready:Promise.resolve(),wire:()=>({send:async value=>{state.auth++;assert.ok(Object.keys(value).length===5&&value.nonce===cfg.binding.nonce,'SETUP_AUTH_NOT_FIVE');},next:async()=>answer}),
+      endIncomplete:async()=>{}, // Fake intentionally does NOT assert physical EOF; the previous negative oracle stays unchanged.
       close:async()=>{state.channelClosed=true;},summary:()=>({socketClosed:state.channelClosed,peerEnded:false,writeFinished:state.channelClosed})};};
   return {options,state,peer,bootstrap:bootstrap.promise,deliver,channel};
 }
@@ -1129,4 +1137,65 @@ test('AR74-F2 actual entry poller has ONE pending read/callback across repeated 
   const failing=watchPrivacySetupControl({stopped:()=>lateError.promise,bootstrapAllowed:async()=>true},async()=>{lateActions++;},{schedule,cancel});
   const faultTick=task;task=null;faultTick();const sealed=failing.close();lateError.reject(new Error('SETUP_FAKE_READ_FAILURE'));await sealed;
   assert.ok(failing.summary().readFailed&&failing.summary().sealed&&!failing.summary().pending&&lateActions===0,'SETUP_SEAL_ERASED_IO_FAILURE_OR_REGRANTED_AUTHORITY');
+});
+
+test('PF01 setup half-close observes real Node TCP FIN EOF and close without browser terminal ACK or full completion',async()=>{
+  await withPeer('setup-normal',async({open,stats})=>{
+    let browserChecks=0;const channel=open({afterBrowserClosed:async()=>{browserChecks++;return false;}});await channel.ready;
+    await channel.wire().send(binding());const reply=await channel.wire().next(5000);
+    assert.ok(reply.stage==='BOOTSTRAP_ONLY','SETUP_TCP_SINGLE_REPLY');
+    const first=channel.endIncomplete();assert.ok(first===channel.endIncomplete(),'SETUP_EOF_NOT_IDEMPOTENT');await first;
+    const s=channel.summary();assert.ok(s.peerEnded&&s.writeFinished&&s.socketClosed&&!s.hadError&&s.source.ended&&!s.source.failed
+      &&s.source.queuedCount===0&&s.source.bufferedBytes===0&&!s.source.pendingRead&&!s.terminalAck&&!s.complete&&s.code==='CLOSED_EARLY'
+      &&s.phase==='CLOSED_INCOMPLETE'&&stats.auth===1&&stats.terminals===0&&stats.registrations===0&&browserChecks===0,'SETUP_EOF_FABRICATED_FLOW_COMPLETION');
+    await channel.close();assert.ok(!channel.summary().complete&&!channel.summary().terminalAck,'SETUP_CLEANUP_UPGRADED_TO_BROWSER_PASS');
+  });
+});
+test('PF01 setup partial frame missing peer FIN and pending transaction reject without manufacturing EOF or terminal ACK',async()=>{
+  for(const mode of ['setup-partial','setup-no-eof'])await withPeer(mode,async({open,stats})=>{
+    const channel=open();await channel.ready;await channel.wire().send(binding());
+    if(mode==='setup-partial'){
+      // A full reply can resolve before a later TCP data event carries the partial prefix.
+      // Both read outcomes are valid; rejection is mandatory AFTER that actual prefix is observed.
+      try{await channel.wire().next(5000);}catch(error){assert.ok(fixed(error,'PRIVACY_BROWSER_CHANNEL_INVALID'),'SETUP_PARTIAL_READ_ERROR_NOT_FIXED');}
+      const deadline=performance.now()+1000;
+      while(channel.summary().code==='OK'&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,5));
+      const observed=channel.summary();assert.ok(observed.source?.bufferedBytes===2&&observed.code!=='OK','SETUP_PARTIAL_PREFIX_NOT_OBSERVED');
+    }else await channel.wire().next(5000);
+    await channelRejected(()=>channel.endIncomplete());const s=channel.summary();
+    assert.ok(!s.complete&&!s.terminalAck&&stats.terminals===0&&(mode!=='setup-no-eof'||!s.peerEnded),'SETUP_UNOBSERVED_EOF_ACCEPTED');
+  });
+  await withPeer('setup-normal',async({open,stats})=>{
+    const channel=open();await channel.ready;await channel.wire().send(binding());
+    await channelRejected(()=>channel.endIncomplete());assert.ok(!channel.summary().complete&&!channel.summary().terminalAck&&stats.terminals===0,'SETUP_PENDING_TRANSACTION_BYPASSED');
+  });
+});
+
+test('PF01 setup composes actual Node standby HTTP and TCP EOF with explicit fake control refs and never builds or passes AUTH_MAIL',async()=>{
+  await withApplicationFixture('normal',async({runId,originals,apiOrigin})=>{
+    const refs=setupReferences(runId,originals),peers=new Set(),closed=[],jobs=[];let auth=0,unexpected=false,cap;
+    const session='44444444-4444-4444-8444-444444444444';
+    const server=net.createServer({allowHalfOpen:true},peer=>{
+      peers.add(peer);closed.push(new Promise(resolve=>peer.once('close',resolve)));peer.on('error',()=>{});
+      peer.on('end',()=>{if(!peer.writableEnded)peer.end();});const frames=privateFrames(peer);
+      jobs.push((async()=>{
+        const frame=await frames.next(1000),expected={run:runId,operation:refs.options.operation,resource:refs.options.jvmResource,session,nonce:cap.nonceRef()};
+        assert.ok(Object.keys(frame).length===5&&Object.keys(expected).every(key=>frame[key]===expected[key]),'SETUP_NODE_PEER_AUTH');auth++;
+        await frames.send({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',apiOrigin});
+      })().catch(()=>{unexpected=true;peer.destroy();}));
+    });
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+    try{
+      cap=createPrivacyBrowserSetup(refs.options);await cap.ready;const boot=await refs.bootstrap;
+      assert.ok((await applicationGet(boot.origin)).status===503,'SETUP_COMPOSED_STANDBY_MISSING');
+      refs.deliver({port:server.address().port,session});const result=await cap.done;
+      assert.ok(result.setupObserved&&result.standbyObserved&&result.applicationClosed&&result.channelClosed&&result.channelEof&&result.channelFinished&&result.closed
+        &&result.controlPassed&&result.expectedIncomplete&&!result.passed&&result.code==='OK'&&result.stage==='FLOW_NOT_IMPLEMENTED'
+        &&auth===1&&!unexpected&&!originals.summary().builderAttempted,'SETUP_COMPOSITION_FABRICATED_FLOW_OR_CLOSURE');
+    }finally{
+      refs.deliver();await cap?.close();for(const peer of peers)if(!peer.destroyed)peer.destroy();await Promise.all(closed);await Promise.all(jobs);
+      await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+      assert.ok(!server.listening&&!unexpected,'SETUP_NODE_PEER_NOT_CLOSED');
+    }
+  });
 });

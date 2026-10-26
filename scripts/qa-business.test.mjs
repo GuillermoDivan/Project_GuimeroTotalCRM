@@ -129,7 +129,7 @@ test('Java literal bindings equal Node and JSON; technical selector is separate 
   assert.equal(rows.some(row => row.className.endsWith('BusinessApiContractTest')), false);
 });
 test('native case inventories and deadlines are closed and cancellation is not business success', () => {
-  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control','privacy-browser-ready-control']);
+  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control','privacy-browser-ready-control','privacy-browser-auth-mail']);
   assert.deepEqual(businessNativeSelections['fixture-controls'].ids, ['BC01', 'BC02', 'BC03', 'BC05','BC07','BC08']);
   assert.deepEqual(businessNativeSelections['fixture-restart-stop-control'].ids, ['BC06']);
   assert.deepEqual(businessNativeSelections['business-api'].ids, ['BA01', 'BA02', 'BA03']);
@@ -142,7 +142,9 @@ test('native case inventories and deadlines are closed and cancellation is not b
       resourcesClosed: true, captureSafe: true, cancelled: selection.cancellation, stage: 'ASSERTION',
       expectedStatus: 0, observedStatus: 0, failureCode: 'NONE', failureLine: 0, failureCategory: 0, failureType: 'NONE', failureBean: 'NONE',
       cases: Object.fromEntries(selection.ids.map(id => [id, 'PASS'])), passed: !selection.cancellation,
-      ...(selector==='privacy-browser-ready-control'?{scope:'PRIVACY_BACKEND_BROKER_READY_NOT_E2B',privacyReady:{manualHttp:2,fixtureHttp:0,nodeRequests:0,registered:6,graphObserved:true,originClosed:true,brokerClosed:true,backendClosed:true}}:{}) };
+      ...(selector==='privacy-browser-ready-control'?{scope:'PRIVACY_BACKEND_BROKER_READY_NOT_E2B',privacyReady:{manualHttp:2,fixtureHttp:0,nodeRequests:0,registered:6,graphObserved:true,originClosed:true,brokerClosed:true,backendClosed:true}}:{}),
+      ...(selector==='privacy-browser-auth-mail'?{scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',stage:'FLOW_NOT_IMPLEMENTED',bootstrapStage:'ASSERTION',passed:false,controlPassed:true,expectedIncomplete:true,
+        privacySetup:{functionalRegistrations:0,setupObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}}:{}) };
     assert.equal(summaryShape(summary, selector), true);
     for (const ids of [[], [...selection.ids, 'FOREIGN'], selection.ids.slice(1), ['BA99'], [...selection.ids].reverse()]) {
       if (ids.join() === selection.ids.join()) continue;
@@ -163,4 +165,20 @@ test('privacy readiness is one PF00 infrastructure method, not a business/browse
   const runtime=await readFile(path.join(root,'scripts/qa-business-runtime.mjs'),'utf8');
   assert.ok(runtime.includes('await owner.acquire(open, file)')&&runtime.includes('value.reservation?.removalVerified === true')
     &&runtime.includes('release: privacyReady ? () => release(evidence) : release')&&runtime.includes('dependencies.length !== 151'));
+});
+
+test('PF01 programmatic setup schema stays incomplete and rejects foreign fields statuses registrations or flow PASS',async()=>{
+  const selector='privacy-browser-auth-mail',base={schema:1,selector,tests:1,failed:0,skipped:0,complete:true,resourcesClosed:true,captureSafe:true,cancelled:false,
+    stage:'FLOW_NOT_IMPLEMENTED',bootstrapStage:'ASSERTION',expectedStatus:0,observedStatus:0,failureCode:'NONE',failureLine:0,failureCategory:0,failureType:'NONE',failureBean:'NONE',
+    cases:{PF01:'PASS'},passed:false,scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',controlPassed:true,expectedIncomplete:true,
+    privacySetup:{functionalRegistrations:0,setupObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}};
+  assert.ok(summaryShape(base,selector),'SETUP_SCHEMA_REJECTED');
+  for(const delta of [{passed:true},{scope:'REAL_CHROMIUM_API_MYSQL_SMTP_NOT_MOCK_OR_H2'},{stage:'ASSERTION'},{bootstrapStage:'arbitrary'},{controlPassed:1},
+    {nonce:'not-allowed'},{cases:{PF00:'PASS'}},{privacySetup:{...base.privacySetup,functionalRegistrations:1}},
+    {privacySetup:{...base.privacySetup,peerEof:'true'}},{privacySetup:{...base.privacySetup,apiOrigin:'not-allowed'}}])
+    assert.ok(!summaryShape({...base,...delta},selector),'SETUP_SCHEMA_ACCEPTED_FOREIGN_DATA');
+  assert.ok(!summaryShape(base,'privacy-browser-ready-control'),'SETUP_REUSED_PF00_SCHEMA');
+  for(const command of [selector,'privacy-browser-setup'])assert.throws(()=>options([command]));
+  const launcher=await readFile(path.join(root,'backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java'),'utf8');
+  assert.ok(launcher.includes('new Selection("PF01",PrivacyBrowserFixtureIT.class.getName(),"nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal")'),'SETUP_JAVA_LITERAL_CHANGED');
 });

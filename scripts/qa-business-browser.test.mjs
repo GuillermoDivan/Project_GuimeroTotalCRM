@@ -5,10 +5,11 @@ import {PassThrough} from 'node:stream';
 import {businessBrowserCases,privateFrames,privateMessages,browserOutcomeAccepted,startPrivacyBrowserE2BChild,privacySetupEnd,privacySetupBootstrap,privacySetupJvmBinding} from './qa-business-browser-child.mjs';
 import {DirectResources} from './qa-process-effects.mjs';
 import {EventEmitter} from 'node:events';
+import net from 'node:net';
 import {mkdir,lstat,open,rm} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import path from 'node:path';
-import {root,owned} from './qa-runtime.mjs';
+import {root,owned,environment} from './qa-runtime.mjs';
 
 test('browser case inventory remains six closed identities, not legacy mock or H2 selections',()=>{
   assert.deepEqual(businessBrowserCases,['B1','B2','B3','B4','B5','B6']);assert.ok(Object.isFrozen(businessBrowserCases));
@@ -75,5 +76,49 @@ test('AR74-F1 genuine DirectResources FD disposed or CLOSED-before-exit rejects 
     for(const cap of controller.capabilities())await controller.dispose(cap);
     for(const handle of handles){let closed=false;try{await handle.stat();}catch(error){closed=error.code==='EBADF';}assert.ok(closed,'SETUP_FIXTURE_FD_NOT_CLOSED');}
     const current=await lstat(directory);assert.ok(current.dev===identity.dev&&current.ino===identity.ino&&!current.isSymbolicLink(),'SETUP_FD_FIXTURE_IDENTITY');await rm(directory,{recursive:true,force:false});
+  }
+});
+
+test('PF01 wrapper owns a REAL Node child IPC FD and EOF while the JVM record and TCP protocol peer are explicit Node fakes',async()=>{
+  // This is NOT the runtime parent, a JVM process, Spring, MySQL, SMTP or E2-B.
+  const base=path.join(root,'reports','privacy-browser');await mkdir(base,{recursive:true});
+  const run=new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),directory=path.join(base,run);await mkdir(directory);
+  const identity=await lstat(directory),handles=[],peers=new Set(),peerCloses=[],jobs=[];
+  const controller=new DirectResources({runId:run,guard:owned,checkoutRoot:root,paused:()=>false,openFile:async(...args)=>{const handle=await open(...args);handles.push(handle);return handle;}});
+  const operation=randomUUID(),session=randomUUID();let node,jvm,bootstrap,jvmRoot,jvmDone,auth=0,peerFailed=false;
+  const server=net.createServer({allowHalfOpen:true},peer=>{
+    peers.add(peer);peerCloses.push(new Promise(resolve=>peer.once('close',resolve)));peer.on('error',()=>{});
+    peer.on('end',()=>{if(!peer.writableEnded)peer.end();});const frames=privateFrames(peer);
+    jobs.push((async()=>{
+      const frame=await frames.next(1000),expected={run,operation,resource:controller.binding(jvm).CRM_QA_CONTROL_RESOURCE,session,nonce:bootstrap.nonce};
+      assert.ok(Object.keys(frame).length===5&&Object.keys(expected).every(key=>frame[key]===expected[key]),'SETUP_WRAPPER_PEER_AUTH');auth++;
+      // Only a typed setup reply: no API operation is attempted and no Java ownership is asserted.
+      await frames.send({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',apiOrigin:bootstrap.origin});
+    })().catch(()=>{peerFailed=true;peer.destroy();}));
+  });
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  try{
+    jvm=await controller.prepare(path.join(directory,'jvm-fake-control.ctl'));
+    node=startPrivacyBrowserE2BChild({controller,directory,env:environment(undefined,run),run,operation,jvmCapability:jvm});bootstrap=await node.ready;
+    assert.ok(bootstrap.nodeResource!==bootstrap.jvmResource&&bootstrap.jvmResource===controller.binding(jvm).CRM_QA_CONTROL_RESOURCE,'SETUP_WRAPPER_RESOURCE_ALIAS');
+    jvmRoot=new EventEmitter();jvmRoot.pid=98765; // Fake process only, never an OS PID to signal/discover.
+    jvmDone=(await controller.launch(jvm,()=>jvmRoot)).done;jvmRoot.emit('spawn');const binding=controller.binding(jvm);
+    assert.ok(controller.acknowledge(jvm,`CRM_QA_CONTROL run=${run} resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=${jvmRoot.pid} phase=BOUND`),'SETUP_WRAPPER_FAKE_BOUND');
+    await node.handoffPeer({run,operation,resource:binding.CRM_QA_CONTROL_RESOURCE,port:server.address().port,session},jvm);
+    const result=await node.done,row=controller.summary().resources.find(value=>value.resourceId===bootstrap.nodeResource);
+    assert.ok(result.controlPassed&&result.transportVerified&&!result.passed&&result.exit.code===0&&result.exit.signal===null&&result.summary.sourceSafe&&result.summary.fdClosed
+      &&result.summary.channelEof&&result.summary.channelFinished&&result.summary.closed&&row.verified&&row.bindings===1&&row.closures===1&&row.exited&&row.streamClosed
+      &&row.pid!==98765&&auth===1&&!peerFailed,'SETUP_WRAPPER_NATIVE_NODE_NOT_CLOSED_OR_FABRICATED_PASS');
+    await node.dispose();assert.ok(controller.summary().resources.find(value=>value.resourceId===bootstrap.nodeResource).disposed,'SETUP_WRAPPER_NODE_FD_NOT_DISPOSED');
+  }finally{
+    await node?.close();await node?.dispose();
+    if(jvmRoot){const binding=controller.binding(jvm);controller.acknowledge(jvm,`CRM_QA_CONTROL run=${run} resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=${jvmRoot.pid} phase=CLOSED`);
+      jvmRoot.emit('exit',0,null);jvmRoot.emit('close',0,null);await jvmDone;}
+    for(const capability of controller.capabilities())await controller.dispose(capability);
+    for(const peer of peers)if(!peer.destroyed)peer.destroy();await Promise.all(peerCloses);await Promise.all(jobs);
+    await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+    for(const handle of handles){let closed=false;try{await handle.stat();}catch(error){closed=error.code==='EBADF';}assert.ok(closed,'SETUP_WRAPPER_FIXTURE_FD_STILL_OPEN');}
+    const current=await lstat(directory);assert.ok(current.dev===identity.dev&&current.ino===identity.ino&&!current.isSymbolicLink()&&!server.listening&&!peerFailed,'SETUP_WRAPPER_FIXTURE_CLEANUP');
+    await rm(directory,{recursive:true,force:false});
   }
 });

@@ -127,7 +127,7 @@ export function openPrivacyBrowserChannel(options, dependencies = {}) {
   } catch { throw invalid('PRIVACY_BROWSER_CHANNEL_ADMISSION'); }
   let socket, frames, attempted = false, connected = false, writeFinished = false, peerEnded = false, socketClosed = false, hadError = false;
   let code = 'OK', phase = 'CONNECTING', transaction = false, reading = false, terminalReading = false, terminalFrame = false, terminalAck = false;
-  let finishWork, closeWork, finishDeadline, connectDeadline, resolveConnect, resolveClose;
+  let finishWork, incompleteWork, closeWork, finishDeadline, connectDeadline, resolveConnect, resolveClose;
   const connect = new Promise(resolve => { resolveConnect = resolve; }), physicalClose = new Promise(resolve => { resolveClose = resolve; });
   const fail = value => { if (code === 'OK') code = value; };
   const need = condition => { if (!condition) throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); };
@@ -182,9 +182,9 @@ export function openPrivacyBrowserChannel(options, dependencies = {}) {
       listen('error', () => { hadError = true; resolveConnect(); stopOnFailure('SOCKET_ERROR'); });
       listen('connect', () => { connected = true; resolveConnect(); });
       listen('finish', () => { writeFinished = true; });
-      listen('end', () => { peerEnded = true; if (!terminalAck && !(phase === 'FINISHING' && terminalFrame)) stopOnFailure('UNEXPECTED_EOF'); });
+      listen('end', () => { peerEnded = true; if (!terminalAck && phase !== 'ENDING_INCOMPLETE' && !(phase === 'FINISHING' && terminalFrame)) stopOnFailure('UNEXPECTED_EOF'); });
       listen('close', error => { socketClosed = true; hadError ||= error === true; resolveConnect(); resolveClose();
-        if (!terminalAck && !(phase === 'FINISHING' && terminalFrame)) fail('UNEXPECTED_CLOSE'); });
+        if (!terminalAck && phase !== 'ENDING_INCOMPLETE' && !(phase === 'FINISHING' && terminalFrame)) fail('UNEXPECTED_CLOSE'); });
       try { frames = privateFrames(socket); } catch { fail('OBSERVER'); } // Partial framer prefix never escapes to rollback/detach.
       listen('data', inspect); // Registered AFTER framer: inspect its actual bounded queue/buffer, not another parser.
       need(code === 'OK'); await observe(connect, deadline); need(code === 'OK' && connected && !socketClosed);
@@ -235,11 +235,24 @@ export function openPrivacyBrowserChannel(options, dependencies = {}) {
       need(complete()); phase = 'CLOSED';
     } catch { fail('FINISH'); transaction = reading = terminalReading = false; await close(); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
   })();
+  // Setup-only EOF is NOT the browser-closed protocol. Observe both FINs and the real framer EOF
+  // before cleanup may destroy the socket; never manufacture terminalAck/complete from this path.
+  const endIncomplete = () => incompleteWork ??= (async () => {
+    const deadline = performance.now() + cfg.observationMs;
+    try {
+      need(phase === 'OPEN' && !transaction && !reading && healthy() && cleanSource(false));
+      phase = 'ENDING_INCOMPLETE';
+      socket.end();
+      if (!socketClosed) await observe(physicalClose, deadline);
+      need(code === 'OK' && connected && writeFinished && peerEnded && socketClosed && !hadError && cleanSource(true));
+      fail('CLOSED_EARLY'); phase = 'CLOSED_INCOMPLETE';
+    } catch { fail('INCOMPLETE_EOF'); await close(); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
+  })();
   const capability = {};
   Object.defineProperties(capability, { ready: { value: ready }, wire: { value: () => {
     try { need(phase === 'OPEN' && healthy()); return facade; } catch { stopOnFailure('TRANSACTION'); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
   } },
-    finish: { value: finish }, close: { value: close }, summary: { value: summary } });
+    finish: { value: finish }, endIncomplete: { value: endIncomplete }, close: { value: close }, summary: { value: summary } });
   return Object.freeze(capability); // JSON {}; ready is actual TCP connect only. No Java handler/fixture implemented here.
 }
 
@@ -535,6 +548,7 @@ export function createPrivacyBrowserSetup(options,dependencies={}) {
     need(answer.schema===1&&answer.ok===true&&answer.caseId==='AUTH_MAIL'&&answer.stage==='BOOTSTRAP_ONLY');setupOrigin(answer.apiOrigin);need(await active());
     // Authority for this API reply is the live FD chain + admitted JVM broker + nonce binding, not the URI regex alone.
     await dep.probe(app.origin(),probes);standby++;setupObserved=true;
+    await channel.endIncomplete(); // No terminal browser frame or ACK; PF01 expects genuine EOF after setup.
   }catch{if(code==='OK')code='SETUP';}finally{await close();}return summary();},async()=>{code='BOOTSTRAP';await close();return summary();});
   const cap={};Object.defineProperties(cap,{ready:{value:ready},done:{value:work},close:{value:close},summary:{value:summary},nonceRef:{value:()=>nonce}});return Object.freeze(cap);
 }
