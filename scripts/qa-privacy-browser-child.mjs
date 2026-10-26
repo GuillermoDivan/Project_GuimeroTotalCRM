@@ -44,6 +44,18 @@ export function createPrivacyBrowserOriginals() {
   const builderSettled = () => !!builder?.worker && builder.installed && builder.exited && builder.eof.stdout && builder.eof.stderr;
   const builderComplete = () => builderSettled() && builder.code === 'OK' && builder.exitCode === 0 && builder.capture.verified();
   const captures = () => { const sources = browserAttempted ? [wrapper, browser] : [wrapper]; if (builder?.attempted) sources.push(builder.capture); return sources; };
+  const checkValues = valuesForCheck => {
+    try {
+      const sources = captures();
+      if (failed || builder && !builderComplete() || sources.some(source => !source.verified())) throw new Error();
+      const values = valuesForCheck(); let leak = false;
+      for (const source of sources) for (const channel of ['stdout', 'stderr']) {
+        const text = source.text(channel);
+        for (const value of values) for (const variant of knownSecretVariants(value)) if (text.includes(variant)) leak = true;
+      }
+      if (leak) throw new Error(); return true;
+    } catch { invalidate(); return false; }
+  };
   const builderSummary = () => Object.freeze({ scope: 'OWN_BUILDER_STDIO_ONLY', code: builder.code, attempted: builder.attempted,
     handleObserved: !!builder.worker, creationUnknown: builder.attempted && !builder.worker, notCreated: builder.notCreated,
     exited: builder.exited, exitCode: builder.exitCode, stdoutEof: builder.eof.stdout, stderrEof: builder.eof.stderr,
@@ -109,20 +121,12 @@ export function createPrivacyBrowserOriginals() {
         if (unsafe) throw new Error(); return true;
       } catch { invalidate(); return false; }
     },
-    check: nonce => {
-      try {
-        const sources = captures();
-        if (failed || builder && !builderComplete() || sources.some(source => !source.verified())) throw new Error();
-        const values = nonce === undefined ? [] : [nonce, ...Object.values(privacyBrowserCanaries(nonce))];
-        let leak = false;
-        for (const source of sources) for (const channel of ['stdout', 'stderr']) {
-          const text = source.text(channel);
-          for (const value of values) for (const variant of knownSecretVariants(value)) if (text.includes(variant)) leak = true;
-        }
-        if (leak) throw new Error();
-        return true;
-      } catch { invalidate(); return false; } // Swallowed producer errors or a later check can NEVER bless a retained prefix.
-    } });
+    check: nonce => checkValues(() => nonce === undefined ? [] : [nonce, ...Object.values(privacyBrowserCanaries(nonce))]),
+    // Source-fixed private bootstrap43 discriminant, NOT a C3 registry matcher or six generated canaries.
+    checkBootstrapNonce: nonce => checkValues(() => {
+      if (typeof nonce !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(nonce)) throw new Error();
+      return [nonce];
+    }) });
 }
 
 export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, runtimeProcess, capture, executable, syncExports = syncBuiltinESMExports }) {

@@ -115,10 +115,10 @@ class PrivacyBrowserProtocolTest {
 
     @Test void pureSelectorHasOnlyLiteralProtocolMethods() throws Exception {
         var entries = PrivacyTestLauncher.manifest("browser-protocol");
-        require(entries.size() == 8 && entries.stream().map(PrivacyTestLauncher.Selection::id).toList().equals(List.of("PB00","PB01","PB02","PB03","PB04","PB05","PB06","PB07")));
+        require(entries.size() == 10 && entries.stream().map(PrivacyTestLauncher.Selection::id).toList().equals(List.of("PB00","PB01","PB02","PB03","PB04","PB05","PB06","PB07","PB08","PB09")));
         require(entries.getFirst().className().equals(BusinessBrowserProtocolTest.class.getName())
                 && entries.getFirst().method().equals("privateFramesRejectForeignIdentityNonceOperationsLimitsAndPartialData")
-                && entries.subList(1,8).stream().allMatch(entry -> entry.className().equals(PrivacyBrowserProtocolTest.class.getName())));
+                && entries.subList(1,10).stream().allMatch(entry -> entry.className().equals(PrivacyBrowserProtocolTest.class.getName())));
         require(entries.get(6).method().equals("setupBootstrapHasDistinctResourcesStrictTypesAndNoFreeOriginAuthority")
                 && entries.get(7).method().equals("setupReplyIsSingleAndOnlyAuthenticatedBootstrapEofIsExpectedIncomplete"));
     }
@@ -158,5 +158,61 @@ class PrivacyBrowserProtocolTest {
             }catch(IllegalStateException failure){failed=true;}require(failed&&!rejected.observedIncomplete());
             failed=false;try{rejected.expectedEof(null);}catch(IllegalStateException failure){failed=true;}require(failed); // Sticky, no late EOF forgiveness.
         }
+    }
+    private static Map<String,Object> buildAuth() {
+        var b=binding();return Map.of("run",b.run(),"resource",b.resource(),"operation",b.operation(),"session",b.session(),"nonce",b.nonce());
+    }
+    private static Map<String,Object> milestone() {
+        var frame=new LinkedHashMap<String,Object>(buildAuth());frame.put("op","inputs-complete");frame.put("caseId","AUTH_MAIL");return frame;
+    }
+    private static PrivacyBrowserFixtureIT.BuildInputExchange buildExchange(PrivacyCanaries registry) {
+        var exchange=new PrivacyBrowserFixtureIT.BuildInputExchange(binding(),registry,"http://127.0.0.1:45124");
+        exchange.authenticate(JSON.valueToTree(buildAuth()));return exchange;
+    }
+    private static Map<String,Object> buildDispatch(PrivacyBrowserFixtureIT.BuildInputExchange exchange,Map<String,Object> frame) throws Exception {
+        var output=new ByteArrayOutputStream();write(output,frame);return exchange.dispatch(read(new ByteArrayInputStream(output.toByteArray()),null));
+    }
+    private static void threeInputs(PrivacyBrowserFixtureIT.BuildInputExchange exchange) throws Exception {
+        int seq=0;for(var kind:List.of(Kind.EMAIL,Kind.PASSWORD,Kind.BODY))buildDispatch(exchange,frame(++seq,kind,"build-private-input-"+kind.name()));
+    }
+    @Test void buildInputBridgeAcceptsOnlyThreeOrderedInputsAndOneAuthenticatedMilestone() throws Exception {
+        var registry=new PrivacyCanaries();var exchange=buildExchange(registry);int seq=0;
+        for(var kind:List.of(Kind.EMAIL,Kind.PASSWORD,Kind.BODY)) {
+            String value="build-private-input-"+kind.name();var ack=buildDispatch(exchange,frame(++seq,kind,value));
+            require(ack.keySet().equals(Set.of("schema","ok","seq","kind","counts"))&&ack.get("seq").equals(seq)
+                    &&ack.get("kind").equals(kind.name())&&!JSON.writeValueAsString(ack).contains(value));
+            require(diagnostic(value).evaluate(registry).state()==State.LEAK); // Same registry committed BEFORE ACK.
+        }
+        var ack=buildDispatch(exchange,milestone());require(ack.equals(Map.of("schema",1,"ok",true,"caseId","AUTH_MAIL","phase","TOKENS")));
+        require(!exchange.observedIncomplete());exchange.expectedEof(null);require(exchange.observedIncomplete());
+        require(diagnostic("ordinary nonempty build diagnostic").evaluate(registry).state()==State.CLEAN);
+        // No token registers, closeRegistration/seal, browser source or application/process ownership is asserted.
+    }
+    @Test void buildInputBridgeRejectsTokensReplayEarlyEofAndMalformedMilestones() throws Exception {
+        for(String mode:List.of("no-auth","early-eof","early-milestone","wrong-kind","wrong-phase","wrong-seq","extra-input","replay","token-after","browser-terminal","duplicate-milestone")) {
+            var exchange=mode.equals("no-auth")?new PrivacyBrowserFixtureIT.BuildInputExchange(binding(),new PrivacyCanaries(),"http://127.0.0.1:45124"):buildExchange(new PrivacyCanaries());
+            boolean failed=false;
+            try {
+                if(mode.equals("early-eof"))exchange.expectedEof(null);
+                else if(mode.equals("early-milestone"))buildDispatch(exchange,milestone());
+                else if(Set.of("no-auth","wrong-kind","wrong-phase","wrong-seq","extra-input").contains(mode)) {
+                    var input=frame(1,mode.equals("wrong-kind")?Kind.ACCESS:Kind.EMAIL,"rejected-build-input");
+                    if(mode.equals("wrong-phase"))input.put("phase","TOKENS");if(mode.equals("wrong-seq"))input.put("seq",2);
+                    if(mode.equals("extra-input"))input.put("extra",true);buildDispatch(exchange,input);
+                }else{
+                    threeInputs(exchange);
+                    if(mode.equals("replay"))buildDispatch(exchange,frame(3,Kind.BODY,"replayed-build-input"));
+                    else if(mode.equals("browser-terminal")){var end=milestone();end.put("op","browser-closed");buildDispatch(exchange,end);}
+                    else{buildDispatch(exchange,milestone());buildDispatch(exchange,mode.equals("duplicate-milestone")?milestone():frame(4,Kind.ACCESS,"not-issued-token"));}
+                }
+            }catch(IllegalStateException failure){failed=failure.getMessage().equals("PRIVACY_BUILD_INPUTS_REJECTED")&&failure.getCause()==null;}
+            require(failed&&!exchange.observedIncomplete());failed=false;try{exchange.expectedEof(null);}catch(IllegalStateException failure){failed=true;}require(failed);
+        }
+        var variants=new ArrayList<Map<String,Object>>();
+        for(String key:milestone().keySet()){var changed=milestone();changed.remove(key);variants.add(changed);}
+        for(String key:List.of("run","resource","operation","session","nonce","caseId","op")){var changed=milestone();changed.put(key,"foreign");variants.add(changed);}
+        var extra=milestone();extra.put("phase","TOKENS");variants.add(extra);
+        for(var frame:variants){var exchange=buildExchange(new PrivacyCanaries());threeInputs(exchange);boolean failed=false;
+            try{buildDispatch(exchange,frame);}catch(IllegalStateException failure){failed=true;}require(failed&&!exchange.observedIncomplete());}
     }
 }

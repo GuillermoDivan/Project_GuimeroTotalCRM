@@ -67,6 +67,44 @@ class PrivacyBrowserFixtureIT {
         }
         boolean observedIncomplete(){return !invalid&&replied&&eof;}
     }
+    /** PF02 preparation seam only. No selector/fixture launch; one registration owner, no C3 completion. */
+    static final class BuildInputExchange {
+        private final BusinessBrowserProtocol.Binding binding;
+        private final BusinessBrowserProtocol.PrivacyRegistration registration;
+        private final String apiOrigin;
+        private int inputs;
+        private boolean authenticated, tokens, eof, invalid;
+        BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin) {
+            this.binding=Objects.requireNonNull(binding);this.apiOrigin=loopbackOrigin(apiOrigin);
+            registration=BusinessBrowserProtocol.privacyOperation(binding,registry,BusinessBrowserProtocol.PrivacyFlow.AUTH_MAIL,BusinessBrowserProtocol.PrivacyPhase.INPUTS);
+        }
+        private IllegalStateException rejected(){invalid=true;return new IllegalStateException("PRIVACY_BUILD_INPUTS_REJECTED");}
+        Map<String,Object> authenticate(JsonNode node) {
+            try{check(!invalid&&!authenticated&&!eof);binding.authenticate(node,Set.of("run","resource","operation","session","nonce"));authenticated=true;
+                return Map.of("schema",1,"ok",true,"caseId","AUTH_MAIL","stage","BUILD_REGISTER_INPUTS","apiOrigin",apiOrigin);
+            }catch(Exception failure){throw rejected();}
+        }
+        Map<String,Object> dispatch(JsonNode node) {
+            try {
+                check(!invalid&&authenticated&&!tokens&&!eof&&node!=null);
+                if(inputs<3) {
+                    String kind=List.of("EMAIL","PASSWORD","BODY").get(inputs);
+                    check(node.path("kind").isTextual()&&node.path("kind").textValue().equals(kind));
+                    var ack=registration.acceptRegister(node);inputs++;return ack;
+                }
+                binding.authenticate(node,Set.of("run","resource","operation","session","nonce","op","caseId"));
+                check(node.path("op").isTextual()&&node.path("op").textValue().equals("inputs-complete")
+                        &&node.path("caseId").isTextual()&&node.path("caseId").textValue().equals("AUTH_MAIL"));
+                registration.expectTokens();tokens=true;
+                return Map.of("schema",1,"ok",true,"caseId","AUTH_MAIL","phase","TOKENS");
+            }catch(Exception failure){throw rejected();}
+        }
+        void expectedEof(JsonNode node) {
+            try{check(!invalid&&authenticated&&inputs==3&&tokens&&!eof&&node==null);eof=true;}
+            catch(Exception failure){throw rejected();}
+        }
+        boolean observedIncomplete(){return !invalid&&authenticated&&inputs==3&&tokens&&eof;}
+    }
     @Test void nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal() throws Exception {
         check(setup!=null&&setupOwner==BusinessFixtureSession.current());admitPreparedOrigin(setup.origin());
         var f=BusinessAcceptanceFixture.openPrivacyBrowser(setup.origin());

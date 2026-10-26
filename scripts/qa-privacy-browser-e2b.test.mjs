@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, openPrivacyBrowserChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, openPrivacyBrowserChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
 import { readFile, mkdir, writeFile, lstat, realpath, rm, link, open } from 'node:fs/promises';
@@ -1197,5 +1197,104 @@ test('PF01 setup composes actual Node standby HTTP and TCP EOF with explicit fak
       await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
       assert.ok(!server.listening&&!unexpected,'SETUP_NODE_PEER_NOT_CLOSED');
     }
+  });
+});
+
+// A8b: genuine application owner/FS/HTTP and registry; builder Worker/SDK + Java wire are EXPLICIT FAKES.
+function buildInputWire(transform=ack=>ack) {
+  const f=wireFixture(),next=f.wire.next;
+  f.wire.next=async timeout=>{
+    if(f.state.last.op!=='inputs-complete')return next(timeout);
+    assert.ok(timeout===5000&&Object.keys(f.state.last).length===7,'BUILD_MILESTONE_SHAPE_OR_DEADLINE');
+    if(f.state.phaseWait)await f.state.phaseWait;
+    return transform({schema:1,ok:true,caseId:'AUTH_MAIL',phase:'TOKENS'});
+  };return f;
+}
+async function buildInputs(cap){for(const kind of ['email','password','body'])await cap.input(kind,values[kind]);}
+async function buildInputRejected(work){let failed=false;try{await work();}catch(error){failed=fixed(error,'PRIVACY_BUILD_INPUTS_INVALID');}assert.ok(failed,'BUILD_INPUT_FAILURE_NOT_FIXED');}
+test('A8b same owner probe compares actual bounded GET hash and HEAD length with its verified producer index, not caller metadata',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,primary,runId})=>{
+    const app=create();await app.ready;await app.build(apiOrigin);
+    const expected=await readFile(path.join(path.dirname(primary),'application/dist/browser/index.html'));
+    const result=await app.probeIndex();
+    assert.ok(Object.isFrozen(result)&&result.scope==='OWN_INDEX_GET_HEAD_ONLY'&&result.size===expected.length
+      &&result.sha256===createHash('sha256').update(expected).digest('hex')&&app.summary().requests===2,'BUILD_INDEX_EXPECTATION_NOT_OWNER_BOUND');
+    assert.ok(await app.verify()&&app.summary().openFiles===0&&app.summary().openStreams===0,'BUILD_PROBE_FD_NOT_CLOSED');
+    assert.throws(()=>createPrivacyBuildInputControl({wire:buildInputWire().wire,capture:new PrivacyBrowserCapture(),binding:{...binding(),run:runId},application:{...app}}),
+      error=>fixed(error,'PRIVACY_BUILD_INPUTS_ADMISSION'),'BUILD_FAKE_APPLICATION_PROOF_ACCEPTED');
+  });
+});
+test('A8b index probe rejects forged body header length MIME cache and aborted response even with status200, then closes its own clients',async()=>{
+  for(const mode of ['body-hash','head-size','mime','cache','aborted'])await withApplicationFixture('normal',async({create,apiOrigin,state})=>{
+    let intercept=false;
+    const app=create({}, {createServer:handler=>{
+      const server=http.createServer((req,res)=>{
+        if(!intercept){handler(req,res);return;}
+        const text='<html>fixture application</html>',body=mode==='body-hash'?'x'.repeat(Buffer.byteLength(text)):text;
+        res.writeHead(200,{'Content-Type':mode==='mime'?'text/plain':'text/html; charset=utf-8','Cache-Control':mode==='cache'?'public':'no-store',
+          'Content-Length':Buffer.byteLength(text)+(mode==='head-size'&&req.method==='HEAD'?1:0)});
+        if(mode==='aborted'){res.write('short');res.socket.destroy();}else res.end(body);
+      });state.servers.push(server);return server;
+    }});await app.ready;await app.build(apiOrigin);intercept=true;
+    await applicationReject(()=>app.probeIndex());await app.close();
+    assert.ok(app.summary().code!=='OK'&&app.summary().closed&&app.summary().openFiles===0&&app.summary().openSockets===0,'BUILD_PROBE_ERROR_OR_CLIENT_CLOSE_ERASED');
+  });
+});
+test('A8b phase control uses one real registry reference, three private INPUTS then local owner probes and exact authenticated milestone ACK, never C3 PASS',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,state,runId})=>{
+    const app=create();await app.ready;
+    const capture=new PrivacyBrowserCapture(),wire=buildInputWire(),phaseAck=deferred(),sent=deferred();wire.state.phaseWait=phaseAck.promise;
+    wire.state.send=frame=>{if(frame.op==='inputs-complete')sent.resolve();};
+    const control=createPrivacyBuildInputControl({wire:wire.wire,capture,binding:{...binding(),run:runId},application:app});
+    await buildInputs(control);assert.ok(capture.secretSummary().values===3&&!capture.secretSummary().sealed&&!capture.captureSummary().sourceComplete,'BUILD_FAKE_C2_OR_SIX_KINDS');
+    await app.build(apiOrigin);const pending=control.completeInputs();await sent.promise;
+    assert.ok(control.status().phase==='INPUTS'&&control.status().pending&&wire.state.sends===4&&state.workers===1,'BUILD_PHASE_BEFORE_ACK_OR_DUPLICATE_BUILDER');
+    phaseAck.resolve();await pending;
+    const status=control.status();assert.ok(status.phase==='TOKENS'&&status.inputs===3&&status.tokenRegistrations===0&&status.c3==='INCOMPLETE'
+      &&!status.passed&&!status.controlPassed&&capture.secretSummary().values===3&&!capture.secretSummary().sealed,'BUILD_INFRA_BECAME_PRIVACY_PASS');
+    for(const kind of ['email','password','body'])assert.ok(!JSON.stringify(status).includes(values[kind]),'BUILD_REPORT_EXPOSED_INPUT');
+    await buildInputRejected(()=>control.input('access',values.access));assert.ok(wire.state.sends===4,'BUILD_TOKEN_AFTER_MILESTONE_SENT');
+  });
+});
+test('A8b source-fixed input ordering milestone readiness exact ACK and retained pending work reject without late phase admission',async()=>{
+  for(const mode of ['wrong-kind','early-hito','no-build','bad-ack','ack-schema','ack-case','ack-phase','ack-getter','closed-owner','stopped','concurrent','revoked-after-probe'])await withApplicationFixture('normal',async({create,apiOrigin,runId})=>{
+    let apiAllowed=true,touched=false;const app=create({admitApi:async origin=>apiAllowed&&origin===apiOrigin});await app.ready;const capture=new PrivacyBrowserCapture(),wire=buildInputWire(ack=>{
+      if(mode==='bad-ack')return {...ack,extra:true};if(mode==='ack-schema')return {...ack,schema:'1'};
+      if(mode==='ack-case')return {...ack,caseId:'SESSION'};if(mode==='ack-phase')return {...ack,phase:'INPUTS'};
+      if(mode==='ack-getter')Object.defineProperty(ack,'ok',{get(){touched=true;return true;}});return ack;
+    });
+    const control=createPrivacyBuildInputControl({wire:wire.wire,capture,binding:{...binding(),run:runId},application:app});
+    if(mode==='wrong-kind')await buildInputRejected(()=>control.input('access',values.access));
+    else if(mode==='early-hito')await buildInputRejected(()=>control.completeInputs());
+    else if(mode==='concurrent'){
+      const held=deferred(),started=deferred();wire.state.send=async()=>{started.resolve();await held.promise;};
+      const pending=control.input('email',values.email);const observed=pending.then(()=>false,error=>fixed(error,'PRIVACY_BUILD_INPUTS_INVALID'));
+      await started.promise;await buildInputRejected(()=>control.input('password',values.password));
+      assert.ok(control.status().pending,'BUILD_CONCURRENT_REJECTION_LOST_RETAINED_WORK');held.resolve();assert.ok(await observed,'BUILD_LATE_INPUT_REOPENED_CONTROL');
+    }else{
+      await buildInputs(control);if(mode!=='no-build')await app.build(apiOrigin);
+      if(mode==='closed-owner')await app.close();if(mode==='stopped')control.stop();
+      if(mode==='revoked-after-probe'){
+        const held=deferred(),sent=deferred();wire.state.phaseWait=held.promise;wire.state.send=frame=>{if(frame.op==='inputs-complete')sent.resolve();};
+        const pending=control.completeInputs();const observed=buildInputRejected(()=>pending);await sent.promise;apiAllowed=false;held.resolve();await observed;
+      }else await buildInputRejected(()=>control.completeInputs());
+    }
+    const status=control.status();assert.ok(status.phase==='INPUTS'&&status.tokenRegistrations===0&&!status.passed&&!status.controlPassed&&status.c3==='INCOMPLETE'&&!touched,'BUILD_REJECTED_PHASE_OR_C3_ACCEPTED');
+  });
+});
+
+test('AR77-F1 genuine application from another run rejects before registry wire probe or milestone effects',async()=>{
+  await withApplicationFixture('normal',async({create,runId,state})=>{
+    const app=create();await app.ready; // Genuine capability/owner, not a clone or JSON summary.
+    const capture=new PrivacyBrowserCapture(),wire=buildInputWire();
+    const foreignRun=runId.slice(0,-1)+(runId.endsWith('0')?'1':'0');
+    assert.ok(foreignRun!==runId,'BUILD_FOREIGN_RUN_FIXTURE_NOT_DISTINCT');
+    assert.throws(()=>createPrivacyBuildInputControl({wire:wire.wire,capture,binding:{...binding(),run:foreignRun},application:app}),
+      error=>fixed(error,'PRIVACY_BUILD_INPUTS_ADMISSION'),'BUILD_FOREIGN_GENUINE_OWNER_ACCEPTED');
+    const registry=capture.secretSummary(),owner=app.summary();
+    assert.ok(registry.values===0&&Object.values(registry.counts).every(count=>count===0)
+      &&wire.state.sends===0&&wire.state.receives===0&&wire.state.healthCalls===0,'BUILD_FOREIGN_RUN_REGISTER_OR_WIRE_EFFECT');
+    assert.ok(owner.code==='OK'&&owner.ready&&!owner.buildAttempted&&!owner.workerAttempted&&owner.requests===0
+      &&state.workers===0,'BUILD_FOREIGN_RUN_PROBE_BUILD_OR_MILESTONE_EFFECT');
   });
 });

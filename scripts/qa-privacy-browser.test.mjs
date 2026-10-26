@@ -1195,3 +1195,44 @@ test('A2 REAL Node Worker controlled source exits naturally with both EOF, split
     } // Outer fixture identity guard removes files only after this actual Worker barrier; no terminate/process.exit.
   });
 });
+
+// A8b Originals bootstrap43: SAME collector/variants, explicit fake Worker and genuine Node Readables; no SDK or C3 fixture.
+const bootstrap43='Ab-_'.repeat(10)+'XYZ';
+test('A8b bootstrap43 detects every known variant in wrapper or builder original across chunk boundaries and remains sticky',async()=>{
+  for(const producer of ['wrapper','builder'])for(const channel of ['stdout','stderr'])for(const variant of knownSecretVariants(bootstrap43)){
+    const originals=createPrivacyBrowserOriginals(),worker=builderWorkerFake(),cap=originals.startBuilder(()=>worker);await cap.ready;
+    originals.writeWrapper('stdout','ordinary wrapper');originals.writeWrapper('stderr','ordinary wrapper stderr');
+    worker.stdout.write('ordinary builder');worker.stderr.write('ordinary builder stderr');
+    const prefix='x'.repeat(65536-7),cut=Math.floor(variant.length/2),write=bytes=>producer==='wrapper'?originals.writeWrapper(channel,bytes):worker[channel].write(bytes);
+    write(Buffer.from(prefix+variant.slice(0,cut)));write(Buffer.from(variant.slice(cut)));
+    await endBuilder(worker);await cap.settlement;endWrapper(originals);
+    assert.ok(!originals.checkBootstrapNonce(bootstrap43)&&!originals.healthy()&&!originals.check(),'BOOTSTRAP43_ORIGINAL_VARIANT_MISSED');
+    assert.ok(worker.signals===0,'BOOTSTRAP43_FORCED_STOP');
+  }
+});
+test('A8b bootstrap43 negative nonempty UTF8 originals preserve nonce32 contract and reject invalid discriminant UTF8 or missing EOF',async()=>{
+  for(const mode of ['negative','bad-wrapper-utf8','bad-builder-utf8','missing-eof','bad-nonce']){
+    const originals=createPrivacyBrowserOriginals(),worker=builderWorkerFake(),cap=originals.startBuilder(()=>worker);await cap.ready;
+    originals.writeWrapper('stdout',Buffer.from('ordinary ñ wrapper'));originals.writeWrapper('stderr','ordinary wrapper stderr');
+    worker.stdout.write('ordinary builder');worker.stderr.write('ordinary builder stderr');
+    if(mode==='bad-wrapper-utf8')try{originals.writeWrapper('stdout',Buffer.from([0xc3,0x28]));}catch{/* Expected sticky decoder failure, never raw diagnostics. */}
+    if(mode==='bad-builder-utf8')worker.stdout.write(Buffer.from([0xc3,0x28]));
+    if(mode==='missing-eof'){
+      worker.stdout.end();worker.emit('exit',0);await tick();endWrapper(originals);
+      assert.ok(!originals.checkBootstrapNonce(bootstrap43)&&cap.summary().pending,'BOOTSTRAP43_MISSING_EOF_ACCEPTED');worker.stderr.end();
+    }else await endBuilder(worker);
+    await cap.settlement;endWrapper(originals);
+    const passed=originals.checkBootstrapNonce(mode==='bad-nonce'?'n'.repeat(32):bootstrap43);
+    assert.ok(passed===(mode==='negative')&&originals.summary().bytes>0,'BOOTSTRAP43_EMPTY_OR_INVALID_SOURCE_ACCEPTED');
+    if(mode==='negative')assert.ok(originals.check('fa'.repeat(16)),'BOOTSTRAP43_CHANGED_NONCE32_CHECK');
+    else assert.ok(!originals.checkBootstrapNonce(bootstrap43),'BOOTSTRAP43_LATE_EOF_OR_RECHECK_ERASED_FAILURE');
+  }
+});
+test('A8b bootstrap43 uses the existing combined eight MiB admission boundary for builder and wrapper, never a new lane quota',async()=>{
+  for(const overflow of [false,true]){
+    const originals=createPrivacyBrowserOriginals(),worker=builderWorkerFake(),cap=originals.startBuilder(()=>worker);await cap.ready;
+    originals.writeWrapper('stdout',Buffer.alloc(4*1024*1024,0x78));worker.stdout.write(Buffer.alloc(4*1024*1024,0x79));
+    if(overflow)worker.stderr.write('z');await endBuilder(worker);await cap.settlement;endWrapper(originals);
+    assert.ok(originals.summary().bytes===8*1024*1024&&originals.checkBootstrapNonce(bootstrap43)===!overflow,'BOOTSTRAP43_RAW_QUOTA_MULTIPLIED_OR_TRUNCATED');
+  }
+});

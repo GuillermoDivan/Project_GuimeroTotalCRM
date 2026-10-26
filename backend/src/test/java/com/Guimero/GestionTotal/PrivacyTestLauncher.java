@@ -84,7 +84,9 @@ public final class PrivacyTestLauncher {
                 new Selection("PB04", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "sequenceAndRegistrationBoundsDoNotResetOperationBudgets"),
                 new Selection("PB05", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "pureSelectorHasOnlyLiteralProtocolMethods"),
                 new Selection("PB06", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "setupBootstrapHasDistinctResourcesStrictTypesAndNoFreeOriginAuthority"),
-                new Selection("PB07", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "setupReplyIsSingleAndOnlyAuthenticatedBootstrapEofIsExpectedIncomplete"));
+                new Selection("PB07", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "setupReplyIsSingleAndOnlyAuthenticatedBootstrapEofIsExpectedIncomplete"),
+                new Selection("PB08", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "buildInputBridgeAcceptsOnlyThreeOrderedInputsAndOneAuthenticatedMilestone"),
+                new Selection("PB09", "com.Guimero.GestionTotal.PrivacyBrowserProtocolTest", "buildInputBridgeRejectsTokensReplayEarlyEofAndMalformedMilestones"));
         if (mode.equals("detector")) {
             var list = new ArrayList<Selection>();
             for (int i = 0; i < METHODS.size(); i++) list.add(new Selection("D%02d".formatted(i + 1), PrivacyCanaryTest.class.getName(), METHODS.get(i)));
