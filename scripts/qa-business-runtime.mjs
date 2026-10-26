@@ -41,6 +41,105 @@ export const businessNativeSelections = Object.freeze({
   'privacy-browser-ready-control': Object.freeze({ ids: Object.freeze(['PF00']), deadlineMs: 240000, cancellation: false }),
   'privacy-browser-auth-mail': Object.freeze({ ids: Object.freeze(['PF01']), deadlineMs: 240000, cancellation: false }),
 });
+/** Private PF01 supervision seam. Production and focal tests use this same algorithm;
+ * injected clocks/signals/root factories are test adapters, never CLI or ownership proof. */
+export function __createPrivacySetupParent({ controller, capability, argumentFile, state, startNode, changed, incident }, privateDeps = {}) {
+  const clock = privateDeps.now ?? Date.now, signals = privateDeps.signals ?? process;
+  const schedule = privateDeps.setTimeout ?? setTimeout, unschedule = privateDeps.clearTimeout ?? clearTimeout;
+  const startedAt = clock(), deadlineAt = startedAt + businessNativeSelections['privacy-browser-auth-mail'].deadlineMs;
+  let node = null, jvm = null, attempted = false, sealed = false, failed = false, exited = false, closed = false;
+  let nodeClose, jvmStop, argumentsClose, rootsDisposal, disarmed = false;
+  let terminal;
+  const terminated = new Promise(resolve => { terminal = resolve; });
+  const uncertain = () => new Promise(() => {}); // Keep original refs/handlers/outer lifetime/reservation, not synthetic exit.
+  const safeCall = action => Promise.resolve().then(action).catch(() => {
+    failed = true; changed('rejected'); incident('close'); return { failed: true };
+  });
+  const stopKnown = () => {
+    // No await of one closer may prevent admission of another independent closer.
+    if (node && !nodeClose) nodeClose = safeCall(() => node.close());
+    if (attempted && !jvmStop) jvmStop = safeCall(() => controller.stop(capability));
+  };
+  const reject = () => {
+    if (!sealed) { sealed = true; failed = true; changed('rejected'); incident('rejected'); }
+    stopKnown(); void closeArguments();
+  };
+  const cancel = () => {
+    changed('cancelled'); reject();
+    admitCancellation(state, async () => { await Promise.all([nodeClose, jvmStop]); });
+  };
+  const expire = () => { changed('timedOut'); incident('deadline'); cancel(); };
+  const timeout = schedule(expire, Math.max(1, deadlineAt - clock()));
+  signals.on('SIGINT', cancel); signals.on('SIGTERM', cancel);
+  const gate = () => {
+    if (!sealed && clock() >= deadlineAt) expire();
+    if (sealed || state.cancelled) { reject(); throw new Error('PRIVACY_SETUP_ADMISSION_SEALED'); }
+  };
+  const closeArguments = () => argumentsClose ??= safeCall(() => argumentFile.close());
+  const awaitJvmTerminal = async () => {
+    if (!attempted) return; // Only a never-launched PREPARED JVM FD can bypass native terminals.
+    if (!jvm) return uncertain(); // Global DirectResources.launch rollback contract remains unchanged.
+    await terminated; // A rejected done/error is NOT exit + close. Both original events are mandatory.
+  };
+  const disarm = () => {
+    if (disarmed) return; disarmed = true;
+    unschedule(timeout); signals.off('SIGINT', cancel); signals.off('SIGTERM', cancel);
+  };
+  const disposeRoots = () => rootsDisposal ??= (async () => {
+    // Start safe sibling/argfile closure even while the JVM prefix is physically UNKNOWN.
+    const nodeDisposal = safeCall(async () => {
+      if (node) { await node.done; await node.dispose(); }
+    });
+    const jvmDisposal = safeCall(async () => { await awaitJvmTerminal(); await controller.dispose(capability); });
+    const results = await Promise.all([nodeDisposal, jvmDisposal, closeArguments()]);
+    if (results.some(value => value?.failed)) return uncertain();
+  })();
+  return Object.freeze({ startedAt, deadlineAt, reject, gate,
+    get failed() { return failed; },
+    async prepareNode() {
+      gate(); node = startNode();
+      // Observe rejection from creation onward, not only after the JVM/stdin already exist.
+      void node.done.then(outcome => { if (!outcome.controlPassed) reject(); }, reject);
+      if (sealed) stopKnown();
+      const bootstrap = await node.ready; gate(); return { node, bootstrap };
+    },
+    async launchJvm(create, install) {
+      gate(); attempted = true;
+      try {
+        const launched = await controller.launch(capability, binding => { gate(); return create(binding); }, (child, acknowledge) => {
+          jvm = child; // FIRST local reference, before reader installation or an output-triggered rejection.
+          child.once('exit', () => { exited = true; if (closed) terminal(); });
+          child.once('close', () => { closed = true; if (exited) terminal(); });
+          child.on('error', reject); // Keep the error observer while this exact root remains supervised.
+          install(child, acknowledge);
+          if (sealed) stopKnown();
+        });
+        void launched.done.catch(reject);
+        gate(); return launched;
+      } catch { reject(); throw new Error('PRIVACY_SETUP_JVM_LAUNCH_FAILED'); }
+    },
+    admit(action) { gate(); return action(); },
+    async rollback() {
+      reject(); await disposeRoots(); disarm();
+    },
+    disposeRoots,
+    async settleJvm() {
+      void disposeRoots(); // Safe siblings start now, not after an UNKNOWN JVM happens to close.
+      await awaitJvmTerminal();
+    },
+    async finalize(options) {
+      // Dispose safe siblings independently; Docker/release remain behind native root terminals.
+      const disposal = disposeRoots();
+      await awaitJvmTerminal();
+      await disposal;
+      return finalizeRun({ ...options, originalExitCode: failed ? options.originalExitCode || 1 : options.originalExitCode,
+        persist: value => {
+          if (failed) { value.passed = false; value.controlPassed = false; value.expectedIncomplete = false; value.result = 'INCOMPLETO'; }
+          return options.persist(value);
+        }, dispose: disarm });
+    },
+  });
+}
 export function summaryShape(value, selector) {
   const setup = selector === 'privacy-browser-auth-mail', privacy = selector === 'privacy-browser-ready-control';
   const fields = ('schema selector tests failed skipped complete resourcesClosed captureSafe cancelled stage expectedStatus observedStatus failureCode failureLine failureCategory failureType failureBean cases passed'
@@ -256,18 +355,21 @@ async function runSelection(javaHome, selector, controls = null, release = async
   ], launcher);
   const controller = new DirectResources({ runId: run, guard: owned, checkoutRoot: root });
   const capability = await controller.prepare(path.join(directory, 'control.ctl'));
-  const setupStartedAt=privacySetup?Date.now():null;
+  const state = cancellationState();
+  let unknown=false,timedOut=false,cancelled=false;
   let browser=null,browserOutcome=null,brokerReady=null,setupNode=null,setupBootstrap=null,setupOutcome=null;
+  const setupParent=privacySetup?__createPrivacySetupParent({controller,capability,argumentFile,state,
+    startNode:()=>startPrivacyBrowserE2BChild({controller,directory,env,run,operation:env.CRM_QA_BUSINESS_OPERATION,jvmCapability:capability}),
+    changed:kind=>{if(kind==='timedOut')timedOut=true;else if(kind==='cancelled')cancelled=true;else unknown=true;},
+    incident:phase=>console.error(`INCIDENCIA: privacy setup ${phase}; admissions sealed, independent cooperative closure only, no raw diagnostic.`),
+  }):null;
   if(privacySetup) {
     // JVM control is PREPARED, but no JVM exists until the distinct Node FD/503 bootstrap is observed.
     try {
-      setupNode=startPrivacyBrowserE2BChild({controller,directory,env,run,operation:env.CRM_QA_BUSINESS_OPERATION,jvmCapability:capability});
-      setupBootstrap=await setupNode.ready;
+      const prepared=await setupParent.prepareNode();setupNode=prepared.node;setupBootstrap=prepared.bootstrap;
     } catch {
       console.error('INCIDENCIA: privacy Node bootstrap failed/incomplete before JVM launch; closing known references, reservation retained.');
-      // Retain the reservation on preparation failure; independently attempt every known closer.
-      await Promise.allSettled([setupNode?.close(),controller.dispose(capability),argumentFile.close()]);
-      if(setupNode)await setupNode.dispose();
+      await setupParent.rollback(); // Does not disarm supervision while physical settlement is unknown.
       throw new Error('PRIVACY_SETUP_NODE_PREPARATION_FAILED');
     }
   }
@@ -283,26 +385,23 @@ async function runSelection(javaHome, selector, controls = null, release = async
     }
   }
   const sessions = new Set(), resources = new Map(), auxiliaries = new Map();
-  let summary = null, unknown = false, stderrBytes = 0, stdoutBytes = 0, buffer = '', timedOut = false, cancelled = false;
+  let summary = null, stderrBytes = 0, stdoutBytes = 0, buffer = '';
   const races = [];
   const negativeDatabaseObservations=[];
   const captureFailures=[];
   const routes=[];
-  const state = cancellationState();
   const original = privacySetup ? new OriginalOutputCapture(8388608) : null;
   const eof = {stdout:false,stderr:false};
   let stdinFinished=false,stdinClosed=false;
   let probeStopRequest = null, probeStopAccepted = false;
-  const startedAt = privacySetup?setupStartedAt:Date.now();
-  let setupRejected=false;
+  const startedAt = privacySetup?setupParent.startedAt:Date.now();
   const rejectSetup=()=>{
     unknown=true;
-    if(!privacySetup||setupRejected)return;setupRejected=true;
-    console.error('INCIDENCIA: privacy setup output/control rejected; peer admission sealed and cooperative stop requested for both roots.');
-    void setupNode.close().catch(()=>{});void controller.stop(capability).catch(()=>{});
+    setupParent?.reject();
   };
   let child;
-  try {child = await controller.launch(capability, binding => spawn(java, [`@${argumentFile.file}`], { cwd: backend, env: { ...env, ...binding }, windowsHide: true, stdio: [browser||privacySetup?'pipe':'ignore', 'pipe', 'pipe'] }), (process, acknowledge) => {
+  const launchJvm=privacySetup?setupParent.launchJvm:(create,install)=>controller.launch(capability,create,install);
+  try {child = await launchJvm(binding => spawn(java, [`@${argumentFile.file}`], { cwd: backend, env: { ...env, ...binding }, windowsHide: true, stdio: [browser||privacySetup?'pipe':'ignore', 'pipe', 'pipe'] }), (process, acknowledge) => {
     const line = value => {
       if(privacySetup&&value.startsWith('CRM_QA_CONTROL ')) {
         const receiver=value.match(/ receiver=([1-9][0-9]*) phase=(BOUND|CLOSED)$/);
@@ -324,10 +423,10 @@ async function runSelection(javaHome, selector, controls = null, release = async
       if(broker&&privacySetup&&!brokerReady) {
         // This callback belongs to the original launched JVM stdout, not an IPC/caller-supplied port.
         try {
-          if(unknown||setupRejected)throw new Error();
+          if(unknown)throw new Error();setupParent.gate();
           const binding=privacySetupJvmBinding(controller,capability,'BOUND');
           if(broker[1]!==run||broker[2]!==env.CRM_QA_BUSINESS_OPERATION||broker[3]!==binding.CRM_QA_CONTROL_RESOURCE)throw new Error();
-          brokerReady=setupNode.handoffPeer({run:broker[1],operation:broker[2],resource:broker[3],port:+broker[4],session:broker[5]},capability)
+          brokerReady=setupParent.admit(()=>setupNode.handoffPeer({run:broker[1],operation:broker[2],resource:broker[3],port:+broker[4],session:broker[5]},capability))
             .catch(rejectSetup);
           return;
         }catch{rejectSetup();return;}
@@ -386,45 +485,35 @@ async function runSelection(javaHome, selector, controls = null, release = async
   });}catch(error){
     if(privacySetup){
       console.error('INCIDENCIA: privacy JVM launch/observer failed; cooperative stop of both known roots requested, no retry.');
-      await Promise.allSettled([setupNode?.close(),controller.stop(capability)]);
-      const row=controller.summary().resources.find(value=>value.resourceId===controller.binding(capability).CRM_QA_CONTROL_RESOURCE);
-      if(!row?.exited||!row.streamClosed){
-        console.error('INCIDENCIA: privacy setup JVM launch/observer incomplete; retained references and reservation, no forced exit.');
-        await new Promise(()=>{});
-      }
-      await Promise.allSettled([setupNode?.dispose(),controller.dispose(capability),argumentFile.close()]);
+      await setupParent.rollback();
       throw new Error('PRIVACY_SETUP_JVM_LAUNCH_FAILED');
     }
     try{await browser?.close();await browser?.dispose();}finally{await controller.dispose(capability);await argumentFile.close();}throw error;
   }
-  if(privacySetup)void setupNode.done.then(outcome=>{
-    if(!outcome.controlPassed)rejectSetup();
-  },rejectSetup);
   if(browser||privacySetup) {
     const bytes=Buffer.from(JSON.stringify(privacySetup?setupBootstrap:browser.bootstrap)),header=Buffer.alloc(4);header.writeUInt32BE(bytes.length);
     child.child.stdin.on('error',()=>{if(privacySetup)rejectSetup();else unknown=true;});
     if(privacySetup){
       child.child.stdin.once('finish',()=>{stdinFinished=true;});child.child.stdin.once('close',()=>{stdinClosed=true;});
-      try{if(bytes.length>4096)throw new Error();child.child.stdin.end(Buffer.concat([header,bytes]));}
+      try{if(bytes.length>4096)throw new Error();setupParent.admit(()=>child.child.stdin.end(Buffer.concat([header,bytes])));}
       catch{rejectSetup();}
     }else child.child.stdin.end(Buffer.concat([header,bytes]));
   }
   const cancel = () => { cancelled = true; admitCancellation(state, async () => {
-    if(privacySetup){const results=await Promise.allSettled([setupNode.close(),controller.stop(capability)]);
-      if(results.some(value=>value.status==='rejected'))throw new Error('BUSINESS_CLOSE_INCOMPLETE');
-    }else{await browser?.close();return controller.stop(capability);}
+    await browser?.close();return controller.stop(capability);
   }, () => {
     unknown = true; console.error('INCIDENCIA: business cooperative close failed; finalization remains incomplete.');
   }); };
-  const timeout = setTimeout(() => { timedOut = true; console.error('INCIDENCIA: native deadline reached; cooperative stop requested, no PID signal fallback.'); cancel(); },
-    privacySetup?Math.max(1,businessNativeSelections[selector].deadlineMs-(Date.now()-startedAt)):businessNativeSelections[selector].deadlineMs);
-  process.once('SIGINT', cancel); process.once('SIGTERM', cancel);
+  const timeout = privacySetup?null:setTimeout(() => { timedOut = true; console.error('INCIDENCIA: native deadline reached; cooperative stop requested, no PID signal fallback.'); cancel(); },businessNativeSelections[selector].deadlineMs);
+  if(!privacySetup){process.once('SIGINT', cancel); process.once('SIGTERM', cancel);}
   let exit, nativeFailure = false;
   try { exit = await child.done; }
-  catch { nativeFailure = true; exit = { code: 1, signal: null }; console.error('INCIDENCIA: native business process did not complete normally; finalizing owned resources.'); }
+  catch { nativeFailure = true; exit = { code: 1, signal: null }; if(privacySetup)rejectSetup();console.error('INCIDENCIA: native business process did not complete normally; finalizing owned resources.'); }
+  if(privacySetup)await setupParent.settleJvm(); // Before any later await/report path can mistake done rejection for exit.
   if (probeStopRequest) await probeStopRequest;
   if(browser){if(!brokerReady)await browser.close();if(brokerReady)await brokerReady;browserOutcome=await browser.done;}
-  if(privacySetup){if(!brokerReady)await setupNode.close();if(brokerReady)await brokerReady;setupOutcome=await setupNode.done;}
+  if(privacySetup){try{if(!brokerReady)await setupNode.close();if(brokerReady)await brokerReady;setupOutcome=await setupNode.done;}
+    catch{rejectSetup();await setupParent.rollback();throw new Error('PRIVACY_SETUP_NODE_TERMINAL_UNKNOWN');}}
   const expectedCancellation = businessNativeSelections[selector].cancellation;
   const expectedOutcome = browserControl!=='NONE'?summary?.cancelled===false&&summary.passed===false&&summary.cases?.BF01==='FAIL'&&exit.code===1&&browserOutcomeAccepted(browserOutcome,browserControl):expectedCancellation ? summary?.cancelled === true && summary.passed === false && probeStopAccepted && exit.code === 130
     : privacySetup ? summary?.controlPassed === true && summary.expectedIncomplete === true && summary.passed === false && !summary.cancelled && exit.code === 0
@@ -447,10 +536,11 @@ async function runSelection(javaHome, selector, controls = null, release = async
     ...(privacyReady ? { dependencyBindings } : {}), ...(privacySetup ? {setup:setupOutcome,controlPassed:false,expectedIncomplete:false} : {}) };
   const report = await owned(path.join(directory, 'summary.json'));
   let reportIdentity;
-  const code = await finalizeRun({ manifest: evidence, state, originalExitCode: candidate ? 0 : exit.code || 1,
+  const finalize=privacySetup?setupParent.finalize:finalizeRun;
+  const code = await finalize({ manifest: evidence, state, originalExitCode: candidate ? 0 : exit.code || 1,
     cleanup: async () => {
-       if(privacySetup){const results=await Promise.allSettled([setupNode.dispose(),controller.dispose(capability),argumentFile.close()]);
-         evidence.direct=controller.summary();if(results.some(value=>value.status==='rejected'))throw new Error('BUSINESS_DISPOSAL_INCOMPLETE');
+       if(privacySetup){await setupParent.disposeRoots();
+          evidence.direct=controller.summary();
        }else{try{try{await browser?.dispose();}finally{await controller.dispose(capability);}}finally{await argumentFile.close();}evidence.direct=controller.summary();}
       return { verified: evidence.direct.registeredResourcesClosed };
     },
@@ -470,7 +560,7 @@ async function runSelection(javaHome, selector, controls = null, release = async
     }, release: privacyReady ? () => release(evidence) : release,
     persist: async value => {
       value.cancelled = state.cancelled; value.elapsedMs = Date.now() - startedAt;
-       value.passed = candidate && !state.cancelled && value.result === 'PASS' && value.exitCode === 0
+        value.passed = candidate && !state.cancelled && !setupParent?.failed && value.result === 'PASS' && value.exitCode === 0
         && value.cleanup?.verified && value.dockerCleanup?.verified && value.privacy?.verified
          && (!privacyReady || value.reservation?.removalVerified === true && value.reservation.fdClosed === true);
         if(privacySetup){value.controlPassed=value.passed;value.expectedIncomplete=value.controlPassed;value.passed=false;value.result=value.controlPassed?'EXPECTED_INCOMPLETE':'INCOMPLETO';}

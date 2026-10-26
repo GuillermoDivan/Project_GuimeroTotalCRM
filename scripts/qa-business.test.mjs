@@ -2,12 +2,17 @@ import test from 'node:test';
 import { businessAdmissionModes } from './qa-business-admission.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import { readFile, readdir } from 'node:fs/promises';
 import { businessApiEntries, validateBusinessManifest, parseBusinessManifest, requireBusinessApiRuntime } from './qa-business.mjs';
 import { options, main, businessControlJavaMethods, preservePureJavaReports } from './qa.mjs';
 import { root } from './qa-runtime.mjs';
 import { requireRunnerPhase } from './qa-process-ownership.mjs';
-import { businessNativeSelections, summaryShape } from './qa-business-runtime.mjs';
+import { businessNativeSelections, summaryShape, __createPrivacySetupParent } from './qa-business-runtime.mjs';
+import { DirectResources } from './qa-process-effects.mjs';
+import { cancellationState } from './qa-finalizer.mjs';
+import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
+import { retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 
 const manifest = JSON.parse(await readFile(path.join(root, 'backend/src/test/resources/business-selectors.json'), 'utf8'));
 test('exact closed method identities, not HTTP request count', () => {
@@ -181,4 +186,126 @@ test('PF01 programmatic setup schema stays incomplete and rejects foreign fields
   for(const command of [selector,'privacy-browser-setup'])assert.throws(()=>options([command]));
   const launcher=await readFile(path.join(root,'backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java'),'utf8');
   assert.ok(launcher.includes('new Selection("PF01",PrivacyBrowserFixtureIT.class.getName(),"nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal")'),'SETUP_JAVA_LITERAL_CHANGED');
+});
+
+// PF01 parent SUT seam: genuine DirectResources/finalizer/reservation owner and real Promise/event ordering.
+// Root EventEmitters, Node capability, FileHandles, signals and clock are EXPLICIT FAKES; no spawn/JVM/FD/Docker/DB proof.
+const parentDeferred = () => { let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject}; };
+const parentTurn = () => new Promise(resolve=>setImmediate(resolve));
+const parentKeepers = () => process.getActiveResourcesInfo().filter(value=>value==='Timeout').length;
+async function privacyParentFixture() {
+  const counts={nodeStop:0,jvmStop:0,nodeDispose:0,jvmDispose:0,argsClose:0,launch:0,stdin:0,handoff:0,docker:0,release:0,remove:0};
+  const ready=parentDeferred(),nodeTerminal=parentDeferred(),signals=new EventEmitter(),timers=new Map(),changes=[],incidents=[];
+  let now=1000,nodeClosed=false;
+  const fd={stat:async()=>({dev:1n,ino:2n}),sync:async()=>{},
+    write:async(bytes,offset,length)=>{if(bytes.subarray(offset,offset+length).toString().includes('STOP_RESOURCE'))counts.jvmStop++;return {bytesWritten:length};},
+    close:async()=>{counts.jvmDispose++;}};
+  const controller=new DirectResources({runId:'pf01-parent-fake',guard:async file=>file,paused:()=>false,openFile:async()=>fd});
+  const capability=await controller.prepare(path.join(root,'reports','pf01-parent-fake.ctl'));
+  const owner=new FrontendReservationOwner();
+  await owner.acquire(async()=>({stat:async()=>({dev:3n,ino:4n}),close:async()=>{}}),'FAKE_RESERVATION_NO_FILE');
+  const fakeNode={ready:ready.promise,done:nodeTerminal.promise,close:()=>{counts.nodeStop++;return nodeTerminal.promise;},
+    dispose:async()=>{assert.ok(nodeClosed,'FAKE_NODE_DISPOSE_BEFORE_TERMINAL');counts.nodeDispose++;}};
+  const state=cancellationState();
+  const parent=__createPrivacySetupParent({controller,capability,state,startNode:()=>{
+    assert.equal(signals.listenerCount('SIGINT'),1,'HANDLER_AFTER_NODE');assert.equal(signals.listenerCount('SIGTERM'),1,'HANDLER_AFTER_NODE');
+    assert.equal(timers.size,1,'DEADLINE_AFTER_NODE');return fakeNode;
+  },argumentFile:{close:async()=>{counts.argsClose++;}},changed:kind=>changes.push(kind),incident:phase=>incidents.push(phase)},
+  {signals,now:()=>now,setTimeout:(callback,ms)=>{assert.equal(ms,240000,'DEADLINE_CHANGED');timers.set(1,callback);return 1;},clearTimeout:id=>timers.delete(id)});
+  const rootAdapter=Object.assign(new EventEmitter(),{pid:424242}); // NOT ChildProcess; PID/events are explicitly FAKE.
+  const launch=()=>parent.launchJvm(()=>{counts.launch++;return rootAdapter;},()=>{});
+  const manifest={passed:false,controlPassed:false,expectedIncomplete:false,result:'PASS'};
+  const finalize=()=>parent.finalize({manifest,state,originalExitCode:0,
+    cleanup:async()=>{await parent.disposeRoots();return {verified:controller.summary().registeredResourcesClosed};},
+    dockerCleanup:async()=>{counts.docker++;return {verified:true};},privacy:async()=>({verified:true}),
+    release:async()=>{counts.release++;await owner.release(!parent.failed&&controller.summary().registeredResourcesClosed,async handle=>{counts.remove++;await handle.close();});},
+    persist:async()=>{},incident:phase=>incidents.push(phase)});
+  return {counts,parent,ready,signals,timers,changes,incidents,controller,capability,rootAdapter,state,owner,manifest,launch,finalize,
+    advance:()=>{now=241000;},finishNode:()=>{nodeClosed=true;nodeTerminal.resolve({controlPassed:true});}};
+}
+
+test('PF01 parent seals retained Node preparation on cancel timeout overdue-ready or rejection, retaining lifetime/reservation until settlement',async()=>{
+  for(const mode of ['cancel','timeout','overdue-ready','reject']) {
+    const f=await privacyParentFixture(),keepers=parentKeepers();let settled=false;
+    const work=retainPrivacyBrowserLifetime((async()=>{
+      try {await f.parent.prepareNode();await f.launch();f.parent.admit(()=>{f.counts.handoff++;});}
+      catch {await f.parent.rollback();}
+      settled=true;
+    })());
+    assert.equal(parentKeepers(),keepers+1,'MISSING_NATIVE_LIFETIME_KEEPER');
+    if(mode==='cancel')f.signals.emit('SIGTERM');
+    if(mode==='cancel')f.signals.emit('SIGINT'); // Repeated cooperative cancellation must not restore default signal behavior.
+    if(mode==='timeout'){f.advance();f.timers.get(1)();}
+    if(mode==='reject')f.parent.reject();
+    if(mode==='overdue-ready')f.advance();
+    await parentTurn();
+    if(mode!=='overdue-ready')assert.equal(f.counts.nodeStop,1,'OWN_NODE_NOT_STOPPED_DURING_PREPARATION');
+    assert.equal(settled,false,'PREPARATION_UNCERTAINTY_LOST');
+    f.ready.resolve({schema:1}); // A late ready is data, not renewed launch authority.
+    await parentTurn();
+    assert.equal(f.counts.nodeStop,1,'OWN_NODE_NOT_STOPPED');
+    assert.equal(settled,false,'NODE_TERMINAL_WAS_FABRICATED');
+    assert.equal(f.signals.listenerCount('SIGINT'),1,'HANDLER_REMOVED_WHILE_UNKNOWN');
+    assert.equal(f.signals.listenerCount('SIGTERM'),1,'HANDLER_REMOVED_WHILE_UNKNOWN');
+    assert.equal(f.timers.size,1,'DEADLINE_REMOVED_WHILE_UNKNOWN');
+    assert.equal(parentKeepers(),keepers+1,'KEEPER_RELEASED_WHILE_UNKNOWN');
+    assert.equal(f.owner.snapshot().removalVerified,false,'RESERVATION_RELEASED_WHILE_UNKNOWN');
+    assert.equal(f.counts.release,0);assert.equal(f.counts.docker,0);assert.equal(f.counts.launch,0);assert.equal(f.counts.handoff,0);
+    await assert.rejects(f.launch(),/PRIVACY_SETUP_ADMISSION_SEALED/);
+    assert.throws(()=>f.parent.admit(()=>{f.counts.stdin++;}),/PRIVACY_SETUP_ADMISSION_SEALED/);
+    assert.throws(()=>f.parent.admit(()=>{f.counts.handoff++;}),/PRIVACY_SETUP_ADMISSION_SEALED/);
+    f.finishNode();await work;
+    assert.equal(f.counts.nodeDispose,1);assert.equal(f.counts.jvmDispose,1,'PREPARED_JVM_FD_NOT_DISPOSED');assert.equal(f.counts.argsClose,1);
+    assert.equal(f.counts.launch,0);assert.equal(f.counts.stdin,0);assert.equal(f.counts.handoff,0);assert.equal(f.parent.failed,true);
+    assert.equal(f.signals.listenerCount('SIGINT'),0);assert.equal(f.signals.listenerCount('SIGTERM'),0);assert.equal(f.timers.size,0);
+    assert.equal(parentKeepers(),keepers);await f.owner.close();
+  }
+});
+
+test('PF01 parent async root error is not exit/close: STOP both, retain JVM FD and reserve, late terminals only permit failed cleanup',async()=>{
+  for(const firstTerminal of ['exit','close']) {
+    const f=await privacyParentFixture();f.ready.resolve({schema:1});await f.parent.prepareNode();
+    const launched=await f.launch(),keepers=parentKeepers();
+    f.rootAdapter.emit('spawn');assert.equal(f.controller.summary().resources[0].phase,'RUNNING','FAKE_ROOT_NOT_LAUNCHED');
+    f.rootAdapter.emit('error',new Error('FAKE_ROOT_ASYNC_ERROR')); // After launch returned; genuine DirectResources.done rejects.
+    await assert.rejects(launched.done,/Direct root startup failed/);
+    let settled=false;
+    const work=retainPrivacyBrowserLifetime(f.finalize().then(code=>{settled=true;return code;}));
+    await parentTurn();
+    assert.equal(f.counts.nodeStop,1);assert.equal(f.counts.jvmStop,1,'OWN_JVM_STOP_FD_NOT_WRITTEN');
+    assert.equal(f.counts.argsClose,1,'SAFE_ARGFILE_CLOSURE_BLOCKED_BY_JVM');
+    f.finishNode();await parentTurn();assert.equal(f.counts.nodeDispose,1,'SAFE_SIBLING_DISPOSAL_BLOCKED_BY_JVM');
+    const stillUnknown=()=>{
+      assert.equal(settled,false);assert.equal(f.counts.jvmDispose,0,'JVM_FD_DISPOSED_WITHOUT_BOTH_TERMINALS');
+      assert.equal(f.counts.docker,0,'DOCKER_BEFORE_NATIVE_EXIT_CLOSE');assert.equal(f.counts.release,0,'RELEASE_BEFORE_NATIVE_EXIT_CLOSE');
+      assert.equal(f.owner.snapshot().fdClosed,false);assert.equal(f.owner.snapshot().removalVerified,false);
+      assert.equal(f.signals.listenerCount('SIGTERM'),1);assert.equal(f.timers.size,1);assert.equal(parentKeepers(),keepers+1);
+    };
+    stillUnknown();f.rootAdapter.emit(firstTerminal,0,null);await parentTurn();stillUnknown();
+    f.rootAdapter.emit('error',new Error('FAKE_ROOT_SECOND_ERROR'));await parentTurn();stillUnknown();
+    assert.throws(()=>f.parent.admit(()=>{f.counts.handoff++;}),/PRIVACY_SETUP_ADMISSION_SEALED/);
+    Object.assign(f.manifest,{passed:true,controlPassed:true,expectedIncomplete:true}); // Optimistic metadata cannot erase a root error.
+    f.rootAdapter.emit(firstTerminal==='exit'?'close':'exit',0,null);
+    assert.notEqual(await work,0,'ASYNC_ERROR_BECAME_CONTROL_PASS');
+    assert.equal(f.parent.failed,true);assert.equal(f.counts.jvmDispose,1);assert.equal(f.counts.docker,1);assert.equal(f.counts.release,1);
+    assert.equal(f.counts.remove,0,'FAILED_ROOT_RESERVATION_REMOVED');assert.equal(f.owner.snapshot().retainedOrUncertain,true);
+    assert.equal(f.manifest.passed,false);assert.equal(f.manifest.controlPassed,false);assert.equal(f.manifest.expectedIncomplete,false);
+    assert.equal(f.manifest.result,'INCOMPLETO');assert.equal(f.counts.handoff,0);assert.equal(parentKeepers(),keepers);
+    assert.equal(f.signals.listenerCount('SIGTERM'),0);assert.equal(f.timers.size,0);
+  }
+});
+
+test('PF01 parent physical terminal barrier also permits normal owned cleanup without inventing a failure',async()=>{
+  const f=await privacyParentFixture();f.ready.resolve({schema:1});await f.parent.prepareNode();await f.launch();
+  f.parent.admit(()=>{f.counts.stdin++;});f.parent.admit(()=>{f.counts.handoff++;});
+  const binding=f.controller.binding(f.capability);
+  for(const phase of ['BOUND','CLOSED'])assert.ok(f.controller.acknowledge(f.capability,
+    `CRM_QA_CONTROL run=pf01-parent-fake resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424242 phase=${phase}`),'FAKE_CONTROL_FRAME_REJECTED');
+  f.rootAdapter.emit('exit',0,null);f.rootAdapter.emit('close',0,null);f.finishNode();
+  await f.parent.settleJvm();assert.equal(await f.finalize(),0);
+  assert.equal(f.parent.failed,false);assert.equal(f.counts.jvmStop,0);assert.equal(f.counts.nodeStop,0);
+  assert.equal(f.counts.nodeDispose,1);assert.equal(f.counts.jvmDispose,1);assert.equal(f.counts.argsClose,1);
+  assert.equal(f.counts.docker,1);assert.equal(f.counts.remove,1);assert.equal(f.owner.snapshot().removalVerified,true);
+  assert.equal(f.signals.listenerCount('SIGINT'),0);assert.equal(f.signals.listenerCount('SIGTERM'),0);assert.equal(f.timers.size,0);
+  assert.equal(f.counts.stdin,1);assert.equal(f.counts.handoff,1);assert.equal(f.manifest.passed,false,'FIXTURE_IS_NOT_FUNCTIONAL_FLOW_PASS');
 });
