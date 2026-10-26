@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
 import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, open } from 'node:fs/promises';
@@ -1508,5 +1508,67 @@ test('bounded close observation is not cached as physical settlement after the s
       assert.equal(settled.applicationDiagnostic.errorCode,'EIO');assert.equal(settled.code,'BUILD');
       assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);assert.equal(journal.state.closes,1);
     }finally{journal.state.release();await build;await app.verify();}
+  });
+});
+
+// Direct SAME file-owner SUT; real small fixture files/FDs. Trace only observes lifecycle or injects the labelled unlink race.
+function applicationOpenTrace(handles,afterStep=async()=>{}){
+  const state={opens:0,closes:0,resolves:0,bytesRead:0,files:0,slot:null,openError:null};
+  const trace={read:bytes=>{state.bytesRead+=bytes;},file:()=>{state.files++;},async wait(operation,action){
+    if(operation==='OPEN'){state.opens++;state.slot=[...handles][0];const resolve=state.slot.resolve;
+      state.slot.resolve=()=>{state.resolves++;resolve();};}
+    if(operation==='CLOSE_FD')state.closes++;
+    try{const result=await action();await afterStep(operation,result);return result;}
+    catch(error){if(operation==='OPEN')state.openError=error;throw error;}
+  }};return {state,trace};
+}
+test('native open rejection after a real unlink race settles only NOT_CREATED, propagates the same error and never closes or retries',async()=>{
+  await withApplicationFixture('normal',async({primary})=>{
+    const file=path.join(primary,'src/main.ts'),handles=new Set();let stats=0,openerReads=0,substituteCalls=0;
+    const f=applicationOpenTrace(handles,async operation=>{if(operation==='STAT'&&++stats===2)await rm(file);});
+    // Getter is an explicit private-seam adversary: capture once, invoke that very builtin, never compare a later property value.
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),get open(){openerReads++;return openerReads===1?open:async()=>{substituteCalls++;throw new Error('NOT_THE_CAPTURED_OPENER');};}};
+    await assert.rejects(__privacyApplicationFile(file,handles,{},io,f.trace),error=>error===f.state.openError&&error.code==='ENOENT');
+    const slot=f.state.slot;
+    assert.equal(openerReads,1);assert.equal(substituteCalls,0);assert.equal(f.state.opens,1);assert.equal(f.state.closes,0);assert.equal(f.state.resolves,1);
+    assert.equal(handles.size,0);assert.equal(slot.handle,null);assert.equal(slot.closed,false);assert.equal(slot.notCreated,true);await slot.done;
+  });
+});
+test('native opener returning a genuine FD still requires its original close on success and on a later quota rejection',async()=>{
+  for(const mode of ['success','quota'])await withApplicationFixture('normal',async({primary})=>{
+    const file=path.join(primary,'src/main.ts'),handles=new Set(),f=applicationOpenTrace(handles),bytes=await readFile(file);
+    if(mode==='quota')await assert.rejects(__privacyApplicationFile(file,handles,{expectedSize:0},undefined,f.trace),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+    else{const row=await __privacyApplicationFile(file,handles,{},undefined,f.trace);assert.equal(row.size,bytes.length);assert.equal(row.sha256,createHash('sha256').update(bytes).digest('hex'));}
+    const slot=f.state.slot;assert.ok(slot.handle&&slot.closed&&!slot.notCreated);await applicationFdClosed(slot.handle);
+    assert.equal(f.state.opens,1);assert.equal(f.state.closes,1);assert.equal(f.state.resolves,1);assert.equal(handles.size,0);await slot.done;
+  });
+});
+test('custom factory creating an FD then throwing without returning it stays UNKNOWN even with genuine ENOENT or EIO Error codes',async()=>{
+  for(const code of ['ENOENT','EIO'])await withApplicationFixture('normal',async({primary})=>{
+    const file=path.join(primary,'src/main.ts'),handles=new Set(),f=applicationOpenTrace(handles),original=Object.assign(new Error('PRIVATE_FACTORY_ERROR'),{code});let leaked,opens=0;
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(...args){opens++;leaked=await open(...args);throw original;}};
+    try{
+      await assert.rejects(__privacyApplicationFile(file,handles,{},io,f.trace),error=>error===original);
+      const slot=f.state.slot;let settled=false;void slot.done.then(()=>{settled=true;});await Promise.resolve();
+      assert.ok(handles.has(slot)&&slot.handle===null&&!slot.closed&&!slot.notCreated&&!settled);assert.ok((await leaked.stat()).isFile());
+      assert.equal(opens,1);assert.equal(f.state.opens,1);assert.equal(f.state.closes,0);assert.equal(f.state.resolves,0);
+      await leaked.close();await applicationFdClosed(leaked);await Promise.resolve();
+      assert.ok(handles.has(slot)&&!slot.closed&&!settled,'FACTORY_EXTERNAL_CLOSE_ADOPTED');
+    }finally{if(leaked)try{await leaked.stat();await leaked.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});
+test('observed handle read error closes once; close error retains the same FD barrier without retry or external-close adoption',async()=>{
+  for(const fault of ['read','close'])await withApplicationFixture('normal',async({primary})=>{
+    const file=path.join(primary,'src/main.ts'),handles=new Set(),f=applicationOpenTrace(handles),original=Object.assign(new Error('PRIVATE_FD_ERROR'),{code:'EIO'});let handle,opens=0,closes=0;
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(...args){opens++;handle=await open(...args);
+      return {stat:options=>handle.stat(options),read:(...args)=>{if(fault==='read')throw original;return handle.read(...args);},async close(){closes++;if(fault==='close')throw original;await handle.close();}};}};
+    try{
+      await assert.rejects(__privacyApplicationFile(file,handles,{},io,f.trace),error=>error===original);
+      const slot=f.state.slot;let settled=false;void slot.done.then(()=>{settled=true;});await Promise.resolve();
+      assert.equal(opens,1);assert.equal(closes,1);assert.equal(f.state.opens,1);assert.equal(f.state.closes,1);assert.ok(slot.handle&&!slot.notCreated);
+      if(fault==='read'){assert.ok(slot.closed&&settled);assert.equal(handles.size,0);assert.equal(f.state.resolves,1);await slot.done;await applicationFdClosed(handle);}
+      else{assert.ok(handles.has(slot)&&!slot.closed&&!settled);assert.equal(f.state.resolves,0);assert.ok((await handle.stat()).isFile());
+        await handle.close();await applicationFdClosed(handle);await Promise.resolve();assert.ok(handles.has(slot)&&!slot.closed&&!settled,'FD_EXTERNAL_CLOSE_ADOPTED');assert.equal(closes,1);}
+    }finally{if(handle)try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
   });
 });

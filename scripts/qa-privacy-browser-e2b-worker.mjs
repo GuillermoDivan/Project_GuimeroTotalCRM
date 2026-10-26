@@ -18,6 +18,7 @@ import { privateFrames, privateMessages, privacyApplicationStages, privacyApplic
 import { openControlReceiver, requireProcessEffectsActive } from './qa-process-effects.mjs';
 import { createPrivacyBrowserOriginals, retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 
+const nativeApplicationOpen=open; // Pin the builtin before any owner/dependency creator can replace its property.
 const kinds = Object.freeze(['email', 'password', 'body', 'access', 'refresh', 'verification']);
 const applicationProofs = new WeakMap(); // Same owner references, never a caller manifest/summary as authority.
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
@@ -342,12 +343,19 @@ const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const fileIdentity=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
 const regular=stat=>{if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1n)throw invalid('PRIVACY_APPLICATION_INVALID');return stat;};
 function applicationSlot(handles){let resolve;const slot={handle:null,closed:false,done:new Promise(done=>{resolve=done;})};slot.resolve=resolve;handles.add(slot);return slot;}
-const applicationFileIo=Object.freeze({open,lstat,allocate:size=>Buffer.allocUnsafe(size)});
+const applicationFileIo=Object.freeze({open:nativeApplicationOpen,lstat,allocate:size=>Buffer.allocUnsafe(size)});
 async function applicationFile(file,handles,{remaining=2147483648,maxSize=2147483648,expectedSize,observed,text=false}={},io=applicationFileIo,trace) {
   const step=(op,action)=>trace?trace.wait(op,action):action();
   await step('GATE',()=>owned(file));const before=regular(await step('STAT',()=>io.lstat(file,{bigint:true})));if(!samePhysicalPath(file,await step('STAT',()=>realpath(file))))throw invalid('PRIVACY_APPLICATION_INVALID');
-  const slot=applicationSlot(handles);let size,hash,content;
-   try{slot.handle=await step('OPEN',()=>io.open(file,'r'));const accepted=regular(await step('STAT',()=>slot.handle.stat({bigint:true})));
+   const opener=io.open,slot=applicationSlot(handles);let size,hash,content;
+    try{slot.handle=await step('OPEN',async()=>{
+      try{return await Reflect.apply(opener,io,[file,'r']);}
+      catch(error){
+        // Only this exact native API rejection proves no handle was created/delivered. Custom unreturned factories stay UNKNOWN.
+        if(opener===nativeApplicationOpen){slot.notCreated=true;handles.delete(slot);slot.resolve();}
+        throw error;
+      }
+    });const accepted=regular(await step('STAT',()=>slot.handle.stat({bigint:true})));
     if(!Number.isSafeInteger(remaining)||remaining<0||!Number.isSafeInteger(maxSize)||maxSize<0||accepted.size<0n
       ||accepted.size>BigInt(remaining)||accepted.size>BigInt(maxSize)||expectedSize!==undefined&&(!Number.isSafeInteger(expectedSize)||expectedSize<0||accepted.size!==BigInt(expectedSize))
       ||!fileIdentity(before,accepted)||observed&&!fileIdentity(observed,accepted)
@@ -360,8 +368,9 @@ async function applicationFile(file,handles,{remaining=2147483648,maxSize=214748
     if(!fileIdentity(accepted,regular(await slot.handle.stat({bigint:true})))||!fileIdentity(accepted,regular(await lstat(file,{bigint:true}))))throw invalid('PRIVACY_APPLICATION_INVALID');
    }finally{if(slot.handle){await step('CLOSE_FD',()=>slot.handle.close());slot.closed=true;handles.delete(slot);slot.resolve();}}
   if(!fileIdentity(before,regular(await lstat(file,{bigint:true}))))throw invalid('PRIVACY_APPLICATION_INVALID');
-   trace?.file();return {size,sha256:hash.digest('hex'),identity:before,...(text?{text:content.toString('utf8')}:{})};
+    trace?.file();return {size,sha256:hash.digest('hex'),identity:before,...(text?{text:content.toString('utf8')}:{})};
 }
+export { applicationFile as __privacyApplicationFile }; // Private Node lifecycle seam; executes the same file-owner algorithm.
 async function applicationTree(directory,handles,primary=false,entryLimit=100000,byteLimit=2147483648,expectedFiles,io=applicationFileIo,trace) {
   const files=new Map(),dirs=new Set(['']),dirIds=new Map(),aliases=new Set();let entries=0,bytes=0;
   const walk=async(folder,relative,depth)=>{
