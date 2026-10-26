@@ -4,8 +4,8 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, openPrivacyBrowserChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
-import { privateFrames } from './qa-business-browser-child.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
+import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
 import { readFile, mkdir, writeFile, lstat, realpath, rm, link, open } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
@@ -210,14 +210,21 @@ async function withPeer(mode, action) {
   const stats = { registrations: 0, terminals: 0, auth: 0, listenerClosed: false, registered: registered.promise };
   const server = net.createServer({ allowHalfOpen: true }, peer => {
     peers.add(peer); joins.push(new Promise(resolve => peer.once('close', () => { closed.add(peer); resolve(); })));
-    peer.on('error', () => {}); peer.on('end', () => { if (mode !== 'no-terminal-eof' && !peer.writableEnded) peer.end(); });
+    peer.on('error', () => {}); peer.on('end', () => { if (!['no-terminal-eof','setup-no-eof'].includes(mode) && !peer.writableEnded) peer.end(); });
     if (mode === 'reset') { peer.destroy(); return; }
     const frames = privateFrames(peer), counts = Object.fromEntries(keys.map(key => [key, 0]));
     jobs.push((async () => {
       for (;;) {
         const request = await frames.next(500);
         assert.ok(Object.keys(binding()).every(key => request[key] === binding()[key]), 'NODE_PEER_BINDING_MISMATCH');
-        if (Object.keys(request).length === 5) { stats.auth++; await frames.send({ schema: 1, ok: true }); continue; }
+        if (Object.keys(request).length === 5) { stats.auth++;
+          if(mode.startsWith('setup-')){
+            await frames.send({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',apiOrigin:'http://127.0.0.1:45124'});
+            if(mode==='setup-partial')peer.write(Buffer.from([0,0]));
+            return; // Explicit Node peer emulating PF01, NOT a Java fixture or E2-B.
+          }
+          await frames.send({ schema: 1, ok: true }); continue;
+        }
         if (request.op === 'register-known') {
           stats.registrations++; registered.resolve(); counts[request.kind]++;
           if (mode === 'unexpected-eof') { peer.end(); return; }
@@ -1078,6 +1085,7 @@ function setupReferences(runId,originals){const peer=deferred(),bootstrap=deferr
   const deliver=extra=>peer.resolve({schema:1,run:runId,operation:options.operation,nodeResource:options.nodeResource,jvmResource:options.jvmResource,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',port:45123,session:'44444444-4444-4444-8444-444444444444',...extra});
   const channel=answer=>cfg=>{state.channels++;assert.ok(cfg.binding.resource===options.jvmResource&&cfg.binding.resource!==options.nodeResource&&cfg.binding.nonce.length===43,'SETUP_BINDING_NAMESPACE');
     return {ready:Promise.resolve(),wire:()=>({send:async value=>{state.auth++;assert.ok(Object.keys(value).length===5&&value.nonce===cfg.binding.nonce,'SETUP_AUTH_NOT_FIVE');},next:async()=>answer}),
+      endIncomplete:async()=>{}, // Fake intentionally does NOT assert physical EOF; the previous negative oracle stays unchanged.
       close:async()=>{state.channelClosed=true;},summary:()=>({socketClosed:state.channelClosed,peerEnded:false,writeFinished:state.channelClosed})};};
   return {options,state,peer,bootstrap:bootstrap.promise,deliver,channel};
 }
@@ -1129,4 +1137,252 @@ test('AR74-F2 actual entry poller has ONE pending read/callback across repeated 
   const failing=watchPrivacySetupControl({stopped:()=>lateError.promise,bootstrapAllowed:async()=>true},async()=>{lateActions++;},{schedule,cancel});
   const faultTick=task;task=null;faultTick();const sealed=failing.close();lateError.reject(new Error('SETUP_FAKE_READ_FAILURE'));await sealed;
   assert.ok(failing.summary().readFailed&&failing.summary().sealed&&!failing.summary().pending&&lateActions===0,'SETUP_SEAL_ERASED_IO_FAILURE_OR_REGRANTED_AUTHORITY');
+});
+
+test('PF01 setup half-close observes real Node TCP FIN EOF and close without browser terminal ACK or full completion',async()=>{
+  await withPeer('setup-normal',async({open,stats})=>{
+    let browserChecks=0;const channel=open({afterBrowserClosed:async()=>{browserChecks++;return false;}});await channel.ready;
+    await channel.wire().send(binding());const reply=await channel.wire().next(5000);
+    assert.ok(reply.stage==='BOOTSTRAP_ONLY','SETUP_TCP_SINGLE_REPLY');
+    const first=channel.endIncomplete();assert.ok(first===channel.endIncomplete(),'SETUP_EOF_NOT_IDEMPOTENT');await first;
+    const s=channel.summary();assert.ok(s.peerEnded&&s.writeFinished&&s.socketClosed&&!s.hadError&&s.source.ended&&!s.source.failed
+      &&s.source.queuedCount===0&&s.source.bufferedBytes===0&&!s.source.pendingRead&&!s.terminalAck&&!s.complete&&s.code==='CLOSED_EARLY'
+      &&s.phase==='CLOSED_INCOMPLETE'&&stats.auth===1&&stats.terminals===0&&stats.registrations===0&&browserChecks===0,'SETUP_EOF_FABRICATED_FLOW_COMPLETION');
+    await channel.close();assert.ok(!channel.summary().complete&&!channel.summary().terminalAck,'SETUP_CLEANUP_UPGRADED_TO_BROWSER_PASS');
+  });
+});
+test('PF01 setup partial frame missing peer FIN and pending transaction reject without manufacturing EOF or terminal ACK',async()=>{
+  for(const mode of ['setup-partial','setup-no-eof'])await withPeer(mode,async({open,stats})=>{
+    const channel=open();await channel.ready;await channel.wire().send(binding());
+    if(mode==='setup-partial'){
+      // A full reply can resolve before a later TCP data event carries the partial prefix.
+      // Both read outcomes are valid; rejection is mandatory AFTER that actual prefix is observed.
+      try{await channel.wire().next(5000);}catch(error){assert.ok(fixed(error,'PRIVACY_BROWSER_CHANNEL_INVALID'),'SETUP_PARTIAL_READ_ERROR_NOT_FIXED');}
+      const deadline=performance.now()+1000;
+      while(channel.summary().code==='OK'&&performance.now()<deadline)await new Promise(resolve=>setTimeout(resolve,5));
+      const observed=channel.summary();assert.ok(observed.source?.bufferedBytes===2&&observed.code!=='OK','SETUP_PARTIAL_PREFIX_NOT_OBSERVED');
+    }else await channel.wire().next(5000);
+    await channelRejected(()=>channel.endIncomplete());const s=channel.summary();
+    assert.ok(!s.complete&&!s.terminalAck&&stats.terminals===0&&(mode!=='setup-no-eof'||!s.peerEnded),'SETUP_UNOBSERVED_EOF_ACCEPTED');
+  });
+  await withPeer('setup-normal',async({open,stats})=>{
+    const channel=open();await channel.ready;await channel.wire().send(binding());
+    await channelRejected(()=>channel.endIncomplete());assert.ok(!channel.summary().complete&&!channel.summary().terminalAck&&stats.terminals===0,'SETUP_PENDING_TRANSACTION_BYPASSED');
+  });
+});
+
+test('PF01 setup composes actual Node standby HTTP and TCP EOF with explicit fake control refs and never builds or passes AUTH_MAIL',async()=>{
+  await withApplicationFixture('normal',async({runId,originals,apiOrigin})=>{
+    const refs=setupReferences(runId,originals),peers=new Set(),closed=[],jobs=[];let auth=0,unexpected=false,cap;
+    const session='44444444-4444-4444-8444-444444444444';
+    const server=net.createServer({allowHalfOpen:true},peer=>{
+      peers.add(peer);closed.push(new Promise(resolve=>peer.once('close',resolve)));peer.on('error',()=>{});
+      peer.on('end',()=>{if(!peer.writableEnded)peer.end();});const frames=privateFrames(peer);
+      jobs.push((async()=>{
+        const frame=await frames.next(1000),expected={run:runId,operation:refs.options.operation,resource:refs.options.jvmResource,session,nonce:cap.nonceRef()};
+        assert.ok(Object.keys(frame).length===5&&Object.keys(expected).every(key=>frame[key]===expected[key]),'SETUP_NODE_PEER_AUTH');auth++;
+        await frames.send({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',apiOrigin});
+      })().catch(()=>{unexpected=true;peer.destroy();}));
+    });
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+    try{
+      cap=createPrivacyBrowserSetup(refs.options);await cap.ready;const boot=await refs.bootstrap;
+      assert.ok((await applicationGet(boot.origin)).status===503,'SETUP_COMPOSED_STANDBY_MISSING');
+      refs.deliver({port:server.address().port,session});const result=await cap.done;
+      assert.ok(result.setupObserved&&result.standbyObserved&&result.applicationClosed&&result.channelClosed&&result.channelEof&&result.channelFinished&&result.closed
+        &&result.controlPassed&&result.expectedIncomplete&&!result.passed&&result.code==='OK'&&result.stage==='FLOW_NOT_IMPLEMENTED'
+        &&auth===1&&!unexpected&&!originals.summary().builderAttempted,'SETUP_COMPOSITION_FABRICATED_FLOW_OR_CLOSURE');
+    }finally{
+      refs.deliver();await cap?.close();for(const peer of peers)if(!peer.destroyed)peer.destroy();await Promise.all(closed);await Promise.all(jobs);
+      await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
+      assert.ok(!server.listening&&!unexpected,'SETUP_NODE_PEER_NOT_CLOSED');
+    }
+  });
+});
+
+// A8b: genuine application owner/FS/HTTP and registry; builder Worker/SDK + Java wire are EXPLICIT FAKES.
+function buildInputWire(transform=ack=>ack) {
+  const f=wireFixture(),next=f.wire.next;
+  f.wire.next=async timeout=>{
+    if(f.state.last.op!=='inputs-complete')return next(timeout);
+    assert.ok(timeout===5000&&Object.keys(f.state.last).length===7,'BUILD_MILESTONE_SHAPE_OR_DEADLINE');
+    if(f.state.phaseWait)await f.state.phaseWait;
+    return transform({schema:1,ok:true,caseId:'AUTH_MAIL',phase:'TOKENS'});
+  };return f;
+}
+async function buildInputs(cap){for(const kind of ['email','password','body'])await cap.input(kind,values[kind]);}
+async function buildInputRejected(work){let failed=false;try{await work();}catch(error){failed=fixed(error,'PRIVACY_BUILD_INPUTS_INVALID');}assert.ok(failed,'BUILD_INPUT_FAILURE_NOT_FIXED');}
+test('A8b same owner probe compares actual bounded GET hash and HEAD length with its verified producer index, not caller metadata',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,primary,runId})=>{
+    const app=create();await app.ready;await app.build(apiOrigin);
+    const expected=await readFile(path.join(path.dirname(primary),'application/dist/browser/index.html'));
+    const result=await app.probeIndex();
+    assert.ok(Object.isFrozen(result)&&result.scope==='OWN_INDEX_GET_HEAD_ONLY'&&result.size===expected.length
+      &&result.sha256===createHash('sha256').update(expected).digest('hex')&&app.summary().requests===2,'BUILD_INDEX_EXPECTATION_NOT_OWNER_BOUND');
+    assert.ok(await app.verify()&&app.summary().openFiles===0&&app.summary().openStreams===0,'BUILD_PROBE_FD_NOT_CLOSED');
+    assert.throws(()=>createPrivacyBuildInputControl({wire:buildInputWire().wire,capture:new PrivacyBrowserCapture(),binding:{...binding(),run:runId},application:{...app}}),
+      error=>fixed(error,'PRIVACY_BUILD_INPUTS_ADMISSION'),'BUILD_FAKE_APPLICATION_PROOF_ACCEPTED');
+  });
+});
+test('A8b index probe rejects forged body header length MIME cache and aborted response even with status200, then closes its own clients',async()=>{
+  for(const mode of ['body-hash','head-size','mime','cache','aborted'])await withApplicationFixture('normal',async({create,apiOrigin,state})=>{
+    let intercept=false;
+    const app=create({}, {createServer:handler=>{
+      const server=http.createServer((req,res)=>{
+        if(!intercept){handler(req,res);return;}
+        const text='<html>fixture application</html>',body=mode==='body-hash'?'x'.repeat(Buffer.byteLength(text)):text;
+        res.writeHead(200,{'Content-Type':mode==='mime'?'text/plain':'text/html; charset=utf-8','Cache-Control':mode==='cache'?'public':'no-store',
+          'Content-Length':Buffer.byteLength(text)+(mode==='head-size'&&req.method==='HEAD'?1:0)});
+        if(mode==='aborted'){res.write('short');res.socket.destroy();}else res.end(body);
+      });state.servers.push(server);return server;
+    }});await app.ready;await app.build(apiOrigin);intercept=true;
+    await applicationReject(()=>app.probeIndex());await app.close();
+    assert.ok(app.summary().code!=='OK'&&app.summary().closed&&app.summary().openFiles===0&&app.summary().openSockets===0,'BUILD_PROBE_ERROR_OR_CLIENT_CLOSE_ERASED');
+  });
+});
+test('A8b phase control uses one real registry reference, three private INPUTS then local owner probes and exact authenticated milestone ACK, never C3 PASS',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,state,runId})=>{
+    const app=create();await app.ready;
+    const capture=new PrivacyBrowserCapture(),wire=buildInputWire(),phaseAck=deferred(),sent=deferred();wire.state.phaseWait=phaseAck.promise;
+    wire.state.send=frame=>{if(frame.op==='inputs-complete')sent.resolve();};
+    const control=createPrivacyBuildInputControl({wire:wire.wire,capture,binding:{...binding(),run:runId},application:app});
+    await buildInputs(control);assert.ok(capture.secretSummary().values===3&&!capture.secretSummary().sealed&&!capture.captureSummary().sourceComplete,'BUILD_FAKE_C2_OR_SIX_KINDS');
+    await app.build(apiOrigin);const pending=control.completeInputs();await sent.promise;
+    assert.ok(control.status().phase==='INPUTS'&&control.status().pending&&wire.state.sends===4&&state.workers===1,'BUILD_PHASE_BEFORE_ACK_OR_DUPLICATE_BUILDER');
+    phaseAck.resolve();await pending;
+    const status=control.status();assert.ok(status.phase==='TOKENS'&&status.inputs===3&&status.tokenRegistrations===0&&status.c3==='INCOMPLETE'
+      &&!status.passed&&!status.controlPassed&&capture.secretSummary().values===3&&!capture.secretSummary().sealed,'BUILD_INFRA_BECAME_PRIVACY_PASS');
+    for(const kind of ['email','password','body'])assert.ok(!JSON.stringify(status).includes(values[kind]),'BUILD_REPORT_EXPOSED_INPUT');
+    await buildInputRejected(()=>control.input('access',values.access));assert.ok(wire.state.sends===4,'BUILD_TOKEN_AFTER_MILESTONE_SENT');
+  });
+});
+test('A8b source-fixed input ordering milestone readiness exact ACK and retained pending work reject without late phase admission',async()=>{
+  for(const mode of ['wrong-kind','early-hito','no-build','bad-ack','ack-schema','ack-case','ack-phase','ack-getter','closed-owner','stopped','concurrent','revoked-after-probe'])await withApplicationFixture('normal',async({create,apiOrigin,runId})=>{
+    let apiAllowed=true,touched=false;const app=create({admitApi:async origin=>apiAllowed&&origin===apiOrigin});await app.ready;const capture=new PrivacyBrowserCapture(),wire=buildInputWire(ack=>{
+      if(mode==='bad-ack')return {...ack,extra:true};if(mode==='ack-schema')return {...ack,schema:'1'};
+      if(mode==='ack-case')return {...ack,caseId:'SESSION'};if(mode==='ack-phase')return {...ack,phase:'INPUTS'};
+      if(mode==='ack-getter')Object.defineProperty(ack,'ok',{get(){touched=true;return true;}});return ack;
+    });
+    const control=createPrivacyBuildInputControl({wire:wire.wire,capture,binding:{...binding(),run:runId},application:app});
+    if(mode==='wrong-kind')await buildInputRejected(()=>control.input('access',values.access));
+    else if(mode==='early-hito')await buildInputRejected(()=>control.completeInputs());
+    else if(mode==='concurrent'){
+      const held=deferred(),started=deferred();wire.state.send=async()=>{started.resolve();await held.promise;};
+      const pending=control.input('email',values.email);const observed=pending.then(()=>false,error=>fixed(error,'PRIVACY_BUILD_INPUTS_INVALID'));
+      await started.promise;await buildInputRejected(()=>control.input('password',values.password));
+      assert.ok(control.status().pending,'BUILD_CONCURRENT_REJECTION_LOST_RETAINED_WORK');held.resolve();assert.ok(await observed,'BUILD_LATE_INPUT_REOPENED_CONTROL');
+    }else{
+      await buildInputs(control);if(mode!=='no-build')await app.build(apiOrigin);
+      if(mode==='closed-owner')await app.close();if(mode==='stopped')control.stop();
+      if(mode==='revoked-after-probe'){
+        const held=deferred(),sent=deferred();wire.state.phaseWait=held.promise;wire.state.send=frame=>{if(frame.op==='inputs-complete')sent.resolve();};
+        const pending=control.completeInputs();const observed=buildInputRejected(()=>pending);await sent.promise;apiAllowed=false;held.resolve();await observed;
+      }else await buildInputRejected(()=>control.completeInputs());
+    }
+    const status=control.status();assert.ok(status.phase==='INPUTS'&&status.tokenRegistrations===0&&!status.passed&&!status.controlPassed&&status.c3==='INCOMPLETE'&&!touched,'BUILD_REJECTED_PHASE_OR_C3_ACCEPTED');
+  });
+});
+
+test('AR77-F1 genuine application from another run rejects before registry wire probe or milestone effects',async()=>{
+  await withApplicationFixture('normal',async({create,runId,state})=>{
+    const app=create();await app.ready; // Genuine capability/owner, not a clone or JSON summary.
+    const capture=new PrivacyBrowserCapture(),wire=buildInputWire();
+    const foreignRun=runId.slice(0,-1)+(runId.endsWith('0')?'1':'0');
+    assert.ok(foreignRun!==runId,'BUILD_FOREIGN_RUN_FIXTURE_NOT_DISTINCT');
+    assert.throws(()=>createPrivacyBuildInputControl({wire:wire.wire,capture,binding:{...binding(),run:foreignRun},application:app}),
+      error=>fixed(error,'PRIVACY_BUILD_INPUTS_ADMISSION'),'BUILD_FOREIGN_GENUINE_OWNER_ACCEPTED');
+    const registry=capture.secretSummary(),owner=app.summary();
+    assert.ok(registry.values===0&&Object.values(registry.counts).every(count=>count===0)
+      &&wire.state.sends===0&&wire.state.receives===0&&wire.state.healthCalls===0,'BUILD_FOREIGN_RUN_REGISTER_OR_WIRE_EFFECT');
+    assert.ok(owner.code==='OK'&&owner.ready&&!owner.buildAttempted&&!owner.workerAttempted&&owner.requests===0
+      &&state.workers===0,'BUILD_FOREIGN_RUN_PROBE_BUILD_OR_MILESTONE_EFFECT');
+  });
+});
+
+// Joint Node composition SUT. TCP peer simulates Java; receiver/IPC and SDK Worker are explicit fakes, never native PF02.
+async function jointBuildFixture(fault,action){
+  await withApplicationFixture('normal',async({create,runId,originals,apiOrigin,state})=>{
+    const refs=setupReferences(runId,originals),peers=new Set(),closes=[],jobs=[],counts=Object.fromEntries(keys.map(key=>[key,0]));
+    let cap,registrations=0,milestones=0,peerEof=false,unexpected=false;
+    const server=net.createServer({allowHalfOpen:true},peer=>{
+      peers.add(peer);closes.push(new Promise(resolve=>peer.once('close',resolve)));peer.on('error',()=>{});
+      const ended=new Promise(resolve=>{peer.once('end',()=>{peerEof=true;if(!peer.writableEnded)peer.end();resolve();});peer.once('close',resolve);}),frames=privateFrames(peer);
+      const send=async value=>{if(fault!=='fragmented-ack')return frames.send(value);
+        const bytes=Buffer.from(JSON.stringify(value)),header=Buffer.alloc(4),cut=Math.floor(bytes.length/2);header.writeUInt32BE(bytes.length);
+        peer.write(Buffer.concat([header,bytes.subarray(0,cut)]));await new Promise(resolve=>setImmediate(resolve));
+        return new Promise((resolve,reject)=>peer.write(bytes.subarray(cut),error=>error?reject(error):resolve()));};
+      jobs.push((async()=>{
+        const auth=await frames.next(1000),nonce=cap.nonceRef();
+        assert.ok(Object.keys(auth).length===5&&auth.run===runId&&auth.resource===refs.options.jvmResource&&auth.nonce===nonce,'JOINT_AUTH_NAMESPACE');
+        await send({schema:1,ok:true,caseId:'AUTH_MAIL',stage:fault==='setup-stage'?'BOOTSTRAP_ONLY':'BUILD_REGISTER_INPUTS',apiOrigin});
+        if(fault==='setup-stage'){await ended;return;}
+        for(const [index,kind]of ['EMAIL','PASSWORD','BODY'].entries()){
+          const frame=await frames.next(1000);assert.ok(Object.keys(frame).length===11&&frame.run===runId&&frame.phase==='INPUTS'
+            &&frame.op==='register-known'&&frame.seq===index+1&&frame.kind===kind&&typeof frame.value==='string','JOINT_INPUT_FRAME');
+          registrations++;counts[kind]++;await send({schema:1,ok:true,seq:frame.seq,kind,counts:{...counts}});
+        }
+        const milestone=await frames.next(5000);assert.ok(Object.keys(milestone).length===7&&milestone.op==='inputs-complete'
+          &&milestone.caseId==='AUTH_MAIL'&&milestone.run===runId&&state.workers===1,'JOINT_MILESTONE_NOT_AFTER_BUILD');milestones++;
+        await send({schema:1,ok:true,caseId:'AUTH_MAIL',phase:fault==='phase-ack'?'INPUTS':'TOKENS'});await ended;
+      })().catch(()=>{unexpected=true;peer.destroy();}));
+    });
+    await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+    try{
+      cap=createPrivacyBrowserBuildRegistration(refs.options,{createApplication:options=>create(options,fault==='receipt-error'?{receipt:async()=>{throw Object.assign(new Error('PRIVATE_RECEIPT_ERROR_NOT_EXPORTED'),{code:'EIO'});}}:{})});await cap.ready;const boot=await refs.bootstrap;
+      assert.ok(boot.stage==='BUILD_REGISTER_INPUTS'&&(await applicationGet(boot.origin)).status===503,'JOINT_BOOTSTRAP_NOT_STANDBY');
+      refs.deliver({stage:'BUILD_REGISTER_INPUTS',port:server.address().port});
+      await action({cap,originals,state,counts,finish:async()=>{const result=await cap.done;await Promise.all(jobs);return {result,registrations,milestones,peerEof,unexpected};}});
+    }finally{
+      refs.deliver();await cap?.close();for(const peer of peers)if(!peer.destroyed)peer.destroy();await Promise.all(closes);await Promise.all(jobs);
+      await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));assert.ok(!server.listening,'JOINT_PEER_LISTENER_NOT_CLOSED');
+    }
+  });
+}
+test('PF02 joint Node component composes standby authenticated API three inputs one build owner GET HEAD milestone and real incomplete EOF, never privacy PASS',async()=>{
+  for(const fault of ['normal','fragmented-ack'])await jointBuildFixture(fault,async({cap,originals,state,finish})=>{
+    const {result:s,registrations,milestones,peerEof,unexpected}=await finish();
+    assert.ok(s.code==='OK'&&s.setupObserved&&s.standbyObserved&&s.buildObserved&&s.phaseObserved&&s.inputs===3&&registrations===3&&milestones===1
+      &&s.closed&&s.applicationClosed&&s.channelClosed&&s.channelEof&&s.channelFinished&&s.channelSourceClosed&&peerEof&&!unexpected&&state.workers===1,'JOINT_COMPONENT_INCOMPLETE');
+    assert.ok(!s.passed&&!s.controlPassed&&s.result==='INCOMPLETE_PRIVACY'&&s.c3==='INCOMPLETE'&&!s.c3SourceComplete&&!s.c3KindsComplete
+      &&s.tokenRegistrations===0&&s.functionalRegistrations===0&&!('sourceSafe'in s)&&!('transportVerified'in s),'JOINT_PARTIAL_C3_BECAME_PASS');
+    for(const name of ['stdout','stderr'])originals.endWrapper(name);
+    assert.ok(originals.checkBootstrapNonce(cap.nonceRef())&&originals.summary().builderComplete,'JOINT_ORIGINALS_NOT_CLOSED');
+  });
+});
+test('PF02 joint component rejects wrong setup or phase ACK rather than treating known failure as expected C3 incompleteness',async()=>{
+  for(const fault of ['setup-stage','phase-ack'])await jointBuildFixture(fault,async({finish,state})=>{
+    const {result:s,registrations,milestones}=await finish();
+    assert.ok(s.code!=='OK'&&!s.phaseObserved&&!s.passed&&!s.controlPassed&&s.c3==='INCOMPLETE'&&s.closed,'JOINT_KNOWN_FAILURE_FORGIVEN');
+    assert.ok(fault==='setup-stage'?registrations===0&&milestones===0&&state.workers===0:registrations===3&&milestones===1&&state.workers===1,'JOINT_LATE_ADMISSION_AFTER_REJECTION');
+  });
+});
+test('PF02 joint originals retain a nonce emitted by the fake builder and deny its check after real stream closure',async()=>{
+  await jointBuildFixture('normal',async({cap,originals,state,finish})=>{
+    await state.workerCreated;state.worker.stderr.write(cap.nonceRef());await finish();
+    for(const name of ['stdout','stderr'])originals.endWrapper(name);
+    assert.ok(!originals.checkBootstrapNonce(cap.nonceRef())&&!originals.healthy(),'JOINT_BUILDER_NONCE_NOT_CHECKED');
+  });
+});
+
+test('QA90-F1 negative diagnostic retains actual pending await prefix first error and bounded counters without raw or getter access',async()=>{
+  let time=10,touched=false;const d=createPrivacyApplicationDiagnostic(()=>time),held=deferred(),scope=d.scope('COPY_FILES');
+  const pending=scope.wait('READ',()=>held.promise);scope.read(64);time=35;d.record('CLOSE_REQUESTED');
+  const prefix=d.snapshot();assert.ok(prefix.stage==='COPY_FILES'&&prefix.operation==='READ'&&prefix.pending&&prefix.operationMs===25&&prefix.bytesRead===64
+    &&prefix.trigger==='CLOSE_REQUESTED'&&prefix.errorCode==='UNKNOWN'&&prefix.waitMsByStage.COPY_FILES===25,'DIAG_PENDING_PREFIX_LOST');
+  held.resolve();await pending;d.record('ERROR',Object.assign(new Error('PRIVATE_LATE_ERROR'),{code:'EIO'}));assert.equal(d.snapshot(),prefix);
+  const e=createPrivacyApplicationDiagnostic(()=>time);await assert.rejects(e.wait('SOURCE_SNAPSHOT','TREE',async()=>{throw Object.assign(new Error('PRIVATE_ORIGINAL_ERROR'),{code:'EACCES'});}));
+  const first=e.snapshot();e.record('ERROR',Object.assign(new Error('PRIVATE_SECOND_ERROR'),{code:'ENOSPC'}));
+  assert.ok(first.errorCode==='EACCES'&&e.snapshot()===first&&!JSON.stringify(first).includes('PRIVATE'),'DIAG_ERROR_NOT_FIRST_OR_EXPOSED_RAW');
+  const getter=createPrivacyApplicationDiagnostic(),error=new Error('PRIVATE_GETTER');Object.defineProperty(error,'code',{get(){touched=true;return 'EIO';}});getter.record('ERROR',error);
+  assert.ok(!touched&&getter.snapshot().errorCode==='UNKNOWN','DIAG_ERROR_GETTER_CALLED');
+  for(const changed of [{...first,path:'private'},{...first,stage:'FREE_STAGE'},{...first,bytesRead:214748364801},{...first,errorCode:'PRIVATE_ERROR'}])assert.throws(()=>projectPrivacyApplicationDiagnostic(changed));
+});
+test('QA90-F1 app receipt failure reaches strict Node END diagnostic, never a completed copy build or expected C3-only success',async()=>{
+  await jointBuildFixture('receipt-error',async({finish,state})=>{
+    const {result:s}=await finish(),diagnostic=s.applicationDiagnostic;
+    assert.ok(s.code!=='OK'&&s.closed&&!s.buildObserved&&state.workers===0&&diagnostic.stage==='RECEIPT'&&diagnostic.operation==='RECEIPT'
+      &&diagnostic.errorCode==='EIO'&&diagnostic.sourceFiles===0&&diagnostic.copiedFiles===0,'DIAG_RECEIPT_FAILURE_PREFIX_NOT_PROJECTED');
+    const end=privacyBuildEnd({...s,originalsVerified:false,fdClosed:false});assert.ok(end.applicationDiagnostic.errorCode==='EIO'&&!end.passed&&!end.controlPassed,'DIAG_END_BECAME_PASS');
+    assert.ok(Buffer.byteLength(JSON.stringify(end))<4096&&!JSON.stringify(end).includes('PRIVATE'),'DIAG_END_NOT_BOUNDED_OR_RAW');
+  });
 });

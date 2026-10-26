@@ -113,7 +113,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         return open(FailurePoint.NONE,null,true);
     }
     static BusinessAcceptanceFixture openPrivacyBrowser(String origin) throws Exception {
-        check(BusinessFixtureMain.privacyBrowserSetup());
+        check(BusinessFixtureMain.privacyBrowserSetup()||BusinessFixtureMain.privacyBrowserBuild());
         PrivacyBrowserFixtureIT.admitPreparedOrigin(origin); // Bound stdin + live JVM receiver, never an origin regex as authority.
         return open(FailurePoint.NONE,origin,true);
     }
