@@ -74,6 +74,7 @@ export function createPrivacyApplicationDiagnostic(now=()=>performance.now(),onN
       try{const result=action();counts.completedOperations=Math.min(10000000,counts.completedOperations+1);return result;}
       catch(error){record('ERROR',error,frame);throw error;}finally{leave(frame,parent);}};
     return Object.freeze({wait,sync,fork:()=>context(current??ancestor),scope:stage=>Object.freeze({wait:(operation,action)=>wait(stage,operation,action),
+      fork:()=>context(current??ancestor).scope(stage),record:(trigger,error)=>record(trigger,error,trigger==='ERROR'?current??previous:undefined),
       read:bytes=>{counts.bytesRead=Math.min(214748364800,counts.bytesRead+bytes);},file:()=>{counts.filesRead=Math.min(10000000,counts.filesRead+1);}}),
       source:tree=>{counts.sourceFiles=tree.files.size;counts.sourceBytes=tree.bytes;},
       copied:bytes=>{counts.copiedFiles=Math.min(100000,counts.copiedFiles+1);counts.copiedBytes=Math.min(2147483648,counts.copiedBytes+bytes);},
@@ -368,7 +369,7 @@ async function applicationFile(file,handles,{remaining=2147483648,maxSize=214748
       ||!fileIdentity(before,accepted)||observed&&!fileIdentity(observed,accepted)
       ||!fileIdentity(accepted,regular(await lstat(file,{bigint:true}))))throw invalid('PRIVACY_APPLICATION_INVALID');
     // Quota/identity are admitted on THIS FD before allocation, decoding, hashing or the first read.
-    size=Number(accepted.size);hash=createHash('sha256');const scratch=io.allocate(Math.min(65536,size));if(text)content=io.allocate(size);
+    size=Number(accepted.size);hash=createHash('sha256');const scratch=io.allocate(Math.min(65536,size),file);if(text)content=io.allocate(size,file);
      for(let position=0;position<size;){const length=Math.min(scratch.length,size-position),result=await step('READ',()=>slot.handle.read(scratch,0,length,position));
       if(!Number.isInteger(result.bytesRead)||result.bytesRead<1||result.bytesRead>length)throw invalid('PRIVACY_APPLICATION_INVALID');
        const chunk=scratch.subarray(0,result.bytesRead);hash.update(chunk);if(text)chunk.copy(content,position);position+=result.bytesRead;trace?.read(result.bytesRead);}
@@ -410,28 +411,48 @@ async function copyApplicationFiles(files,source,directory,handles,diagnostic,ga
   if(failed)throw firstError;check();return results;
 }
 export { copyApplicationFiles as __privacyCopyApplicationFiles };
-async function applicationTree(directory,handles,primary=false,entryLimit=100000,byteLimit=2147483648,expectedFiles,io=applicationFileIo,trace) {
-  const files=new Map(),dirs=new Set(['']),dirIds=new Map(),aliases=new Set();let entries=0,bytes=0;
+async function applicationTree(directory,handles,primary=false,entryLimit=100000,byteLimit=2147483648,expectedFiles,io=applicationFileIo,trace,active=()=>true) {
+  const files=new Map(),dirs=new Set(['']),dirIds=new Map(),aliases=new Set();let entries=0,bytes=0,failed=false,firstError,wake;
+  const stop=(error,scope)=>{if(!failed){failed=true;firstError=error;scope?.record?.('ERROR',error);}};
+  const check=()=>{if(failed||!active())throw firstError??invalid('PRIVACY_APPLICATION_INVALID');};
+  const step=(scope,operation,action)=>{const run=async()=>{
+    try{if(operation!=='CLOSE_FD')check();const result=await action();if(!['OPEN','CLOSE_FD'].includes(operation))check();return result;}
+    catch(error){stop(error,scope);throw error;}
+  };return scope?scope.wait(operation,run):run();};
+  // One fixed window per traversal, not per directory. Only these 16 jobs can retain file scratch/FD refs.
+  const lanes=Array.from({length:16},()=>{const scope=trace?.fork?.()??trace;return {scope,work:null,
+    fileTrace:{wait:(operation,action)=>step(scope,operation,action),read:scope?.read??(()=>{}),file:scope?.file??(()=>{}),check}};});
+  const available=async()=>{while(true){check();const lane=lanes.find(lane=>!lane.work);if(lane)return lane;
+    await new Promise(resolve=>{wake=resolve;});}}; // One producer waiter, not repeated race subscriptions on a slow FD.
+  const meta=(operation,action)=>step(trace,operation,action);
   const walk=async(folder,relative,depth)=>{
-    if(depth>64)throw invalid('PRIVACY_APPLICATION_INVALID');await owned(folder);const s=await lstat(folder);
-    if(!s.isDirectory()||s.isSymbolicLink()||!samePhysicalPath(folder,await realpath(folder)))throw invalid('PRIVACY_APPLICATION_INVALID');
+    check();if(depth>64)throw invalid('PRIVACY_APPLICATION_INVALID');await meta('GATE',()=>owned(folder));const s=await meta('STAT',()=>lstat(folder));
+    if(!s.isDirectory()||s.isSymbolicLink()||!samePhysicalPath(folder,await meta('STAT',()=>realpath(folder))))throw invalid('PRIVACY_APPLICATION_INVALID');
     dirIds.set(relative,{dev:s.dev,ino:s.ino});
-    for(const entry of await readdir(folder,{withFileTypes:true})){
+    for(const entry of await meta('TREE',()=>readdir(folder,{withFileTypes:true}))){
+      check();
       if(primary&&(entry.name.startsWith('.env')||(relative==='node_modules'||relative.startsWith('node_modules/'))&&sdkOmissions.has(entry.name)))continue;
       if(++entries>entryLimit)throw invalid('PRIVACY_APPLICATION_INVALID');
       const name=relative?relative+'/'+entry.name:entry.name,alias=name.toLowerCase();if(aliases.has(alias))throw invalid('PRIVACY_APPLICATION_INVALID');aliases.add(alias);
       if(primary&&!relative&&!applicationInputs.includes(entry.name))continue;
-      const file=path.join(folder,entry.name),stat=await lstat(file,{bigint:true});
+      const file=path.join(folder,entry.name),stat=await meta('STAT',()=>lstat(file,{bigint:true}));
       if(stat.isSymbolicLink())throw invalid('PRIVACY_APPLICATION_INVALID');
       if(stat.isDirectory()){dirs.add(name);await walk(file,name,depth+1);}else{
-        const wanted=expectedFiles?.get(name);if(expectedFiles&&!wanted)throw invalid('PRIVACY_APPLICATION_INVALID');
-         const row=await applicationFile(file,handles,{remaining:byteLimit-bytes,maxSize:wanted?.size??2147483648,expectedSize:wanted?.size,observed:stat},io,trace);
-        bytes+=row.size;files.set(name,row);
-      }
-    }
-  };
-  await walk(directory,'',0);return {files,dirs,dirIds,entries,bytes};
+         const wanted=expectedFiles?.get(name);if(expectedFiles&&!wanted)throw invalid('PRIVACY_APPLICATION_INVALID');
+         regular(stat);const size=Number(stat.size),remaining=byteLimit-bytes;
+         if(!Number.isSafeInteger(size)||size<0||!Number.isSafeInteger(remaining)||remaining<0||stat.size>BigInt(remaining))throw invalid('PRIVACY_APPLICATION_INVALID');
+         bytes+=size; // Authentic native observed bytes reserved atomically ONCE, before file IO/admission/allocation.
+         const lane=await available();check();files.set(name,undefined); // DFS insertion order, never completion order.
+         lane.work=(async()=>{try{const row=await applicationFile(file,handles,{remaining:size,maxSize:wanted?.size??2147483648,expectedSize:wanted?.size??size,observed:stat},io,lane.fileTrace);
+           check();files.set(name,row);}catch(error){stop(error,lane.scope);}finally{lane.work=null;const notify=wake;wake=undefined;notify?.();}})();
+       }
+     }
+   };
+  try{await walk(directory,'',0);}catch(error){stop(error,trace);}
+  await Promise.all(lanes.map(lane=>lane.work).filter(Boolean)); // Drain admitted jobs, including closes, even after abort.
+  if(failed)throw firstError;check();return {files,dirs,dirIds,entries,bytes};
 }
+export { applicationTree as __privacyApplicationTree }; // Same traversal used by the owner; private Node seam, fixed profile16.
 function outputPath(value) {
   if(typeof value!=='string'||!value.length||value.length>1024||!value.isWellFormed()||Buffer.byteLength(value)>1024||value!==value.normalize('NFC')
     ||/[\\:%?#<>"|*\x00-\x1f\x7f]/.test(value)||value.split('/').some(part=>!part||part==='.'||part==='..'||/[. ]$/.test(part)))throw invalid('PRIVACY_APPLICATION_INVALID');
@@ -509,19 +530,20 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
   const receiptFingerprint=value=>digest(Buffer.from(JSON.stringify(value.actual)));
   const verifyTree=async()=>{
     try{
+      const postClose=closing,treeActive=()=>postClose||!closing&&code==='OK'; // A new post-close verification owns a NEW, unsealed traversal.
       need(created&&identity&&copy&&producer);const now=await lstat(await owned(directory),{bigint:true});need(now.dev===identity.dev&&now.ino===identity.ino&&!now.isSymbolicLink());
       const limitBytes=[...expected.values()].reduce((sum,row)=>sum+row.size,0);
-      const actual=await wait('OUTPUT_VERIFY','TREE',()=>applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,limitBytes,expected,dep.fileIo,diagnostic.scope('OUTPUT_VERIFY')));need(actual.files.size===expected.size&&actual.dirs.size===expectedDirs.size);
+      const actual=await wait('OUTPUT_VERIFY','TREE',()=>applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,limitBytes,expected,dep.fileIo,diagnostic.scope('OUTPUT_VERIFY'),treeActive));need(actual.files.size===expected.size&&actual.dirs.size===expectedDirs.size);
       for(const name of actual.dirs){need(expectedDirs.has(name));const current=actual.dirIds.get(name),before=directoryIds.get(name);
         if(before)need(before.dev===current.dev&&before.ino===current.ino);else directoryIds.set(name,current);}
       for(const [name,row] of actual.files){const wanted=expected.get(name);need(wanted&&wanted.size===row.size&&wanted.sha256===row.sha256);
         if(wanted.identity)need(fileIdentity(wanted.identity,row.identity));else wanted.identity=row.identity;}
-      const source=await wait('SOURCE_RECHECK','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo,diagnostic.scope('SOURCE_RECHECK')));need(primaryFingerprint(source)===sourceBefore);
+      const source=await wait('SOURCE_RECHECK','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo,diagnostic.scope('SOURCE_RECHECK'),treeActive));need(primaryFingerprint(source)===sourceBefore);
       for(const [name,row]of copy.files)need(fileIdentity(row.identity,source.files.get(name).identity));
       for(const [name,before]of copy.dirIds){const current=source.dirIds.get(name);need(current&&current.dev===before.dev&&current.ino===before.ino);}
       need(receiptFingerprint(await wait('RECEIPT_RECHECK','RECEIPT',()=>dep.receipt(dep.frontend)))===receiptBefore);
       const tempNow=await lstat(await owned(temp),{bigint:true});need(tempIdentity&&tempNow.dev===tempIdentity.dev&&tempNow.ino===tempIdentity.ino&&!tempNow.isSymbolicLink());
-      const scratch=await applicationTree(temp,handles,false,0,0,undefined,dep.fileIo);need(scratch.files.size===0&&scratch.dirs.size===1);verified=code==='OK';return verified;
+      const scratch=await applicationTree(temp,handles,false,0,0,undefined,dep.fileIo,undefined,treeActive);need(scratch.files.size===0&&scratch.dirs.size===1);verified=code==='OK';return verified;
     }catch(error){diagnostic.record('ERROR',error);fail('VERIFY');verified=false;return false;}
   };
   const sendFixed=(response,status)=>{response.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});response.end();};
@@ -593,7 +615,7 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
     building=(async()=>{try{
       await ready;await gate();need(typeof apiOrigin==='string'&&/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(apiOrigin));const uri=new URL(apiOrigin);need(uri.origin===apiOrigin&&+uri.port>=1024&&+uri.port<=65535&&![8080,4200].includes(+uri.port));
       need(await cfg.admitApi(apiOrigin)===true);boundApiOrigin=apiOrigin;await gate();receiptBefore=receiptFingerprint(await wait('RECEIPT','RECEIPT',()=>dep.receipt(dep.frontend)));
-      copy=await wait('SOURCE_SNAPSHOT','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,undefined,dep.fileIo,diagnostic.scope('SOURCE_SNAPSHOT')));sourceBefore=primaryFingerprint(copy);diagnostic.source(copy);
+      copy=await wait('SOURCE_SNAPSHOT','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,undefined,dep.fileIo,diagnostic.scope('SOURCE_SNAPSHOT'),()=>!closing&&code==='OK'));sourceBefore=primaryFingerprint(copy);diagnostic.source(copy);
       for(const dir of [...copy.dirs].filter(Boolean).sort((a,b)=>a.split('/').length-b.split('/').length)){await wait('COPY_DIRS','GATE',gate);await wait('COPY_DIRS','MKDIR',()=>mkdir(path.join(directory,...dir.split('/'))));expectedDirs.add(dir);}
       const copied=await copyApplicationFiles(copy.files,dep.frontend,directory,handles,diagnostic,gate,()=>!closing&&code==='OK',dep.fileIo);
       for(const [name,actual] of copied)expected.set(name,actual); // Commit in original source order, only after all admitted jobs settled successfully.
@@ -607,10 +629,10 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
         finally{if(slot.handle){await wait('TRANSFORM','CLOSE_FD',()=>slot.handle.close());slot.closed=true;handles.delete(slot);slot.resolve();}}
         const size=Buffer.byteLength(text),actual=await wait('TRANSFORM','FILE_VERIFY',()=>applicationFile(path.join(directory,...name.split('/')),handles,{remaining:size,maxSize:size,expectedSize:size},dep.fileIo,diagnostic.scope('TRANSFORM')));need(actual.sha256===digest(Buffer.from(text)));expected.set(name,actual);}
       const preparedBytes=[...expected.values()].reduce((sum,row)=>sum+row.size,0);
-      const prepared=await wait('PREPARED_VERIFY','TREE',()=>applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,preparedBytes,expected,dep.fileIo,diagnostic.scope('PREPARED_VERIFY')));need(prepared.files.size===expected.size&&prepared.dirs.size===expectedDirs.size);
+      const prepared=await wait('PREPARED_VERIFY','TREE',()=>applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,preparedBytes,expected,dep.fileIo,diagnostic.scope('PREPARED_VERIFY'),()=>!closing&&code==='OK'));need(prepared.files.size===expected.size&&prepared.dirs.size===expectedDirs.size);
       for(const name of prepared.dirs)need(expectedDirs.has(name));for(const [name,row] of prepared.files)need(expected.get(name)?.sha256===row.sha256);
       for(const [name,id]of prepared.dirIds)directoryIds.set(name,id);
-      need(sourceBefore===primaryFingerprint(await wait('SOURCE_RECHECK','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo,diagnostic.scope('SOURCE_RECHECK'))))&&receiptBefore===receiptFingerprint(await wait('RECEIPT_RECHECK','RECEIPT',()=>dep.receipt(dep.frontend))));
+      need(sourceBefore===primaryFingerprint(await wait('SOURCE_RECHECK','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo,diagnostic.scope('SOURCE_RECHECK'),()=>!closing&&code==='OK')))&&receiptBefore===receiptFingerprint(await wait('RECEIPT_RECHECK','RECEIPT',()=>dep.receipt(dep.frontend))));
       need(await cfg.admitApi(apiOrigin)===true);await gate();
       const env={};for(const key of ['PATH','SystemRoot','WINDIR','COMSPEC','PATHEXT','HOME','USERPROFILE','APPDATA','LOCALAPPDATA','LANG','LC_ALL']){const actual=Object.keys(process.env).find(name=>name.toUpperCase()===key.toUpperCase());if(actual)env[key]=process.env[actual];}
       env.TEMP=env.TMP=env.TMPDIR=temp;env.NG_CLI_ANALYTICS='false';

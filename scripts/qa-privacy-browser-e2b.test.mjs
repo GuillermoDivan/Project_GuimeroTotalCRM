@@ -4,10 +4,10 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles, __privacyApplicationTree } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
-import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, open, copyFile } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, symlink, open, copyFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -777,7 +777,7 @@ function applicationFileRace(target,{at='observe',occurrence=1,closeFailure=fals
         const result=await handle.read(buffer,offset,length,position);if(at==='read'&&!state.changed)await grow();return result;},
         async close(){state.closes++;if(closeFailure)throw new Error('APPLICATION_TEST_CLOSE_UNCONFIRMED');
           await handle.close();state.physicalClosed=true;state.active=false;}};},
-    allocate(size){if(state.active){state.allocations++;assert.ok(size<=Math.min(65536,state.accepted),'APPLICATION_ALLOCATION_BEFORE_FD_QUOTA');}return Buffer.allocUnsafe(size);}
+    allocate(size,file){if(file===target&&state.active){state.allocations++;assert.ok(size<=Math.min(65536,state.accepted),'APPLICATION_ALLOCATION_BEFORE_FD_QUOTA');}return Buffer.allocUnsafe(size);}
   };
   return {state,io};
 }
@@ -1649,4 +1649,114 @@ test('diagnostic forks retain real ancestor and failing-job frame or oldest pend
       time=30;holdA.resolve();holdB.resolve();await outer;d.record('ERROR',Object.assign(new Error('PRIVATE_LATE_FORK'),{code:'ENOSPC'}));assert.equal(d.snapshot(),prefix);assert.equal(published,1);
     }finally{holdA.resolve();holdB.resolve();await outer;}
   }
+});
+
+// Finite SMALL native fixture oracle for the old unsorted DFS result only; no duplicated security/admission algorithm.
+async function finiteTreeRows(directory){
+  const files=new Map(),dirs=new Set(['']),dirIds=new Map();let entries=0,bytes=0;
+  const walk=async(folder,relative)=>{const stat=await lstat(folder);dirIds.set(relative,{dev:stat.dev,ino:stat.ino});
+    for(const entry of await readdir(folder,{withFileTypes:true})){entries++;const name=relative?relative+'/'+entry.name:entry.name,file=path.join(folder,entry.name);
+      if(entry.isDirectory()){dirs.add(name);await walk(file,name);}else{const data=await readFile(file);bytes+=data.length;files.set(name,{size:data.length,sha256:createHash('sha256').update(data).digest('hex')});}}
+  };await walk(directory,'');return {files,dirs,dirIds,entries,bytes};
+}
+async function withTreeFilesFixture(action){
+  await withApplicationFixture('normal',async({runDir,primary})=>{
+    const directory=path.join(runDir,'tree-source');await mkdir(directory);
+    for(const folder of ['','z','a','a/deep']){if(folder)await mkdir(path.join(directory,...folder.split('/')));
+      for(let n=0;n<5;n++)await writeFile(path.join(directory,...folder.split('/').filter(Boolean),`f${n}.bin`),'tree-'+folder+'-'+n,{flag:'wx'});}
+    await action({directory,runDir,primary,handles:new Set()});
+  });
+}
+test('Tree16 is ONE global traversal window across directories; reversed file completions retain native unsorted DFS maps IDs bytes and entries',async()=>{
+  await withTreeFilesFixture(async({directory,handles})=>{
+    const baseline=await finiteTreeRows(directory),release=Array.from({length:20},deferred),closed=Array.from({length:20},deferred),sixteen=deferred(),completed=[];
+    let opens=0,live=0,max=0;const native=[];
+    const io={lstat,allocate:size=>{assert.ok(size<=65536);return Buffer.allocUnsafe(size);},async open(file,flags){const index=opens++,handle=await open(file,flags);native.push(handle);max=Math.max(max,++live);if(live===16)sixteen.resolve();
+      return {stat:options=>handle.stat(options),async read(...args){await release[index].promise;return handle.read(...args);},async close(){await handle.close();live--;completed.push(index);closed[index].resolve();}};}};
+    const d=createPrivacyApplicationDiagnostic(),work=d.wait('PREPARED_VERIFY','TREE',()=>__privacyApplicationTree(directory,handles,false,100000,2147483648,baseline.files,io,d.scope('PREPARED_VERIFY')));void work.catch(()=>{});
+    try{
+      await sixteen.promise;assert.equal(opens,16);assert.equal(max,16);assert.equal(handles.size,16);
+      for(let n=15;n>=0;n--){release[n].resolve();await closed[n].promise;}assert.deepEqual(completed,Array.from({length:16},(_,n)=>15-n));
+      for(const r of release)r.resolve();const tree=await work;
+      assert.deepEqual([...tree.files].map(([name,row])=>[name,{size:row.size,sha256:row.sha256}]),[...baseline.files]);
+      assert.deepEqual([...tree.dirs],[...baseline.dirs]);assert.deepEqual([...tree.dirIds],[...baseline.dirIds]);assert.equal(tree.bytes,baseline.bytes);assert.equal(tree.entries,baseline.entries);
+      assert.equal(opens,20);assert.equal(max,16);assert.equal(live,0);assert.equal(handles.size,0);
+      const again=await __privacyApplicationTree(directory,handles,false,tree.entries,tree.bytes,tree.files);assert.deepEqual([...again.files.keys()],[...tree.files.keys()]); // Fresh post-close traversal is not sealed.
+    }finally{for(const r of release)r.resolve();await work.catch(()=>{});for(const handle of native)try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});
+test('Tree16 primary filters preserve old root-entry accounting and exact admitted DFS order without sorting readdir',async()=>{
+  await withTreeFilesFixture(async({primary,handles})=>{
+    await writeFile(path.join(primary,'ignored-root.bin'),'excluded input',{flag:'wx'});const baseline=await finiteTreeRows(primary);
+    const names=new Set(['angular.json','package.json','package-lock.json','tsconfig.json','tsconfig.app.json','src/main.ts','src/environments/environment.development.ts','public/asset.txt','node_modules/pkg/index.js']);
+    const dirs=new Set(['','src','src/environments','public','node_modules','node_modules/pkg']),tree=await __privacyApplicationTree(primary,handles,true);
+    const wanted=[...baseline.files].filter(([name])=>names.has(name));assert.deepEqual([...tree.files].map(([name,row])=>[name,{size:row.size,sha256:row.sha256}]),wanted);
+    assert.deepEqual([...tree.dirs],[...baseline.dirs].filter(name=>dirs.has(name)));assert.deepEqual([...tree.dirIds],[...baseline.dirIds].filter(([name])=>dirs.has(name)));
+    assert.equal(tree.entries,15);assert.equal(tree.bytes,wanted.reduce((sum,[,row])=>sum+row.size,0));assert.equal(handles.size,0);
+  });
+});
+test('Tree16 global quotas and unexpected path reject before extra file IO; depth symlink hardlink and global casefold aliases remain negative',async()=>{
+  await withTreeFilesFixture(async({directory,runDir,handles})=>{
+    for(const [entries,bytes,expected]of [[0,2147483648,undefined],[100000,0,undefined],[100000,2147483648,new Map()]]){
+      let opens=0,allocations=0;const io={lstat,allocate:size=>{allocations++;return Buffer.allocUnsafe(size);},async open(...args){opens++;return open(...args);}};
+      await assert.rejects(__privacyApplicationTree(directory,handles,false,entries,bytes,expected,io),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+      assert.equal(opens,0);assert.equal(allocations,0);assert.equal(handles.size,0);
+    }
+    const baseline=await finiteTreeRows(directory),first=[...baseline.files][0];let allocations=0,opens=0;
+    const io={lstat,allocate:size=>{allocations++;return Buffer.allocUnsafe(size);},async open(...args){opens++;return open(...args);}};
+    await assert.rejects(__privacyApplicationTree(directory,handles,false,100000,first[1].size,undefined,io),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+    assert.ok(opens<=1&&allocations<=1);assert.equal(handles.size,0); // N+1 authentic observed bytes, not sixteen independent budgets.
+    const deep=path.join(runDir,'tree-depth');await mkdir(deep);let folder=deep;for(let n=0;n<65;n++){folder=path.join(folder,'d');await mkdir(folder);}
+    await assert.rejects(__privacyApplicationTree(deep,handles),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));assert.equal(handles.size,0);
+    const linked=path.join(runDir,'tree-linked'),target=path.join(runDir,'tree-link-target');await mkdir(linked);await mkdir(target);await symlink(target,path.join(linked,'link'),'junction');
+    await assert.rejects(__privacyApplicationTree(linked,handles),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));assert.equal(handles.size,0);
+    const hard=path.join(runDir,'tree-hard');await mkdir(hard);await writeFile(path.join(hard,'a'),'own hardlink');await link(path.join(hard,'a'),path.join(hard,'b'));
+    await assert.rejects(__privacyApplicationTree(hard,handles),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));assert.equal(handles.size,0);
+    // Distinct native Unicode names, SAME JS casefold, including on case-insensitive NTFS (no host case-sensitivity setting).
+    const aliases=path.join(runDir,'tree-aliases');await mkdir(aliases);const upper='\u0130.txt',lower='i\u0307.txt';assert.equal(upper.toLowerCase(),lower.toLowerCase());
+    await writeFile(path.join(aliases,upper),'alias1',{flag:'wx'});await writeFile(path.join(aliases,lower),'alias2',{flag:'wx'});
+    assert.notEqual((await lstat(path.join(aliases,upper),{bigint:true})).ino,(await lstat(path.join(aliases,lower),{bigint:true})).ino);
+    await assert.rejects(__privacyApplicationTree(aliases,handles),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));assert.equal(handles.size,0);
+  });
+});
+test('Tree16 failure or cancellation drains all admitted FDs, stops late admission and preserves an UNKNOWN close plus the correct diagnostic fork',async()=>{
+  for(const fault of ['read','close-unknown','cancel'])await withTreeFilesFixture(async({directory,handles})=>{
+    const release=Array.from({length:16},deferred),sixteen=deferred(),negative=deferred(),native=[],closes=[];let opens=0,reads=0,settled=false,active=true;
+    const original=Object.assign(new Error('PRIVATE_TREE_READ'),{code:'EIO'}),d=createPrivacyApplicationDiagnostic(undefined,()=>negative.resolve());
+    const io={lstat,allocate:size=>{assert.ok(size<=65536);return Buffer.allocUnsafe(size);},async open(file,flags){const index=opens++,handle=await open(file,flags);native[index]=handle;
+      return {stat:options=>handle.stat(options),async read(...args){if(++reads===16)sixteen.resolve();await release[index].promise;return handle.read(...args);},
+        async close(){closes[index]=(closes[index]??0)+1;if(fault==='close-unknown'&&index===1)throw Object.assign(new Error('PRIVATE_TREE_CLOSE'),{code:'EACCES'});await handle.close();}};}};
+    const work=d.wait('PREPARED_VERIFY','TREE',()=>__privacyApplicationTree(directory,handles,false,100000,2147483648,undefined,io,d.scope('PREPARED_VERIFY'),()=>active));void work.then(()=>{settled=true;},()=>{settled=true;});
+    try{
+      await sixteen.promise;if(fault==='cancel'){d.record('CLOSE_REQUESTED');active=false;}else release[0].reject(original);await negative.promise;const prefix=d.snapshot();
+      assert.ok(prefix.stage==='PREPARED_VERIFY'&&prefix.operation==='READ'&&prefix.pending);assert.ok(!settled);assert.equal(opens,16);
+      for(const r of release)r.resolve();await assert.rejects(work,error=>fault==='cancel'?fixed(error,'PRIVACY_APPLICATION_INVALID'):error===original);
+      assert.equal(opens,16);assert.equal(closes.length,16);for(const count of closes)assert.equal(count,1);assert.equal(d.snapshot(),prefix);assert.deepEqual(projectPrivacyApplicationDiagnostic(prefix),prefix);
+      assert.equal(prefix.errorCode,fault==='cancel'?'UNKNOWN':'EIO');assert.equal(handles.size,fault==='close-unknown'?1:0);
+      if(fault==='close-unknown'){const slot=[...handles][0];let done=false;void slot.done.then(()=>{done=true;});await native[1].close();await applicationFdClosed(native[1]);await Promise.resolve();assert.ok(handles.has(slot)&&!slot.closed&&!done,'TREE_EXTERNAL_CLOSE_ADOPTED');}
+      else for(const handle of native)await applicationFdClosed(handle);
+    }finally{active=false;for(const r of release)r.resolve();await work.catch(()=>{});for(const handle of native)try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});
+test('allocation context belongs to the admitted file FD, not another still-active peer; scratch and text allocations remain attributed',async()=>{
+  await withApplicationFixture('normal',async({primary})=>{
+    const target=path.join(primary,'src/main.ts'),peer=path.join(primary,'public/asset.txt'),race=applicationFileRace(target,{at:'read'});
+    const entered=deferred(),release=deferred(),handles=new Set(),events=[];let targetSettled=false;
+    const io={...race.io,async open(file,flags){const handle=await race.io.open(file,flags);if(file!==target)return handle;
+      return {...handle,async read(...args){entered.resolve();await release.promise;return handle.read(...args);}};},
+      allocate(size,file){events.push({size,file,targetActive:race.state.active,openFiles:handles.size});return race.io.allocate(size,file);}};
+    const work=__privacyApplicationFile(target,handles,{},io);void work.then(()=>{targetSettled=true;},()=>{targetSettled=true;});
+    try{
+      await entered.promise;const peerBytes=await readFile(peer);assert.ok(peerBytes.length>race.state.accepted);
+      const row=await __privacyApplicationFile(peer,handles,{text:true},io);
+      assert.equal(row.text,peerBytes.toString('utf8'));assert.equal(row.sha256,createHash('sha256').update(peerBytes).digest('hex'));
+      assert.ok(!targetSettled&&race.state.active);assert.equal(handles.size,1);assert.equal(race.state.allocations,1);
+      assert.deepEqual(events.map(event=>event.file),[target,peer,peer]);assert.equal(events[0].size,race.state.accepted);
+      for(const event of events.slice(1)){assert.equal(event.size,peerBytes.length);assert.ok(event.targetActive&&event.openFiles===2);}
+      release.resolve();await assert.rejects(work,error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+      assert.ok(race.state.sameInode&&race.state.changed&&race.state.reads===1&&race.state.requested===race.state.accepted
+        &&race.state.allocations===1&&race.state.closes===1&&race.state.physicalClosed&&!race.state.active);
+      assert.equal(handles.size,0);await applicationFdClosed(race.state.handle);assert.equal(events.length,3);
+    }finally{release.resolve();await work.catch(()=>{});}
+  });
 });
