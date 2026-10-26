@@ -4,10 +4,11 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
-import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, open } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, open, copyFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { root, treeDigest } from './qa-runtime.mjs';
@@ -1571,4 +1572,81 @@ test('observed handle read error closes once; close error retains the same FD ba
         await handle.close();await applicationFdClosed(handle);await Promise.resolve();assert.ok(handles.has(slot)&&!slot.closed&&!settled,'FD_EXTERNAL_CLOSE_ADOPTED');assert.equal(closes,1);}
     }finally{if(handle)try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
   });
+});
+
+// COPY_FILES SUT only: real small own FS; gates/IO delays/errors are explicit private Node fakes, never SDK/Native PF02.
+async function withCopyFilesFixture(action){
+  await withApplicationFixture('normal',async({runDir})=>{
+    const source=path.join(runDir,'pool-source'),target=path.join(runDir,'pool-target'),files=new Map(),handles=new Set();await mkdir(source);await mkdir(target);
+    for(let index=0;index<8;index++){const name=`f${index}.bin`,bytes=Buffer.from('pool-fixture-'+index+'-'.repeat(index));await writeFile(path.join(source,name),bytes,{flag:'wx'});
+      files.set(name,{size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),identity:await lstat(path.join(source,name),{bigint:true})});}
+    await action({source,target,files,handles});
+  });
+}
+test('COPY_FILES uses one global pool4, handles out-of-order completions and returns original expected order with unchanged hashes and sizes',async()=>{
+  await withCopyFilesFixture(async({source,target,files,handles})=>{
+    const releases=Array.from({length:8},deferred),copied=Array.from({length:8},deferred),four=deferred(),completed=[];let active=0,max=0,calls=0;
+    const copy=async(from,to,flags)=>{const index=Number(path.basename(from).slice(1,-4));calls++;max=Math.max(max,++active);if(calls===4)four.resolve();
+      try{await releases[index].promise;assert.equal(flags,constants.COPYFILE_EXCL);await copyFile(from,to,flags);completed.push(index);copied[index].resolve();}finally{active--;}};
+    const diagnostic=createPrivacyApplicationDiagnostic(),work=__privacyCopyApplicationFiles(files,source,target,handles,diagnostic,async()=>{},()=>true,undefined,copy);void work.catch(()=>{});
+    try{
+      await four.promise;assert.equal(calls,4);assert.equal(max,4);
+      for(const index of [3,2,1,0]){releases[index].resolve();await copied[index].promise;}
+      assert.deepEqual(completed,[3,2,1,0]);for(const release of releases)release.resolve();const rows=await work;
+      assert.deepEqual(rows.map(([name])=>name),[...files.keys()]);assert.equal(calls,8);assert.equal(max,4);assert.equal(handles.size,0);
+      for(const [name,row]of rows){const wanted=files.get(name);assert.equal(row.size,wanted.size);assert.equal(row.sha256,wanted.sha256);
+        assert.equal(createHash('sha256').update(await readFile(path.join(source,name))).digest('hex'),wanted.sha256);
+        assert.equal(createHash('sha256').update(await readFile(path.join(target,name))).digest('hex'),wanted.sha256);}
+      diagnostic.record('CLOSE_REQUESTED');assert.equal(diagnostic.snapshot().copiedFiles,8);assert.equal(diagnostic.snapshot().copiedBytes,[...files.values()].reduce((sum,row)=>sum+row.size,0));
+    }finally{for(const release of releases)release.resolve();await work.catch(()=>{});}
+  });
+});
+test('COPY_FILES first peer error stops new copies, drains admitted FDs and retains an unconfirmed close without adopting external cleanup',async()=>{
+  for(const unknownClose of [false,true])await withCopyFilesFixture(async({source,target,files,handles})=>{
+    const reads=Array.from({length:4},deferred),fourReads=deferred(),negative=deferred(),native=new Map(),closes=new Map();let copying=0,held=0,settled=false;
+    const original=Object.assign(new Error('PRIVATE_POOL_READ'),{code:'EIO'}),diagnostic=createPrivacyApplicationDiagnostic(undefined,()=>negative.resolve());
+    const io={lstat,allocate:size=>{assert.ok(size<=65536);return Buffer.allocUnsafe(size);},async open(file,flags){const index=Number(path.basename(file).slice(1,-4)),handle=await open(file,flags);native.set(index,handle);
+      return {stat:options=>handle.stat(options),async read(...args){if(++held===4)fourReads.resolve();await reads[index].promise;return handle.read(...args);},
+        async close(){closes.set(index,(closes.get(index)??0)+1);if(unknownClose&&index===1)throw Object.assign(new Error('PRIVATE_POOL_CLOSE'),{code:'EACCES'});await handle.close();}};}};
+    const work=__privacyCopyApplicationFiles(files,source,target,handles,diagnostic,async()=>{},()=>true,io,async(...args)=>{copying++;return copyFile(...args);});void work.then(()=>{settled=true;},()=>{settled=true;});
+    try{
+      await fourReads.promise;reads[0].reject(original);await negative.promise;const prefix=diagnostic.snapshot();
+      assert.ok(prefix.operation==='READ'&&prefix.stage==='COPY_FILES'&&prefix.errorCode==='EIO'&&prefix.pending);assert.equal(copying,4);assert.ok(!settled,'POOL_DID_NOT_DRAIN_ADMITTED_IO');
+      for(const read of reads)read.resolve();await assert.rejects(work,error=>error===original);assert.equal(copying,4);assert.equal(diagnostic.snapshot(),prefix);
+      assert.equal(closes.size,4);for(const count of closes.values())assert.equal(count,1);assert.equal(handles.size,unknownClose?1:0);
+      if(unknownClose){const slot=[...handles][0];let done=false;void slot.done.then(()=>{done=true;});await native.get(1).close();await applicationFdClosed(native.get(1));await Promise.resolve();
+        assert.ok(handles.has(slot)&&!slot.closed&&!done,'POOL_UNKNOWN_CLOSE_ADOPTED');}
+      else for(const handle of native.values())await applicationFdClosed(handle);
+    }finally{for(const read of reads)read.resolve();await work.catch(()=>{});for(const handle of native.values())try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});
+test('COPY_FILES cancellation during admitted gates permits no late copy and does not admit the rest of the queue',async()=>{
+  await withCopyFilesFixture(async({source,target,files,handles})=>{
+    const four=deferred(),release=deferred(),diagnostic=createPrivacyApplicationDiagnostic();let active=true,gates=0,copies=0;
+    const work=__privacyCopyApplicationFiles(files,source,target,handles,diagnostic,async()=>{if(++gates===4)four.resolve();await release.promise;},()=>active,undefined,async(...args)=>{copies++;return copyFile(...args);});void work.catch(()=>{});
+    try{await four.promise;diagnostic.record('CLOSE_REQUESTED');const prefix=diagnostic.snapshot();active=false;release.resolve();
+      await assert.rejects(work,error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));assert.equal(gates,4);assert.equal(copies,0);assert.equal(handles.size,0);
+      assert.ok(prefix.trigger==='CLOSE_REQUESTED'&&prefix.operation==='GATE'&&prefix.pending);assert.equal(diagnostic.snapshot(),prefix);
+    }finally{active=false;release.resolve();await work.catch(()=>{});}
+  });
+});
+test('COPY_FILES rejects aggregate byte or file N+1 quota before any job gate copy or allocation, not four separate source budgets',async()=>{
+  // Synthetic metadata solely to exercise preflight; never claims these rows were admitted by a native source snapshot.
+  const bytes=new Map([['a',{size:2147483648}],['b',{size:1}]]),count=new Map();for(let n=0;n<=100000;n++)count.set(String(n),{size:0});
+  for(const files of [bytes,count]){let effects=0;const handles=new Set(),io={open:async()=>{effects++;throw new Error();},lstat:async()=>{effects++;throw new Error();},allocate:()=>{effects++;throw new Error();}};
+    await assert.rejects(__privacyCopyApplicationFiles(files,'unused','unused',handles,createPrivacyApplicationDiagnostic(),async()=>{effects++;},()=>true,io,async()=>{effects++;}),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+    assert.equal(effects,0);assert.equal(handles.size,0);}
+});
+test('diagnostic forks retain real ancestor and failing-job frame or oldest pending leaf, with per-stage union wall time and one immutable publication',async()=>{
+  for(const trigger of ['ERROR','CLOSE_REQUESTED']){
+    let time=0,published=0,a,b;const holdA=deferred(),holdB=deferred(),original=Object.assign(new Error('PRIVATE_FORK_ERROR'),{code:'EIO'}),d=createPrivacyApplicationDiagnostic(()=>time,()=>{published++;});
+    const outer=d.wait('SOURCE_SNAPSHOT','TREE',async()=>{const first=d.fork(),second=d.fork();time=5;a=first.wait('COPY_FILES','READ',()=>holdA.promise);
+      time=10;b=second.wait('COPY_FILES','STAT',()=>holdB.promise);return Promise.allSettled([a,b]);});
+    try{time=20;if(trigger==='ERROR'){holdA.reject(original);await assert.rejects(a,error=>error===original);}else d.record('CLOSE_REQUESTED');
+      const prefix=d.snapshot();assert.ok(prefix.trigger===trigger&&prefix.stage==='COPY_FILES'&&prefix.operation==='READ'&&prefix.pending);
+      assert.equal(prefix.elapsedMs,20);assert.equal(prefix.operationMs,15);assert.equal(prefix.waitMsByStage.COPY_FILES,15);assert.equal(prefix.waitMsByStage.SOURCE_SNAPSHOT,20);
+      assert.equal(prefix.errorCode,trigger==='ERROR'?'EIO':'UNKNOWN');assert.deepEqual(projectPrivacyApplicationDiagnostic(prefix),prefix);
+      time=30;holdA.resolve();holdB.resolve();await outer;d.record('ERROR',Object.assign(new Error('PRIVATE_LATE_FORK'),{code:'ENOSPC'}));assert.equal(d.snapshot(),prefix);assert.equal(published,1);
+    }finally{holdA.resolve();holdB.resolve();await outer;}
+  }
 });
