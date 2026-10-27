@@ -196,7 +196,8 @@ test('PF02 Java summary is a distinct literal selection with partial privacy and
     passed:false,scope:'BUILD_REGISTER_INFRA_NOT_AUTH_MAIL',controlPassed:false,result:'INCOMPLETE_PRIVACY',c3:'INCOMPLETE',javaInfrastructureObserved:true,
     privacyBuild:{inputs:3,tokenRegistrations:0,functionalRegistrations:0,phaseObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}};
   assert.ok(summaryShape(base,selector),'BUILD_JAVA_SCHEMA_REJECTED');assert.deepEqual(businessNativeSelections[selector].ids,['PF02']);
-  assert.equal(businessNativeSelections[selector].deadlineMs,240000);assert.throws(()=>options([selector]));
+  assert.equal(businessNativeSelections[selector].deadlineMs,600000);assert.throws(()=>options([selector]));
+  for(const unchanged of ['privacy-browser-ready-control','privacy-browser-auth-mail'])assert.equal(businessNativeSelections[unchanged].deadlineMs,240000);
   for(const delta of [{passed:true},{controlPassed:true},{c3:'CLEAN'},{result:'PASS'},{sourceSafe:true},{javaInfrastructureObserved:1},
     {cases:{PF01:'PASS'}},{privacyBuild:{...base.privacyBuild,inputs:4}},{privacyBuild:{...base.privacyBuild,tokenRegistrations:1}}])
     assert.ok(!summaryShape({...base,...delta},selector),'BUILD_JAVA_SCHEMA_ACCEPTED_INVALID');
@@ -210,7 +211,7 @@ test('PF02 Java summary is a distinct literal selection with partial privacy and
 const parentDeferred = () => { let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject}; };
 const parentTurn = () => new Promise(resolve=>setImmediate(resolve));
 const parentKeepers = () => process.getActiveResourcesInfo().filter(value=>value==='Timeout').length;
-async function privacyParentFixture(nodeObservation) {
+async function privacyParentFixture(nodeObservation,selector='privacy-browser-auth-mail') {
   const counts={nodeStop:0,jvmStop:0,nodeDispose:0,jvmDispose:0,argsClose:0,launch:0,stdin:0,handoff:0,docker:0,release:0,remove:0};
   const ready=parentDeferred(),nodeTerminal=parentDeferred(),signals=new EventEmitter(),timers=new Map(),changes=[],incidents=[];
   let now=1000,nodeClosed=false;
@@ -224,11 +225,11 @@ async function privacyParentFixture(nodeObservation) {
   const fakeNode={ready:ready.promise,done:nodeTerminal.promise,close:()=>{counts.nodeStop++;return nodeTerminal.promise;},
     dispose:async()=>{assert.ok(nodeClosed,'FAKE_NODE_DISPOSE_BEFORE_TERMINAL');counts.nodeDispose++;}};
   const state=cancellationState();
-  const parent=__createPrivacySetupParent({controller,capability,state,nodeObservation,startNode:()=>{
+  const parent=__createPrivacySetupParent({controller,capability,state,nodeObservation,selector,startNode:()=>{
     assert.equal(signals.listenerCount('SIGINT'),1,'HANDLER_AFTER_NODE');assert.equal(signals.listenerCount('SIGTERM'),1,'HANDLER_AFTER_NODE');
     assert.equal(timers.size,1,'DEADLINE_AFTER_NODE');return fakeNode;
   },argumentFile:{close:async()=>{counts.argsClose++;}},changed:kind=>changes.push(kind),incident:phase=>incidents.push(phase)},
-  {signals,now:()=>now,setTimeout:(callback,ms)=>{assert.equal(ms,240000,'DEADLINE_CHANGED');timers.set(1,callback);return 1;},clearTimeout:id=>timers.delete(id)});
+  {signals,now:()=>now,setTimeout:(callback,ms)=>{assert.equal(ms,selector==='privacy-browser-build-register-control'?600000:240000,'DEADLINE_CHANGED');timers.set(1,callback);return 1;},clearTimeout:id=>timers.delete(id)});
   const rootAdapter=Object.assign(new EventEmitter(),{pid:424242}); // NOT ChildProcess; PID/events are explicitly FAKE.
   const launch=()=>parent.launchJvm(()=>{counts.launch++;return rootAdapter;},()=>{});
   const manifest={passed:false,controlPassed:false,expectedIncomplete:false,result:'PASS'};
@@ -238,7 +239,7 @@ async function privacyParentFixture(nodeObservation) {
     release:async()=>{counts.release++;await owner.release(!parent.failed&&controller.summary().registeredResourcesClosed,async handle=>{counts.remove++;await handle.close();});},
     persist:async()=>{},incident:phase=>incidents.push(phase)});
   return {counts,parent,ready,signals,timers,changes,incidents,controller,capability,rootAdapter,state,owner,manifest,launch,finalize,
-    advance:()=>{now=241000;},finishNode:(outcome={controlPassed:true})=>{nodeClosed=true;nodeTerminal.resolve(outcome);}};
+    advance:(elapsed=240000)=>{now=1000+elapsed;},finishNode:(outcome={controlPassed:true})=>{nodeClosed=true;nodeTerminal.resolve(outcome);}};
 }
 
 test('PF01 parent seals retained Node preparation on cancel timeout overdue-ready or rejection, retaining lifetime/reservation until settlement',async()=>{
@@ -328,7 +329,7 @@ test('PF01 parent physical terminal barrier also permits normal owned cleanup wi
 });
 
 test('PF02 observation policy uses the SAME parent SUT without converting incomplete Node privacy to control PASS or an automatic STOP',async()=>{
-  const f=await privacyParentFixture(outcome=>outcome?.infrastructureObserved===true);f.ready.resolve({schema:1});await f.parent.prepareNode();await f.launch();
+  const f=await privacyParentFixture(outcome=>outcome?.infrastructureObserved===true,'privacy-browser-build-register-control');f.ready.resolve({schema:1});await f.parent.prepareNode();await f.launch();
   const binding=f.controller.binding(f.capability);
   for(const phase of ['BOUND','CLOSED'])assert.ok(f.controller.acknowledge(f.capability,
     `CRM_QA_CONTROL run=pf01-parent-fake resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424242 phase=${phase}`),'BUILD_FAKE_TERMINAL_ACK');
@@ -336,6 +337,35 @@ test('PF02 observation policy uses the SAME parent SUT without converting incomp
   assert.ok(!f.parent.failed&&f.counts.nodeStop===0&&f.counts.jvmStop===0,'BUILD_KNOWN_PARTIAL_PRIVACY_AUTO_STOPPED');
   f.rootAdapter.emit('exit',0,null);f.rootAdapter.emit('close',0,null);await f.parent.settleJvm();await f.finalize();
   assert.ok(!f.manifest.passed&&!f.manifest.controlPassed&&f.counts.jvmDispose===1&&f.counts.nodeDispose===1,'BUILD_PARTIAL_PRIVACY_BECAME_CONTROL_PASS');
+});
+
+test('PF02 fixed 600s parent deadline never renews on preparation handoff or progress; STOP retains both roots until terminals',async()=>{
+  for(const mode of ['deadline','controller']){
+  const f=await privacyParentFixture(outcome=>outcome?.infrastructureObserved===true,'privacy-browser-build-register-control');
+  const deadline=f.parent.deadlineAt;assert.equal(deadline-f.parent.startedAt,600000);
+  f.advance(240001);f.ready.resolve({schema:1});await f.parent.prepareNode();await f.launch();
+  for(const elapsed of [300000,599999]){f.advance(elapsed);f.parent.admit(()=>{f.counts.handoff++;});assert.equal(f.parent.deadlineAt,deadline);assert.equal(f.timers.size,1);}
+  if(mode==='deadline')f.advance(600000);else f.signals.emit('SIGTERM');
+  assert.throws(()=>f.parent.admit(()=>{f.counts.stdin++;}),/PRIVACY_SETUP_ADMISSION_SEALED/);await parentTurn();
+  assert.equal(f.state.cancelled,true);assert.equal(f.changes.includes('timedOut'),mode==='deadline');assert.equal(f.counts.stdin,0);
+  assert.equal(f.counts.nodeStop,1);assert.equal(f.counts.jvmStop,1);assert.equal(f.counts.jvmDispose,0);assert.equal(f.counts.release,0);
+  const work=f.finalize();f.finishNode({infrastructureObserved:true});f.rootAdapter.emit('exit',130,null);await parentTurn();assert.equal(f.counts.jvmDispose,0);
+  f.rootAdapter.emit('close',130,null);assert.equal(await work,130);assert.equal(f.parent.failed,true);assert.equal(f.manifest.controlPassed,false);await f.owner.close();
+  }
+});
+
+test('PF02 source-bound parent and fixed entry share budgets without new wire/CLI budget authority; Java long idle is only after flushed INPUTS ACKs',async()=>{
+  const {privacySetupBudgets}=await import('./qa-business-browser-child.mjs');assert.deepEqual(privacySetupBudgets,{setup:240000,build:600000});assert.ok(Object.isFrozen(privacySetupBudgets));
+  const runtime=await readFile(path.join(root,'scripts/qa-business-runtime.mjs'),'utf8'),entry=await readFile(path.join(root,'scripts/qa-privacy-browser-e2b-worker.mjs'),'utf8');
+  assert.ok(runtime.includes('__createPrivacySetupParent({controller,capability,argumentFile,state,selector,'));
+  assert.ok(entry.includes('buildInputs?privacySetupBudgets.build:privacySetupBudgets.setup'));
+  assert.ok(entry.includes("process.argv.length!==2"));assert.ok(entry.includes("cfg.wire.next(180000)"));assert.ok(entry.includes('channel.wire().next(5000)'));
+  const java=await readFile(path.join(root,'backend/src/test/java/com/Guimero/GestionTotal/PrivacyBrowserFixtureIT.java'),'utf8');
+  assert.ok(java.includes('check(!buildInputs||BusinessFixtureMain.privacyBrowserBuild()&&buildPrepared)'));
+  assert.ok(java.includes('new BuildInputExchange(binding,f.owner.registry,f.apiOrigin(),System::nanoTime,f::active)'));
+  assert.ok(java.includes('var node=exchange.readNext(input,accepted);f.active();var ack=exchange.dispatch(node);f.active();BusinessBrowserProtocol.write(output,ack);if(step<3)exchange.inputAcknowledged();'));
+  assert.ok(java.includes('exchange.authenticate(BusinessBrowserProtocol.read(input,null))'));
+  assert.ok(java.includes('listener.setSoTimeout(5000)'));assert.ok(java.includes('accepted.close()'));
 });
 
 test('AR78-F1 post-finalizer PF02 projection revokes write or post-write stat failures without retry, while expected privacy exit1 is not infrastructure failure',async()=>{

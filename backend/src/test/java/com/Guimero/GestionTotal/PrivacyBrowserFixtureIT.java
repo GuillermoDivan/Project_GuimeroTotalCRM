@@ -89,21 +89,41 @@ class PrivacyBrowserFixtureIT {
         private final BusinessBrowserProtocol.Binding binding;
         private final BusinessBrowserProtocol.PrivacyRegistration registration;
         private final String apiOrigin;
-        private int inputs;
+        private int inputs,acknowledgedInputs;
+        private final java.util.function.LongSupplier clock;
+        @FunctionalInterface interface Activity {void check() throws Exception;}
+        private final Activity activity;
+        private final long deadline;
         private boolean authenticated, tokens, eof, invalid;
         BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin) {
+            this(binding,registry,apiOrigin,System::nanoTime);
+        }
+        BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin,java.util.function.LongSupplier clock) {
+            this(binding,registry,apiOrigin,clock,()->{});
+        }
+        BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin,java.util.function.LongSupplier clock,Activity activity) {
             this.binding=Objects.requireNonNull(binding);this.apiOrigin=loopbackOrigin(apiOrigin);
+            this.clock=Objects.requireNonNull(clock);this.activity=Objects.requireNonNull(activity);deadline=clock.getAsLong()+600000000000L;
             registration=BusinessBrowserProtocol.privacyOperation(binding,registry,BusinessBrowserProtocol.PrivacyFlow.AUTH_MAIL,BusinessBrowserProtocol.PrivacyPhase.INPUTS);
+        }
+        // Called only after the corresponding ACK has actually been flushed to the retained socket.
+        private void requireActive() throws Exception {activity.check();if(deadline-clock.getAsLong()<=0)throw new java.net.SocketTimeoutException("PRIVACY_BUILD_DEADLINE");}
+        void inputAcknowledged() {try{requireActive();check(!invalid&&authenticated&&!tokens&&!eof&&acknowledgedInputs<3&&inputs==acknowledgedInputs+1);acknowledgedInputs++;}catch(Exception failure){throw rejected();}}
+        JsonNode readNext(InputStream input,java.net.Socket socket) throws Exception {
+            try{requireActive();check(!invalid&&!eof);
+                var node=BusinessBrowserProtocol.readBuild(input,socket,authenticated&&inputs==3&&acknowledgedInputs==3&&!tokens,deadline,clock);
+                requireActive();return node; // The retained owner's STOP/deadline may have changed while blocked, including EOF.
+            }catch(Exception failure){invalid=true;throw failure;}
         }
         private IllegalStateException rejected(){invalid=true;return new IllegalStateException("PRIVACY_BUILD_INPUTS_REJECTED");}
         Map<String,Object> authenticate(JsonNode node) {
-            try{check(!invalid&&!authenticated&&!eof);binding.authenticate(node,Set.of("run","resource","operation","session","nonce"));authenticated=true;
+            try{requireActive();check(!invalid&&!authenticated&&!eof);binding.authenticate(node,Set.of("run","resource","operation","session","nonce"));authenticated=true;
                 return Map.of("schema",1,"ok",true,"caseId","AUTH_MAIL","stage","BUILD_REGISTER_INPUTS","apiOrigin",apiOrigin);
             }catch(Exception failure){throw rejected();}
         }
         Map<String,Object> dispatch(JsonNode node) {
             try {
-                check(!invalid&&authenticated&&!tokens&&!eof&&node!=null);
+                requireActive();check(!invalid&&authenticated&&!tokens&&!eof&&node!=null);
                 if(inputs<3) {
                     String kind=List.of("EMAIL","PASSWORD","BODY").get(inputs);
                     check(node.path("kind").isTextual()&&node.path("kind").textValue().equals(kind));
@@ -117,7 +137,7 @@ class PrivacyBrowserFixtureIT {
             }catch(Exception failure){throw rejected();}
         }
         void expectedEof(JsonNode node) {
-            try{check(!invalid&&authenticated&&inputs==3&&tokens&&!eof&&node==null);eof=true;}
+            try{requireActive();check(!invalid&&authenticated&&inputs==3&&tokens&&!eof&&node==null);eof=true;}
             catch(Exception failure){throw rejected();}
         }
         boolean observedIncomplete(){return !invalid&&authenticated&&inputs==3&&tokens&&eof;}
@@ -159,10 +179,10 @@ class PrivacyBrowserFixtureIT {
             acceptAttempt=true;accepted=listener.accept();listener.close();accepted.setSoTimeout(5000);f.active();
             var input=accepted.getInputStream();var output=accepted.getOutputStream();
             if(buildInputs){
-                var exchange=new BuildInputExchange(binding,f.owner.registry,f.apiOrigin());
-                BusinessBrowserProtocol.write(output,exchange.authenticate(BusinessBrowserProtocol.read(input,null)));authenticated=true;
-                for(int step=0;step<4;step++){f.active();BusinessBrowserProtocol.write(output,exchange.dispatch(BusinessBrowserProtocol.read(input,accepted)));}
-                exchange.expectedEof(BusinessBrowserProtocol.read(input,accepted));eof=exchange.observedIncomplete();
+                var exchange=new BuildInputExchange(binding,f.owner.registry,f.apiOrigin(),System::nanoTime,f::active);
+                var auth=BusinessBrowserProtocol.read(input,null);f.active();BusinessBrowserProtocol.write(output,exchange.authenticate(auth));authenticated=true;
+                for(int step=0;step<4;step++){f.active();var node=exchange.readNext(input,accepted);f.active();var ack=exchange.dispatch(node);f.active();BusinessBrowserProtocol.write(output,ack);if(step<3)exchange.inputAcknowledged();}
+                exchange.expectedEof(exchange.readNext(input,accepted));eof=exchange.observedIncomplete();
             }else{
                 var exchange=new SetupExchange(binding,f.apiOrigin());
                 BusinessBrowserProtocol.write(output,exchange.authenticate(BusinessBrowserProtocol.read(input,null)));authenticated=true;

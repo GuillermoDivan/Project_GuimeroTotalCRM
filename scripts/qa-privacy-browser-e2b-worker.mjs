@@ -14,7 +14,7 @@ import { root, frontend, owned } from './qa-runtime.mjs';
 import { samePhysicalPath } from './qa-path-identity.mjs';
 import { frontendReceipt } from './qa-frontend.mjs';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { privateFrames, privateMessages, privacyApplicationStages, privacyApplicationOperations, privacyApplicationErrorCodes, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
+import { privateFrames, privateMessages, privacyApplicationStages, privacyApplicationOperations, privacyApplicationErrorCodes, projectPrivacyApplicationDiagnostic,privacySetupBudgets } from './qa-business-browser-child.mjs';
 import { openControlReceiver, requireProcessEffectsActive } from './qa-process-effects.mjs';
 import { createPrivacyBrowserOriginals, retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 
@@ -840,7 +840,7 @@ async function privacySetupEntry(buildInputs=false){
     const create=buildInputs?createPrivacyBrowserBuildRegistration:createPrivacyBrowserSetup;
     setup=create({runId:cfg.run,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource,receiver,wire,originals});nonce=setup.nonceRef();patterns=knownSecretVariants(nonce);
     watcher=watchPrivacySetupControl(receiver,async()=>{failed=true;const stopped=setup.close();if(process.connected)process.disconnect();await stopped;});
-    const overall=setTimeout(()=>{failed=true;void setup.close();if(process.connected)process.disconnect();},240000);try{await setup.done;}finally{clearTimeout(overall);}
+    const overall=setTimeout(()=>{failed=true;void setup.close();if(process.connected)process.disconnect();},buildInputs?privacySetupBudgets.build:privacySetupBudgets.setup);try{await setup.done;}finally{clearTimeout(overall);}
   }catch{failed=true;}finally{
     await setup?.close();if(receiverAttempt&&!receiver||setup&&!setup.summary().closed)await new Promise(()=>{}); // UNKNOWN keeps the live receiver/control watcher too.
     await watcher?.close();if(watcher?.summary().readFailed)failed=true; // Seal actions, join the one read/callback and preserve even a late failure BEFORE FD close.

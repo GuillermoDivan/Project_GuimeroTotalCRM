@@ -8,6 +8,8 @@ import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { owned, root, frontend, shaFile, OriginalOutputCapture } from './qa-runtime.mjs';
 
 export const businessBrowserCases=Object.freeze(['B1','B2','B3','B4','B5','B6']);
+// Source profiles only: never IPC, WorkerData, environment or CLI timeout authority.
+export const privacySetupBudgets=Object.freeze({setup:240000,build:600000});
 export function browserOutcomeAccepted(outcome,mode='NONE') {
   const s=outcome?.summary;
   if(!s?.resourcesClosed||!s.captureSafe||!outcome.transportVerified||outcome.exit?.signal)return false;
