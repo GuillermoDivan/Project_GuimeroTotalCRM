@@ -14,7 +14,7 @@ import { FrontendBuilderLifetime } from './qa-privacy-frontend-lifecycle.mjs';
 import { installFrontendNativeGuard } from './qa-privacy-frontend-native.mjs';
 
 const rejectBuild = () => new Error('PRIVACY_APPLICATION_BUILD_INVALID');
-const inputManifests=new WeakMap(),outputObservers=new WeakSet();
+const inputManifests=new WeakMap(),snapshotOwners=new WeakSet(),outputObservers=new WeakSet();
 const typedByteLength=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),'byteLength').get;
 const fixedInputs=new Set(['angular.json','package.json','package-lock.json','tsconfig.json','tsconfig.app.json','src','public','node_modules']);
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
@@ -81,40 +81,80 @@ function tupleArray(value,length) {
 const sameFile=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;
 function safeStat(stat){if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1n)throw rejectBuild();return stat;}
 
-/** Known verified COPY before SDK execution, not an allowlist of generated output. Contents are never retained. */
-export async function snapshotPrivacyBuildInputs(directory,retain=()=>{}) {
-  const files=new Map(),aliases=new Set();let entries=0,bytes=0;
+const snapshotIO=Object.freeze({owned,lstat,realpath,readdir,open,allocate:()=>Buffer.allocUnsafe(65536)});
+/** Known verified COPY before SDK execution, not an allowlist of generated output. Contents are never retained.
+ * Function-reference IO seam only; substituted IO never creates an SDK-authoritative input manifest. */
+export function snapshotPrivacyBuildInputs(directory,retain=()=>{},dependencies={}) {
+  return snapshotWithDependencies(directory,retain,dependencies,()=>true);
+}
+function snapshotWithDependencies(directory,retain,dependencies,active) {
+  const data=recordData(dependencies,Reflect.ownKeys(dependencies));
+  if(Reflect.ownKeys(data).some(key=>key!=='io'))throw rejectBuild();
+  const custom=data.io===undefined?{}:recordData(data.io,Reflect.ownKeys(data.io));
+  if(Reflect.ownKeys(custom).some(key=>!Object.hasOwn(snapshotIO,key)||typeof custom[key]!=='function'))throw rejectBuild();
+  return snapshotBuildInputs(directory,retain,{...snapshotIO,...custom},data.io===undefined,active);
+}
+async function snapshotBuildInputs(directory,retain,fs,trusted,active) {
+  const files=new Map(),aliases=new Set();let entries=0,bytes=0,settledFiles=0;
   const state={directory,files,identity:null,io:new Set(),finished:false,complete:false,promise:null,resolve:null};
+  const jobs=new Set();let firstError,failed=false;
+  const fail=error=>{if(!failed){failed=true;firstError=error;}};
+  const check=()=>{if(!failed&&!active())fail(rejectBuild());if(failed)throw firstError;};
+  // One producer, no per-directory pool or promise for every input. Metadata takes the same window as hashing.
+  const capacity=async()=>{check();while(jobs.size>=16){await Promise.race(jobs);check();}check();};
   const pending=()=>!state.finished||state.io.size>0;
   const notify=()=>{if(!pending()&&state.resolve){state.resolve();state.resolve=null;state.promise=null;}};
-  const capability={};Object.defineProperties(capability,{status:{value:()=>Object.freeze({files:files.size,entries,bytes,pending:pending(),complete:state.complete})},
+  const capability={};Object.defineProperties(capability,{status:{value:()=>Object.freeze({files:settledFiles,entries,bytes,pending:pending(),complete:state.complete})},
+    inventory:{value:()=>Object.freeze([...files].map(([file,row])=>Object.freeze({file,sha256:row?.sha256??null,
+      dev:row?.stat.dev??null,ino:row?.stat.ino??null,size:row?.stat.size??null,mtimeNs:row?.stat.mtimeNs??null,ctimeNs:row?.stat.ctimeNs??null})))},
     awaitClosed:{value:()=>pending()?(state.promise??=new Promise(resolve=>{state.resolve=resolve;})):Promise.resolve()}});
-  inputManifests.set(capability,state);Object.freeze(capability);
+  snapshotOwners.add(capability);if(trusted)inputManifests.set(capability,state);Object.freeze(capability);
+  const hashFile=async(file,before)=>{
+    const io={handle:null};state.io.add(io);let handle,row,closed=false;
+    try{
+      try{io.handle=handle=await fs.open(file,'r');}catch(error){if(fs.open===snapshotIO.open)state.io.delete(io);throw error;}
+      if(!handle||!sameFile(before,safeStat(await handle.stat({bigint:true}))))throw rejectBuild();
+      const hash=createHash('sha256'),scratch=fs.allocate(65536,file); // Credit and accepted same-FD stat precede allocation/read.
+      if(!Buffer.isBuffer(scratch)||scratch.length!==65536)throw rejectBuild();
+      for(let position=0;position<Number(before.size);){
+        const length=Math.min(scratch.length,Number(before.size)-position),result=await handle.read(scratch,0,length,position);
+        if(!Number.isInteger(result.bytesRead)||result.bytesRead<1||result.bytesRead>length)throw rejectBuild();
+        position+=result.bytesRead;hash.update(scratch.subarray(0,result.bytesRead));
+      }
+      if(!sameFile(before,safeStat(await handle.stat({bigint:true}))))throw rejectBuild();
+      row=Object.freeze({stat:before,sha256:hash.digest('hex')});
+    }catch(error){fail(error);}
+    finally{if(handle){try{await handle.close();closed=true;state.io.delete(io);notify();}catch(error){fail(error);}}} // Failed/unreturned close keeps the ORIGINAL ref, even after external cleanup.
+    if(row&&closed)try{
+      if(!sameFile(before,safeStat(await fs.lstat(file,{bigint:true}))))throw rejectBuild();
+      // Fill the reserved DFS slot; completion order never changes Map insertion order.
+      files.set(file,row);settledFiles++;
+    }catch(error){fail(error);}
+  };
   try {
   if(typeof retain!=='function')throw rejectBuild();retain(capability); // Owner keeps the input creator before any IO/await.
-  await owned(directory);const base=await lstat(directory,{bigint:true});if(!base.isDirectory()||base.isSymbolicLink()||!samePhysicalPath(directory,await realpath(directory)))throw rejectBuild();
+  check();await fs.owned(directory);check();const base=await fs.lstat(directory,{bigint:true});check();
+  if(!base.isDirectory()||base.isSymbolicLink()||!samePhysicalPath(directory,await fs.realpath(directory)))throw rejectBuild();check();
   const walk=async(folder,depth)=>{
-    if(depth>64)throw rejectBuild();
-    for(const entry of await readdir(folder,{withFileTypes:true})){
+    check();if(depth>64)throw rejectBuild();await capacity();check();
+    const children=await fs.readdir(folder,{withFileTypes:true});check();
+    for(const entry of children){
+      await capacity();check();
       if(++entries>100000||entry.name.startsWith('.env')||['.bin','.cache','.vite'].includes(entry.name))throw rejectBuild();
       if(depth===0&&!fixedInputs.has(entry.name))throw rejectBuild();
       const file=path.join(folder,entry.name),alias=file.toLowerCase();if(aliases.has(alias))throw rejectBuild();aliases.add(alias);
-      const before=await lstat(file,{bigint:true});if(before.isSymbolicLink()||!samePhysicalPath(file,await realpath(file)))throw rejectBuild();
+      const before=await fs.lstat(file,{bigint:true});check();if(before.isSymbolicLink()||!samePhysicalPath(file,await fs.realpath(file)))throw rejectBuild();check();
       if(before.isDirectory()){await walk(file,depth+1);continue;}safeStat(before);
       if(before.size>2147483648n||Number(before.size)>2147483648-bytes)throw rejectBuild();bytes+=Number(before.size);
-      let handle;const io={handle:null};state.io.add(io);const hash=createHash('sha256'),scratch=Buffer.allocUnsafe(65536);
-      try{io.handle=handle=await open(file,'r');if(!sameFile(before,safeStat(await handle.stat({bigint:true}))))throw rejectBuild();
-        for(let position=0;position<Number(before.size);){const result=await handle.read(scratch,0,Math.min(scratch.length,Number(before.size)-position),position);if(!result.bytesRead)throw rejectBuild();position+=result.bytesRead;hash.update(scratch.subarray(0,result.bytesRead));}
-        if(!sameFile(before,safeStat(await handle.stat({bigint:true}))))throw rejectBuild();
-      }finally{if(handle){await handle.close();state.io.delete(io);notify();}} // A failed/unreturned close is retained, never GC proof.
-      if(!sameFile(before,safeStat(await lstat(file,{bigint:true}))))throw rejectBuild();
-      files.set(file,Object.freeze({stat:before,sha256:hash.digest('hex')}));
+      files.set(file,null);const job=hashFile(file,before);jobs.add(job);void job.then(()=>jobs.delete(job));
     }
   };
   await walk(directory,0);
-  const after=await lstat(directory,{bigint:true});if(after.dev!==base.dev||after.ino!==base.ino||after.isSymbolicLink())throw rejectBuild();
+  await Promise.all(jobs);check();
+  const after=await fs.lstat(directory,{bigint:true});check();if(after.dev!==base.dev||after.ino!==base.ino||after.isSymbolicLink())throw rejectBuild();
   state.identity=base;state.complete=true;return capability;
-  }finally{state.finished=true;notify();}
+  }catch(error){fail(error);await Promise.all(jobs);throw firstError;}
+  finally{state.finished=true;notify();}
 }
 function verifiedDiskInput(directory,file,inputs) {
   if(typeof file!=='string'||file!==path.resolve(file)||!file.startsWith(directory+path.sep)||!inputs.files.has(file))throw rejectBuild();
@@ -224,7 +264,7 @@ function defaultBuildDependencies(directory) {
     loadedEsbuild:()=>Object.entries(require.cache).filter(([file])=>file.startsWith(modules)&&/[\\/]esbuild[\\/]lib[\\/]main\.js$/.test(file)).map(([,entry])=>entry.exports),
     async loadSdk(lifetime,diagnostic) {
       diagnostic.stage('INPUT_SNAPSHOT');
-      const inputs=await snapshotPrivacyBuildInputs(directory,diagnostic.bindInputs);if(!diagnostic.active())throw rejectBuild();
+      const inputs=await diagnostic.snapshotInputs();if(!diagnostic.active())throw rejectBuild();
       diagnostic.stage('SDK_RESOLVE');
       for(const name of ['@angular-devkit/core','@angular-devkit/core/node','@angular-devkit/architect','@angular-devkit/architect/node','@angular/build'])
         if(!require.resolve(name).startsWith(modules))throw rejectBuild(); // No implicit ancestor/global SDK fallback; A7b supplies the verified copy.
@@ -301,11 +341,12 @@ export function createPrivacyApplicationBuild(config, dependencies={}) {
     for(const key of ['exec','execFile','fork','spawnSync','execSync','execFileSync']){const blocked=cp[key];cp[key]=function(...args){fail('NATIVE_ADMISSION');return Reflect.apply(blocked,this,args);};}
     dep.synchronize(); // Keep both guards sealed until this isolate exits, including after a timeout or terminal metadata.
   };
-  const diagnostic={stage:telemetry.stage,logger:entry=>{if(entry&&typeof entry==='object'&&!types.isProxy(entry)){const d=Object.getOwnPropertyDescriptor(entry,'level');
+  const diagnostic={snapshotInputs:(dependencies={})=>snapshotWithDependencies(cfg.directory,diagnostic.bindInputs,dependencies,diagnostic.active),
+    stage:telemetry.stage,logger:entry=>{if(entry&&typeof entry==='object'&&!types.isProxy(entry)){const d=Object.getOwnPropertyDescriptor(entry,'level');
       if(d&&'value'in d&&['warn','error','fatal'].includes(d.value))telemetry.incident(d.value,'LOGGER');}},
     wrapGenerator:execute=>async function*(...args){telemetry.stage('GENERATOR');try{yield* execute(...args);}catch(error){telemetry.exception(error,'GENERATOR');throw error;}},
     failed:()=>{telemetry.incident('error','LOGGER');fail('LOGGER');signalStop();},text:message=>{try{if(typeof message!=='string')throw rejectBuild();dep.diagnostic(message);}catch(error){fail('DIAGNOSTIC',error);}},
-    active:()=>!stopped&&code==='OK',bindInputs:inputs=>{if(inputSnapshot||!inputManifests.has(inputs))throw rejectBuild();inputSnapshot=inputs;telemetry.inputs(inputs);},outputFailed:(error,reason)=>{telemetry.stage('OUTPUT_FINGERPRINT');telemetry.output(reason);if(error===undefined)fail('OUTPUT_MANIFEST');else fail('OUTPUT_MANIFEST',error);},bindObserver:observer=>{
+    active:()=>!stopped&&code==='OK',bindInputs:inputs=>{if(inputSnapshot||!snapshotOwners.has(inputs))throw rejectBuild();inputSnapshot=inputs;telemetry.inputs(inputs);},outputFailed:(error,reason)=>{telemetry.stage('OUTPUT_FINGERPRINT');telemetry.output(reason);if(error===undefined)fail('OUTPUT_MANIFEST');else fail('OUTPUT_MANIFEST',error);},bindObserver:observer=>{
       if(outputObserver||!outputObservers.has(observer))throw rejectBuild();outputObserver=observer;
     }};
   const creation=Promise.resolve().then(async()=>{
