@@ -379,7 +379,9 @@ async function applicationFile(file,handles,{remaining=2147483648,maxSize=214748
     trace?.file();return {size,sha256:hash.digest('hex'),identity:before,...(text?{text:content.toString('utf8')}:{})};
 }
 export { applicationFile as __privacyApplicationFile }; // Private Node lifecycle seam; executes the same file-owner algorithm.
-async function copyApplicationFiles(files,source,directory,handles,diagnostic,gate,active,io=applicationFileIo,copy=copyFile){
+const applicationCopyProfiles=Object.freeze({base:4,owner:16}); // Source-fixed private profiles, never CLI/IPC/caller metadata authority.
+async function copyApplicationFiles(files,source,directory,handles,diagnostic,gate,active,io=applicationFileIo,copy=copyFile,profile=applicationCopyProfiles.base){
+  if(profile!==applicationCopyProfiles.base&&profile!==applicationCopyProfiles.owner)throw invalid('PRIVACY_APPLICATION_INVALID');
   // Whole admitted source quota, never a fresh 2GiB allowance per worker. No effects/promises before preflight.
   let bytes=0;for(const row of files.values()){
     if(!Number.isSafeInteger(row.size)||row.size<0||row.size>2147483648-bytes)throw invalid('PRIVACY_APPLICATION_INVALID');bytes+=row.size;
@@ -407,7 +409,7 @@ async function copyApplicationFiles(files,source,directory,handles,diagnostic,ga
       }catch(error){stop(error,context);return;}
     }
   };
-  await Promise.all([worker(),worker(),worker(),worker()]); // Exactly four loops, not one promise per file/directory.
+  await Promise.all(Array.from({length:profile},()=>worker())); // Exactly 4 OR 16 loops; never one promise per file/directory.
   if(failed)throw firstError;check();return results;
 }
 export { copyApplicationFiles as __privacyCopyApplicationFiles };
@@ -621,7 +623,7 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
       need(await cfg.admitApi(apiOrigin)===true);boundApiOrigin=apiOrigin;await gate();receiptBefore=receiptFingerprint(await wait('RECEIPT','RECEIPT',()=>dep.receipt(dep.frontend)));
       copy=await wait('SOURCE_SNAPSHOT','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,undefined,dep.fileIo,diagnostic.scope('SOURCE_SNAPSHOT'),()=>!closing&&code==='OK'));sourceBefore=primaryFingerprint(copy);diagnostic.source(copy);
       for(const dir of [...copy.dirs].filter(Boolean).sort((a,b)=>a.split('/').length-b.split('/').length)){await wait('COPY_DIRS','GATE',gate);await wait('COPY_DIRS','MKDIR',()=>mkdir(path.join(directory,...dir.split('/'))));expectedDirs.add(dir);}
-      const copied=await copyApplicationFiles(copy.files,dep.frontend,directory,handles,diagnostic,gate,()=>!closing&&code==='OK',dep.fileIo);
+      const copied=await copyApplicationFiles(copy.files,dep.frontend,directory,handles,diagnostic,gate,()=>!closing&&code==='OK',dep.fileIo,copyFile,applicationCopyProfiles.owner);
       for(const [name,actual] of copied)expected.set(name,actual); // Commit in original source order, only after all admitted jobs settled successfully.
       const envName='src/environments/environment.development.ts',envText=`export const environment = {\n  production: false,\n  apiUrl: '${apiOrigin}/api'\n};\n`;
       const angularName='angular.json';need(expected.has(envName)&&expected.has(angularName));
