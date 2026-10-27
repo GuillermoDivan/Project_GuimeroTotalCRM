@@ -1,0 +1,140 @@
+package com.Guimero.GestionTotal;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import java.io.OutputStream;
+import java.util.*;
+import java.util.function.LongSupplier;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+
+/** Finite private PUBLIC exchange, not a listener/selector or a privacy PASS. Caller retains reads/socket. */
+final class PrivacyPublicAuthMailBridge {
+    @FunctionalInterface interface Activity { void check() throws Exception; }
+    // Test seam is explicitly FAKE-capable, never an owner/admission factory.
+    interface Data {
+        void active() throws Exception;
+        String userState() throws Exception;
+        String tokenCount(boolean consumed) throws Exception;
+        String confirmation() throws Exception;
+        Map<String,Map<String,List<String>>> graph() throws Exception;
+        void noPendingMail() throws Exception;
+    }
+    static final class Oracle {
+        private final Data data;
+        private Map<String,Map<String,List<String>>> retained;
+        Oracle(Data data) { this.data=Objects.requireNonNull(data); }
+        private void state(boolean confirmed) throws Exception {
+            data.active(); require((confirmed?"USER:1:1":"USER:1:0").equals(data.userState())); data.active();
+            require("1".equals(data.tokenCount(confirmed))); data.active();
+        }
+        void pending() throws Exception { state(false); }
+        String mail() throws Exception { data.active();String token=data.confirmation();data.active();return token; }
+        void confirmed() throws Exception {
+            state(true);data.active();var graph=data.graph();data.active();retained=freeze(graph);data.active();
+        }
+        void idempotent() throws Exception {
+            require(retained!=null);state(true);data.active();var fresh=data.graph();data.active();
+            require(retained.equals(fresh));data.active();data.noPendingMail();data.active();
+        }
+        private static Map<String,Map<String,List<String>>> freeze(Map<String,Map<String,List<String>>> graph) {
+            require(graph.keySet().equals(Set.of("usuarios","email_verification_tokens","empresas","clientes","tareas","mensajes_contacto")));
+            var copy=new LinkedHashMap<String,Map<String,List<String>>>();
+            graph.forEach((table,rows)->{var result=new LinkedHashMap<String,List<String>>();rows.forEach((id,values)->
+                    result.put(id,Collections.unmodifiableList(new ArrayList<>(values))));copy.put(table,Map.copyOf(result));});return Map.copyOf(copy);
+        }
+    }
+    /** Genuine source-fixed fixture oracle. All SQL/table names are source constants; no frame becomes SQL. */
+    static PrivacyPublicAuthMailBridge forFixture(BusinessAcceptanceFixture f,Binding binding,String origin,long deadline) throws Exception {
+        Objects.requireNonNull(f);Objects.requireNonNull(binding);var owner=f.owner;
+        Activity active=()->{f.active();require(deadline-System.nanoTime()>0&&owner==BusinessFixtureSession.current()&&f.owner==owner
+                &&binding.run().equals(owner.ids.run())&&binding.resource().equals(owner.ids.resource().toString())
+                &&binding.operation().equals(owner.ids.operation().toString()));};
+        active.check();require(f.privacyFrontendMatches(origin));active.check();var account=f.account();active.check();
+        var data=new Data() {
+            public void active() throws Exception { active.check(); }
+            public String userState() throws Exception {active();return f.scalar("SELECT CONCAT(role,':',CAST(enabled AS UNSIGNED),':',CAST(emailVerified AS UNSIGNED)) FROM usuarios WHERE email=?",account.email());}
+            public String tokenCount(boolean consumed) throws Exception {
+                active();require("1".equals(f.scalar("SELECT COUNT(*) FROM usuarios WHERE email=?",account.email())));active();
+                require("1".equals(f.scalar("SELECT COUNT(*) FROM email_verification_tokens t JOIN usuarios u ON u.id=t.user_id WHERE u.email=?",account.email())));active();
+                return consumed?f.scalar("SELECT COUNT(*) FROM email_verification_tokens t JOIN usuarios u ON u.id=t.user_id WHERE u.email=? AND t.consumedAt IS NOT NULL",account.email())
+                        :f.scalar("SELECT COUNT(*) FROM email_verification_tokens t JOIN usuarios u ON u.id=t.user_id WHERE u.email=? AND t.consumedAt IS NULL",account.email());
+            }
+            public String confirmation() throws Exception {active();return f.confirmation(account);}
+            public Map<String,Map<String,List<String>>> graph() throws Exception {active();return f.graph();}
+            public void noPendingMail() throws Exception {active();f.noPendingMail();}
+        };
+        return new PrivacyPublicAuthMailBridge(binding,owner.registry,f.registration(account),origin,new Oracle(data),active,System::nanoTime,deadline);
+    }
+    private final Binding binding;
+    private final PrivacyRegistration registration;
+    private final Map<String,Object> account;
+    private final String origin;
+    private final Oracle oracle;
+    private final Activity activity;
+    private final LongSupplier clock;
+    private final long deadline;
+    private boolean authenticated,invalid,eof;
+    private int inputs,step;
+    private String verification;
+    private boolean verificationRegistered;
+    private Map<String,Object> pendingAck;
+    // Package-private protocol/Oracle control constructor; no ownership inferred from its arguments.
+    PrivacyPublicAuthMailBridge(Binding binding,PrivacyCanaries registry,Map<String,Object> account,String origin,Oracle oracle,
+                               Activity activity,LongSupplier clock,long deadline) {
+        this.binding=Objects.requireNonNull(binding);this.account=Map.copyOf(account);
+        require(this.account.keySet().equals(Set.of("username","email","name","lastname","password")));
+        this.origin=canonicalOrigin(origin);this.oracle=Objects.requireNonNull(oracle);
+        this.activity=Objects.requireNonNull(activity);this.clock=Objects.requireNonNull(clock);this.deadline=deadline;
+        long remaining=deadline-clock.getAsLong();require(remaining>0&&remaining<=600_000_000_000L);
+        registration=privacyOperation(binding,registry,PrivacyFlow.AUTH_MAIL,PrivacyPhase.INPUTS);
+    }
+    private static String canonicalOrigin(String origin) {
+        try{return PrivacyBrowserFixtureIT.loopbackOrigin(origin);}
+        catch(Exception failure){throw new IllegalStateException("PRIVACY_PUBLIC_BRIDGE_REJECTED");}
+    }
+    private static void require(boolean value) {if(!value)throw new IllegalStateException("PRIVACY_PUBLIC_BRIDGE_REJECTED");}
+    private IllegalStateException rejected(){invalid=true;return new IllegalStateException("PRIVACY_PUBLIC_BRIDGE_REJECTED");}
+    private void gate() throws Exception {require(!invalid&&!eof);activity.check();require(deadline-clock.getAsLong()>0);}
+    synchronized Map<String,Object> authenticate(JsonNode node) {
+        try {gate();require(!authenticated&&pendingAck==null);binding.authenticate(node,Set.of("run","resource","operation","session","nonce"));gate();
+            authenticated=true;return pendingAck=Map.of("schema",1,"ok",true,"caseId","AUTH_MAIL","source","PUBLIC","account",account);
+        }catch(Exception failure){throw rejected();}
+    }
+    synchronized Map<String,Object> dispatch(JsonNode node) {
+        try {
+            gate();require(authenticated&&pendingAck==null&&node!=null);
+            if(node.path("op").asText().equals("register-known")) {
+                if(inputs<2)require(step==0&&node.path("kind").asText().equals(inputs==0?"EMAIL":"PASSWORD")
+                        &&node.path("value").asText().equals(account.get(inputs==0?"email":"password")));
+                else require(step==2&&!verificationRegistered&&node.path("kind").asText().equals("VERIFICATION")
+                        &&node.path("value").asText().equals(verification));
+                gate();var ack=registration.acceptRegister(node);gate();if(inputs<2)inputs++;else verificationRegistered=true;
+                return pendingAck=ack;
+            }
+            binding.authenticate(node,Set.of("run","resource","operation","session","nonce","op","caseId","source","seq","action"));
+            require(node.path("op").asText().equals("public-auth-mail")&&node.path("caseId").asText().equals("AUTH_MAIL")
+                    &&node.path("source").asText().equals("PUBLIC")&&node.path("seq").isIntegralNumber()
+                    &&node.path("seq").canConvertToInt()&&node.path("seq").intValue()==step+1&&step<4&&inputs==2);
+            String action=List.of("pending","mail","confirmed","idempotent").get(step);require(node.path("action").asText().equals(action));
+            var ack=new LinkedHashMap<String,Object>();ack.put("schema",1);ack.put("ok",true);ack.put("seq",step+1);ack.put("action",action);
+            gate();switch(action) {
+                case "pending" -> oracle.pending();
+                case "mail" -> {String token=oracle.mail();gate();require(token!=null&&token.matches("[A-Za-z0-9_-]{32,256}"));
+                    registration.expectTokens();gate();verification=token;ack.put("mail",Map.of("to",account.get("email"),"url",origin+"/verificar-email?token="+token));}
+                case "confirmed" -> {require(verificationRegistered);oracle.confirmed();}
+                case "idempotent" -> {require(verificationRegistered);oracle.idempotent();}
+                default -> throw rejected();
+            }
+            gate();step++;return pendingAck=Collections.unmodifiableMap(ack);
+        }catch(Exception failure){throw rejected();}
+    }
+    /** Flush only the retained exact response, gated AFTER caller read/dispatch and immediately before write. */
+    synchronized void writeAck(OutputStream output,Map<String,Object> ack) {
+        try {gate();require(pendingAck!=null&&ack==pendingAck);write(output,ack);gate();pendingAck=null;}
+        catch(Exception failure){throw rejected();}
+    }
+    synchronized void expectedEof(JsonNode node) {
+        try{gate();require(authenticated&&pendingAck==null&&step==4&&node==null);eof=true;}
+        catch(Exception failure){throw rejected();}
+    }
+    // No closeRegistration/seal/CLEAN: PUBLIC uses only three genuine kinds; C3 stays INCOMPLETE.
+}
