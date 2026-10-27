@@ -715,10 +715,22 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
   const verify=async()=>{try{if(closing)await awaitClosed();const result=await verifyTree();if(closing)await journalWork;return result;}catch{fail('VERIFY');return false;}};
   const capability={};Object.defineProperties(capability,{ready:{value:ready},origin:{value:()=>{need(listenDone&&!closing&&!serverClosed&&code==='OK');return `http://127.0.0.1:${server.address().port}`;}},
       build:{value:build},probeIndex:{value:probeIndex},close:{value:close},awaitClosed:{value:awaitClosed},verify:{value:verify},summary:{value:summary}});
-   applicationProofs.set(capability,Object.freeze({runId:cfg.runId,awaitClosed,check:async()=>{
+    applicationProofs.set(capability,Object.freeze({runId:cfg.runId,originals:cfg.originals,awaitClosed,
+      origins:()=>Object.freeze({origin:capability.origin(),apiOrigin:boundApiOrigin}),check:async()=>{
      await gate();need(indexProbed&&!closing&&servable&&verified&&code==='OK');
      need(await cfg.admitApi(boundApiOrigin)===true);need(indexProbed&&!closing&&servable&&verified&&code==='OK');return true;
    }}));return Object.freeze(capability);
+}
+
+/** Private reference admission for PUBLIC composition. No caller JSON/URL/boolean mints this proof.
+ * Reuses the existing built/probed owner; never rebuilds, copies or repeats its crypto verification. */
+export function __privacyPublicApplicationReference(application,runId,originals){
+  const proof=applicationProofs.get(application);
+  if(!proof||proof.runId!==runId||proof.originals!==originals)throw invalid('PRIVACY_PUBLIC_OWNER_ADMISSION');
+  const result={};Object.defineProperties(result,{ready:{value:application.ready},
+    probe:{value:()=>application.probeIndex()},check:{value:proof.check},origins:{value:proof.origins},
+    actorParent:{value:()=>path.join(root,'reports','privacy-browser',proof.runId)}});
+  return Object.freeze(result);
 }
 
 function setupOrigin(value){if(typeof value!=='string'||!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(value))throw invalid('PRIVACY_SETUP_INVALID');

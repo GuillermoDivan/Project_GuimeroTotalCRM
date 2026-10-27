@@ -259,11 +259,12 @@ export function installPrivacyBrowserNativeGuard({ childProcess, workerThreads, 
 /** Exclusive creation + current physical identities, NOT a Windows directory-FD/OS containment capability.
  * enumerate() is readonly, one cached observation. Future browser owner must await REAL closers before its FIRST call.
  */
-export async function preparePrivacyBrowserFiles(actorDir) {
+export async function preparePrivacyBrowserFiles(actorDir, active = () => true) {
   const base = path.join(root, 'reports', 'privacy-browser'), anchors = [], prefix = [], uncertainDirs = [], scopes = [0, 0];
   let code = 'OK', ready = false, enumeration, enumFinished = false, entries = 0, links = 0, identityChanges = 0, opened = 0, closed = 0, held = 0, peak = 0;
   const fail = value => { if (code === 'OK') code = value; };
   const stop = value => { fail(value); throw new Error('PRIVACY_BROWSER_FILES_INCOMPLETE'); };
+  const creating = () => { if (typeof active !== 'function' || active() !== true) stop('STOPPED'); };
   const locations = { actorDir, artifactsDir: null, tmpDir: null };
   const stamp = async (location, directory = false) => {
     const stat = await lstat(location, { bigint: true });
@@ -306,13 +307,13 @@ export async function preparePrivacyBrowserFiles(actorDir) {
     const components = path.relative(base, actorDir).split(path.sep);
     const name = /^(?:(?:qa-fs|actor)-|\d{17}-)?[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
     if (components.length < 1 || components.length > 2 || components.some(component => !name.test(component))) stop('PATH');
-    await owned(actorDir); // Existing project's physical-root/ADS/ancestor guard, before any write.
+    creating(); await owned(actorDir); creating(); // No new directory effects after STOP; observations/cleanup remain allowed.
     for (const location of [root, path.join(root, 'reports'), base]) anchors.push(await stamp(location, true));
     if (components.length === 2) anchors.push(await stamp(path.dirname(actorDir), true)); // Parent must already exist; never recursive/adopt actor.
     locations.artifactsDir = path.join(actorDir, 'artifacts'); locations.tmpDir = path.join(actorDir, 'tmp');
     for (const location of [actorDir, locations.artifactsDir, locations.tmpDir]) {
-      await verify(); const item = { location, created: false, identity: null }; prefix.push(item); // Keep uncertain prefix before mkdir.
-      await mkdir(location); item.created = true; item.identity = await stamp(location, true); await verify();
+      await verify(); creating(); const item = { location, created: false, identity: null }; prefix.push(item); // Keep uncertain prefix before mkdir.
+      await mkdir(location); item.created = true; item.identity = await stamp(location, true); creating(); await verify(); creating();
     }
     ready = true;
   } catch { fail('PREPARE'); } // Never delete/adopt a partial prefix or export the native error/path.
