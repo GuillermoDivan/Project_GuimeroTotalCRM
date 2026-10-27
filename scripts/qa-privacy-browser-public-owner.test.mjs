@@ -36,7 +36,7 @@ function fixture(config={}){
   const counts=Object.fromEntries(['EMAIL','PASSWORD','BODY','ACCESS','REFRESH','VERIFICATION'].map(key=>[key,0]));
   const wire={async send(frame){mark('send');state.last=frame;state.frames.push(frame);},async next(){
     const frame=state.last;let ack;
-    if(!frame.op)ack={schema:1,ok:true,caseId:'AUTH_MAIL',source:'PUBLIC',account};
+    if(!frame.op)ack={schema:1,ok:true,caseId:'AUTH_MAIL',source:'PUBLIC',account,apiOrigin:config.authApiOrigin??apiOrigin};
     else if(frame.op==='register-known'){counts[frame.kind]++;ack={schema:1,ok:true,seq:frame.seq,kind:frame.kind,counts:{...counts}};}
     else{ack={schema:1,ok:true,seq:frame.seq,action:frame.action};if(frame.action==='mail')ack.mail={to:account.email,url:origin+'/verificar-email?token='+token};}
     if(config.reply)await config.reply(frame,state);return ack;
@@ -257,4 +257,11 @@ test('application admission/check and browser ready errors project fixed codes w
 test('retained browser closers survive a later method admission error without false closed',{timeout:3000},async()=>{
   const f=fixture();f.browser.page=null;const cap=f.open();await rejected(cap.ready);await pending(cap.awaitClosed());
   need(f.events.includes('close')&&f.events.includes('barrier')&&!cap.summary().closed&&!cap.summary().passed);safe(cap.summary());
+});
+
+test('authenticated fixture API must match the genuine admitted application API before page or registrations',{timeout:3000},async()=>{
+  const f=fixture({authApiOrigin:'http://127.0.0.1:14569'}),cap=f.open();
+  await rejected(cap.ready,'PRIVACY_PUBLIC_OWNER_ADMISSION');const result=await cap.awaitClosed();
+  need(result.closed&&!result.sequenceObserved&&!f.events.includes('page')&&f.state.frames.length===1);
+  need(f.capture.secretSummary().values===0&&!result.passed&&result.c3==='INCOMPLETE');safe(result);
 });

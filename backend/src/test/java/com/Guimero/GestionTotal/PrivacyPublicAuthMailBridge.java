@@ -62,12 +62,14 @@ final class PrivacyPublicAuthMailBridge {
             public Map<String,Map<String,List<String>>> graph() throws Exception {active();return f.graph();}
             public void noPendingMail() throws Exception {active();f.noPendingMail();}
         };
-        return new PrivacyPublicAuthMailBridge(binding,owner.registry,f.registration(account),origin,new Oracle(data),active,System::nanoTime,deadline);
+        active.check();String apiOrigin=f.apiOrigin();active.check();
+        return new PrivacyPublicAuthMailBridge(binding,owner.registry,f.registration(account),origin,apiOrigin,new Oracle(data),active,System::nanoTime,deadline);
     }
     private final Binding binding;
     private final PrivacyRegistration registration;
     private final Map<String,Object> account;
     private final String origin;
+    private final String apiOrigin;
     private final Oracle oracle;
     private final Activity activity;
     private final LongSupplier clock;
@@ -78,11 +80,12 @@ final class PrivacyPublicAuthMailBridge {
     private boolean verificationRegistered;
     private Map<String,Object> pendingAck;
     // Package-private protocol/Oracle control constructor; no ownership inferred from its arguments.
-    PrivacyPublicAuthMailBridge(Binding binding,PrivacyCanaries registry,Map<String,Object> account,String origin,Oracle oracle,
+    PrivacyPublicAuthMailBridge(Binding binding,PrivacyCanaries registry,Map<String,Object> account,String origin,String apiOrigin,Oracle oracle,
                                Activity activity,LongSupplier clock,long deadline) {
         this.binding=Objects.requireNonNull(binding);this.account=Map.copyOf(account);
         require(this.account.keySet().equals(Set.of("username","email","name","lastname","password")));
-        this.origin=canonicalOrigin(origin);this.oracle=Objects.requireNonNull(oracle);
+        this.origin=canonicalOrigin(origin);this.apiOrigin=canonicalOrigin(apiOrigin);require(!this.origin.equals(this.apiOrigin));
+        this.oracle=Objects.requireNonNull(oracle);
         this.activity=Objects.requireNonNull(activity);this.clock=Objects.requireNonNull(clock);this.deadline=deadline;
         long remaining=deadline-clock.getAsLong();require(remaining>0&&remaining<=600_000_000_000L);
         registration=privacyOperation(binding,registry,PrivacyFlow.AUTH_MAIL,PrivacyPhase.INPUTS);
@@ -96,7 +99,7 @@ final class PrivacyPublicAuthMailBridge {
     private void gate() throws Exception {require(!invalid&&!eof);activity.check();require(deadline-clock.getAsLong()>0);}
     synchronized Map<String,Object> authenticate(JsonNode node) {
         try {gate();require(!authenticated&&pendingAck==null);binding.authenticate(node,Set.of("run","resource","operation","session","nonce"));gate();
-            authenticated=true;return pendingAck=Map.of("schema",1,"ok",true,"caseId","AUTH_MAIL","source","PUBLIC","account",account);
+            authenticated=true;return pendingAck=Map.of("schema",1,"ok",true,"caseId","AUTH_MAIL","source","PUBLIC","account",account,"apiOrigin",apiOrigin);
         }catch(Exception failure){throw rejected();}
     }
     synchronized Map<String,Object> dispatch(JsonNode node) {

@@ -34,6 +34,7 @@ class PrivacyPublicAuthMailBridgeTest {
     static final class Session {
         final FakeData data=new FakeData();long now;boolean active=true;
         final PrivacyPublicAuthMailBridge bridge=new PrivacyPublicAuthMailBridge(binding(),new PrivacyCanaries(),ACCOUNT,"http://127.0.0.1:14567",
+                "http://127.0.0.1:14568",
                 new PrivacyPublicAuthMailBridge.Oracle(data),()->{if(!active)throw new IllegalStateException("SYNTHETIC_STOP");},()->now,600_000_000_000L);
         Map<String,Object> auth(){var ack=bridge.authenticate(JSON.valueToTree(base()));flush(ack);return ack;}
         void flush(Map<String,Object> ack){bridge.writeAck(new ByteArrayOutputStream(),ack);}
@@ -103,5 +104,33 @@ class PrivacyPublicAuthMailBridgeTest {
         reject(()->s.send(action(5,"pending")));need(s.data.queries==queries);
         var wrong=new Session();wrong.mail();wrong.send(register(3,"VERIFICATION",TOKEN,"TOKENS"));
         reject(()->wrong.send(action(3,"confirmed")));need(wrong.data.graphs==0);
+    }
+    @Test void prebuildAuthenticationReturnsExactAccountAndDistinctApiWithoutRegistrationOrOracleWork() {
+        var s=new Session();var ack=s.bridge.authenticate(JSON.valueToTree(base()));
+        need(ack.keySet().equals(Set.of("schema","ok","caseId","source","account","apiOrigin")));
+        need(ack.get("schema").equals(1)&&ack.get("ok").equals(true)&&ack.get("caseId").equals("AUTH_MAIL")&&ack.get("source").equals("PUBLIC"));
+        need(ack.get("account").equals(ACCOUNT)&&ack.get("apiOrigin").equals("http://127.0.0.1:14568"));
+        need(s.data.queries==0&&s.data.mails==0&&s.data.graphs==0);
+        s.flush(ack);s.send(register(1,"EMAIL",EMAIL,"INPUTS"));s.send(register(2,"PASSWORD",PASSWORD,"INPUTS"));
+        need(s.data.queries==0);s.send(action(1,"pending"));need(s.data.queries==2);
+    }
+    @Test void apiOriginMustBeCanonicalLoopbackDistinctFromFrontend() throws Exception {
+        for(String api:List.of("http://127.0.0.1:14567","http://localhost:14568","https://127.0.0.1:14568",
+                "http://127.0.0.1:14568/","http://127.0.0.1:14568/api","http://127.0.0.1:8080","http://127.0.0.1:80")) {
+            reject(()->new PrivacyPublicAuthMailBridge(binding(),new PrivacyCanaries(),ACCOUNT,"http://127.0.0.1:14567",api,
+                    new PrivacyPublicAuthMailBridge.Oracle(new FakeData()),()->{},()->0,600_000_000_000L));
+        }
+    }
+    @Test void authAckRetainsIdentityAndStopOrExpiryCannotFlushItOrAdvanceRegistration() throws Exception {
+        for(boolean deadline:List.of(false,true)) {
+            var s=new Session();var ack=s.bridge.authenticate(JSON.valueToTree(base()));
+            if(deadline)s.now=600_000_000_000L;else s.active=false;
+            var output=new ByteArrayOutputStream();reject(()->s.bridge.writeAck(output,ack));
+            need(output.size()==0&&s.data.queries==0&&s.data.mails==0);
+            reject(()->s.bridge.dispatch(JSON.valueToTree(register(1,"EMAIL",EMAIL,"INPUTS"))));
+        }
+        var s=new Session();s.auth();reject(()->s.bridge.authenticate(JSON.valueToTree(base())));need(s.data.queries==0);
+        var eof=new Session();var ack=eof.bridge.authenticate(JSON.valueToTree(base()));reject(()->eof.bridge.expectedEof(null));
+        var output=new ByteArrayOutputStream();reject(()->eof.bridge.writeAck(output,ack));need(output.size()==0);
     }
 }

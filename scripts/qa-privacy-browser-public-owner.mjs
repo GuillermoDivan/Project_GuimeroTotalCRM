@@ -137,7 +137,7 @@ function open(options, dep) {
       if(closing){requestBrowserClose();gate();}
       await step(()=>browser.ready);
       gate();bridge=await createPrivacyPublicAuthMailBroker({wire,binding:cfg.binding,origin:origins.origin,capture,active});
-      gate();
+      gate();if(bridge.apiOrigin()!==origins.apiOrigin)throw error('PRIVACY_PUBLIC_OWNER_ADMISSION');gate();
       const observed=await step(()=>runPrivacyBrowserPublicAuthMail({page:call('page'),...origins,account:bridge.account,
         remember:bridge.remember,broker:bridge.broker,active}));
       sequenceObserved=observed.state==='PUBLIC_SEQUENCE_OBSERVED';counts=observed.counts;
