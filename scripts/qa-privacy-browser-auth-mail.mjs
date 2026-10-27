@@ -1,0 +1,160 @@
+// Import-safe PUBLIC UI core. Private references are dependencies, NOT evidence of ownership.
+// The caller retains browser/capture/channel lifetimes and must supply the SAME remember registry.
+const failure = code => new Error(code); // Never forward native errors, values, URLs or causes.
+const need = (condition, code = 'AUTH_MAIL_INVALID') => { if (!condition) throw failure(code); };
+const fields = ['username', 'email', 'name', 'lastname', 'password'];
+const apiPaths = ['/api/auth/register', '/api/auth/login', '/api/auth/verify-email'];
+function loopback(value) {
+  need(typeof value === 'string');
+  const url = new URL(value);
+  need(url.protocol === 'http:' && url.hostname === '127.0.0.1' && url.port
+    && Number(url.port) >= 1 && Number(url.port) <= 65535 && value === url.origin);
+  return value;
+}
+function accountData(value) {
+  need(value && typeof value === 'object');
+  const copy = Object.create(null);
+  for (const key of fields) {
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    need(field && 'value' in field && typeof field.value === 'string' && field.value.length >= 1
+      && field.value.length <= 256 && !/[\r\n\0]/.test(field.value));
+    copy[key] = field.value;
+  }
+  need(copy.email.length >= 8 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(copy.email) && copy.password.length >= 8);
+  return copy;
+}
+
+/** Finite bridge closures: pending asserts USER/enabled/unconfirmed; mail consumes assigned MIME
+ * and checks its token against SQL; confirmed asserts consumed token and RETAINS a real graph;
+ * idempotent compares that graph after the repeated UI confirmation. No SQL/aliases from callers.
+ * These hooks are NOT implemented by this module. A true return is no independent DB/SMTP proof.
+ * active is synchronous and monotonic; STOP during an await forbids every subsequent effect.
+ */
+export async function runPrivacyBrowserPublicAuthMail({ page, origin, apiOrigin, account, remember, broker, active }) {
+  let attached = false, transaction = null, observerFailed = false, primaryFailure = null;
+  const counts = { browser: 0, options: 0, responses: 0, assertions: 0 };
+  const gate = () => { need(active() === true, 'AUTH_MAIL_STOPPED'); need(!observerFailed, 'AUTH_MAIL_HTTP'); };
+  const step = async action => { gate(); const value = await action(); gate(); return value; };
+  const inspect = value => {
+    const url = new URL(value);
+    return { origin: url.origin, path: url.pathname, query: url.search, hash: url.hash,
+      credentials: !!(url.username || url.password) };
+  };
+  const requestListener = request => {
+    try {
+      gate(); const url = inspect(request.url());
+      if (transaction && url.path === transaction.path) need(url.origin === apiOrigin);
+      if (url.origin !== apiOrigin || !url.path.startsWith('/api/')) return;
+      const method = request.method();
+      if (method === 'OPTIONS') { need(++counts.options <= 100); return; }
+      need(++counts.browser <= 100);
+      if (transaction && url.path === transaction.path) {
+        need(!url.credentials && !url.query && !url.hash && method === 'POST' && !transaction.request);
+        transaction.request = request;
+      }
+    } catch { observerFailed = true; transaction?.finish(null); }
+  };
+  // One listener before any IO. Responses must belong to the exact request observed AFTER arming.
+  const responseListener = response => {
+    try {
+      gate(); const url = inspect(response.url());
+      if (transaction && url.path === transaction.path) need(url.origin === apiOrigin);
+      if (url.origin !== apiOrigin || !url.path.startsWith('/api/')) return;
+      need(++counts.responses <= 100);
+      if (!transaction || url.path !== transaction.path) return;
+      need(!url.credentials && !url.query && !url.hash && response.request().method() === 'POST'
+        && transaction.request && response.request() === transaction.request);
+      transaction.finish(response);
+    } catch { observerFailed = true; transaction?.finish(null); }
+  };
+  const responseAction = async (path, status, action) => {
+    gate(); need(apiPaths.includes(path) && !transaction);
+    let resolve, timer, settled = false;
+    const pending = new Promise(done => { resolve = done; });
+    const slot = { path, request: null, finish: value => {
+      if (!settled) { settled = true; clearTimeout(timer); resolve(value); }
+    } };
+    transaction = slot;
+    timer = setTimeout(() => slot.finish(null), 15000);
+    try {
+      // Both promises are observed even when click/goto rejects before the response.
+      await step(action);
+      const response = await step(() => pending);
+      need(response && response.status() === status, 'AUTH_MAIL_STATUS');
+      return response;
+    } finally {
+      slot.finish(null); clearTimeout(timer); await pending; transaction = null;
+    }
+  };
+  const fill = async (field, value) => step(() => page.locator(`[formcontrolname="${field}"]`).fill(value));
+  const register = async (kind, value) => {
+    const ack = await step(() => remember.remember(kind, value));
+    need(ack && ack.schema === 1 && ack.ok === true, 'AUTH_MAIL_REGISTRATION');
+  };
+  const assertBroker = async action => {
+    need(await step(action) === true, 'AUTH_MAIL_BROKER'); counts.assertions++;
+  };
+  try {
+    need(typeof active === 'function'); gate();
+    origin = loopback(origin); apiOrigin = loopback(apiOrigin); account = accountData(account);
+    need(page && ['on', 'off', 'goto', 'locator', 'getByRole'].every(key => typeof page[key] === 'function')
+      && remember && typeof remember.remember === 'function' && typeof remember.expectTokens === 'function'
+      && broker && ['pending', 'mail', 'confirmed', 'idempotent'].every(key => typeof broker[key] === 'function'));
+    // Admit cleanup BEFORE a creator that may attach the handler and then throw.
+    gate(); attached = true; page.on('request', requestListener);
+    gate(); page.on('response', responseListener);
+    // Authentic account values, acknowledged in both registries BEFORE entering the UI.
+    await register('email', account.email);
+    await register('password', account.password);
+    await step(() => page.goto(origin + '/registrarse'));
+    for (const key of fields) await fill(key, account[key]);
+    await fill('confirmPassword', account.password);
+    await responseAction('/api/auth/register', 201, () => page.getByRole('button', { name: /Crear Cuenta/ }).click());
+    await assertBroker(() => broker.pending());
+    await step(() => page.goto(origin + '/iniciar-sesion'));
+    await fill('email', account.email); await fill('password', account.password);
+    const denied = await responseAction('/api/auth/login', 403,
+      () => page.getByRole('button', { name: /Iniciar Sesión/ }).click());
+    const body = await step(() => denied.json());
+    need(body && body.code === 'EMAIL_NOT_VERIFIED' && !Object.hasOwn(body, 'access') && !Object.hasOwn(body, 'refresh'), 'AUTH_MAIL_DENIAL');
+    gate(); remember.expectTokens(); gate();
+    const mail = await step(() => broker.mail());
+    need(mail && typeof mail.to === 'string' && mail.to === account.email && typeof mail.url === 'string'
+      && mail.url.length <= 1024, 'AUTH_MAIL_MAIL');
+    const link = new URL(mail.url), token = link.searchParams.get('token');
+    need(link.origin === origin && !link.username && !link.password && link.pathname === '/verificar-email'
+      && !link.hash && [...link.searchParams.keys()].length === 1 && /^[A-Za-z0-9_-]{32,256}$/.test(token || '')
+      && mail.url === origin + '/verificar-email?token=' + token, 'AUTH_MAIL_LINK');
+    await register('verification', token);
+    await responseAction('/api/auth/verify-email', 200, () => page.goto(mail.url));
+    await step(() => page.getByRole('heading', { name: 'Email confirmado', exact: true }).waitFor({ state: 'visible', timeout: 15000 }));
+    await assertBroker(() => broker.confirmed());
+    await responseAction('/api/auth/verify-email', 200, () => page.goto(mail.url));
+    await step(() => page.getByRole('heading', { name: 'Email confirmado', exact: true }).waitFor({ state: 'visible', timeout: 15000 }));
+    await assertBroker(() => broker.idempotent());
+    gate();
+    return Object.freeze({ schema: 1, flow: 'AUTH_MAIL', caseId: 'PUBLIC', state: 'PUBLIC_SEQUENCE_OBSERVED',
+      counts: Object.freeze({ ...counts, auxiliary: null }), c3: 'INCOMPLETE' });
+  } catch (error) {
+    // Only our fixed codes survive. No Playwright assertion dumps or native stack/cause forwarding.
+    const codes = ['AUTH_MAIL_STOPPED', 'AUTH_MAIL_HTTP', 'AUTH_MAIL_STATUS', 'AUTH_MAIL_BROKER', 'AUTH_MAIL_REGISTRATION',
+      'AUTH_MAIL_DENIAL', 'AUTH_MAIL_MAIL', 'AUTH_MAIL_LINK'];
+    let code = 'AUTH_MAIL_INVALID';
+    try { const descriptor = error && Object.getOwnPropertyDescriptor(error, 'message');
+      if (descriptor && codes.includes(descriptor.value)) code = descriptor.value;
+    } catch { /* An adversarial error object is never a diagnostic source. */ }
+    primaryFailure = failure(code); throw primaryFailure;
+  } finally {
+    transaction?.finish(null);
+    if (attached) {
+      // Removal is cleanup, including after STOP. Never close/dispose the external owner.
+      let failed = false;
+      try { page.off('request', requestListener); } catch { failed = true; }
+      try { page.off('response', responseListener); } catch { failed = true; }
+      if (failed) {
+        if (primaryFailure) Object.defineProperty(primaryFailure, 'cleanupCode', { value: 'AUTH_MAIL_DETACH', enumerable: true });
+        else throw failure('AUTH_MAIL_DETACH');
+      }
+    }
+  }
+}
