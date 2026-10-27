@@ -1778,19 +1778,21 @@ test('one retained full owner close joins physical work final crypto verificatio
     assert.ok(!view.verified&&view.code!=='OK');assert.deepEqual(Object.fromEntries(counts),negative);assert.equal(state.receiptCalls,receiptAfterDrift);assert.equal(journals,1);
   });
 });
-test('bounded close timeout and re-observation share the same final verification FD and full barrier, with no false physical closure or retry',async()=>{
+test('RAW close already settled does not time out a retained final verification FD; all observers still await the same complete proof',async()=>{
   await withApplicationFixture('normal',async({create,runDir,apiOrigin,state})=>{
     const target=path.join(runDir,'application/dist/browser/index.html'),held=deferred(),release=deferred();let closingPhase=false,opens=0,closes=0,joined=false;
     const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags,mode){const handle=await open(file,flags,mode);if(file!==target||!closingPhase)return handle;opens++;
       return {stat:options=>handle.stat(options),async read(...args){held.resolve();await release.promise;return handle.read(...args);},async close(){closes++;await handle.close();}};}};
     const app=create({}, {fileIo:io});await app.ready;await app.build(apiOrigin);const receipts=state.receiptCalls;closingPhase=true;
-    const firstView=app.close(),complete=app.awaitClosed();void complete.then(()=>{joined=true;});
+    let views=0;const firstView=app.close(),complete=app.awaitClosed();void firstView.then(()=>{views++;});void complete.then(()=>{joined=true;});
     try{
       await held.promise;assert.ok(state.servers.every(server=>!server.listening));assert.ok(!joined&&!app.summary().closed&&app.summary().openFiles>=1);
-      const first=await firstView,second=await app.close();assert.ok(!first.closed&&!second.closed&&!joined&&!second.verified);
+      const secondView=app.close();void secondView.then(()=>{views++;});
+      await new Promise(resolve=>setTimeout(resolve,75)); // Hold a real post-physical FD beyond the UNCHANGED 50ms RAW observer.
+      assert.ok(!joined&&views===0&&!app.summary().closed&&app.summary().code==='OK'&&!app.summary().servable);
       assert.equal(app.awaitClosed(),complete);assert.equal(app.awaitClosed(),complete);assert.equal(opens,1);assert.equal(closes,0);assert.equal(state.receiptCalls,receipts);
-      release.resolve();await Promise.all([complete,app.awaitClosed()]);const settled=await app.close();
-      assert.ok(joined&&settled.closed&&!settled.verified&&settled.code==='CLOSE_TIMEOUT'&&settled.openFiles===0);assert.equal(opens,1);assert.equal(closes,1);assert.equal(state.receiptCalls,receipts+1);
+      release.resolve();const [first,second]=await Promise.all([firstView,secondView,complete,app.awaitClosed()]);const settled=await app.close();
+      assert.ok(joined&&views===2&&first.closed&&second.closed&&settled.closed&&settled.verified&&settled.code==='OK'&&settled.openFiles===0);assert.equal(opens,1);assert.equal(closes,1);assert.equal(state.receiptCalls,receipts+1);
       await app.close();await app.awaitClosed();assert.equal(opens,1);assert.equal(state.receiptCalls,receipts+1);
     }finally{release.resolve();await complete;}
   });
@@ -1890,4 +1892,22 @@ test('copy16 first error or cancellation stops all new copies, drains admitted o
       else for(const handle of native.values())await applicationFdClosed(handle);
     }finally{active=false;for(const r of release)r.resolve();await work.catch(()=>{});for(const handle of native.values())try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
   },32);
+});
+test('RAW source FD pending beyond the unchanged physical observer really times out and remains sticky after its genuine close and full settlement',async()=>{
+  await withApplicationFixture('normal',async({create,primary,apiOrigin,state})=>{
+    const target=path.join(primary,'src/main.ts'),held=deferred(),release=deferred();let handle,opens=0,reads=0,closes=0,joined=false;
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags,mode){const fd=await open(file,flags,mode);if(file!==target)return fd;handle=fd;opens++;
+      return {stat:options=>fd.stat(options),async read(...args){reads++;held.resolve();await release.promise;return fd.read(...args);},async close(){closes++;await fd.close();}};}};
+    const app=create({}, {fileIo:io});await app.ready;const build=applicationReject(()=>app.build(apiOrigin));
+    try{
+      await held.promise;assert.equal(app.summary().code,'OK');assert.ok((await handle.stat()).isFile());
+      const observing=app.close(),complete=app.awaitClosed();void complete.then(()=>{joined=true;});const pending=await observing;
+      assert.ok(!joined&&!pending.closed&&!pending.verified&&!pending.servable&&pending.code==='CLOSE_TIMEOUT'&&pending.openFiles>=1);
+      assert.equal(app.awaitClosed(),complete);assert.equal(opens,1);assert.equal(reads,1);assert.equal(closes,0);assert.equal(state.workers,0);
+      release.resolve();await build;await complete;const final=await app.close();
+      assert.ok(joined&&final.closed&&!final.verified&&!final.servable&&final.code==='CLOSE_TIMEOUT'&&final.openFiles===0);
+      assert.equal(opens,1);assert.equal(reads,1);assert.equal(closes,1);assert.equal(state.workers,0);await applicationFdClosed(handle);
+      assert.equal(app.awaitClosed(),complete);await app.close();assert.equal(opens,1);assert.equal(closes,1);
+    }finally{release.resolve();await build;await app.awaitClosed();}
+  });
 });

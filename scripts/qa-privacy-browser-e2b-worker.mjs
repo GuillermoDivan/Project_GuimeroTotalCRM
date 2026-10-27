@@ -709,7 +709,8 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
     let joinedJournal;do{joinedJournal=journalWork;await joinedJournal;}while(joinedJournal!==journalWork);
     closeCompleteDone=true; // Seal synchronously after the LAST retained journal; no admission gap across the final await.
   })();
-  const close=()=>{const actual=awaitClosed(),view=closeView??=observe(actual).then(()=>{},()=>{closeView=undefined;fail('CLOSE_TIMEOUT');});
+  const close=()=>{const complete=awaitClosed(),view=closeView??=observe(closeActual()).then(()=>complete,()=>{closeView=undefined;fail('CLOSE_TIMEOUT');});
+    // The 15s observer bounds RAW physical close only. Its success joins the SAME full proof, without a physical timer on crypto.
     return view.then(summary);}; // Re-observation gets live facts, never a cached evidence snapshot or another verification.
   const verify=async()=>{try{if(closing)await awaitClosed();const result=await verifyTree();if(closing)await journalWork;return result;}catch{fail('VERIFY');return false;}};
   const capability={};Object.defineProperties(capability,{ready:{value:ready},origin:{value:()=>{need(listenDone&&!closing&&!serverClosed&&code==='OK');return `http://127.0.0.1:${server.address().port}`;}},
