@@ -25,6 +25,16 @@ final class BusinessBrowserProtocol {
         };
         return readFrame(input,socket,building?600000:180000,remaining,clock);
     }
+    /** PUBLIC only: caller supplies retained auth-flushed/first-wait facts, never a frame flag. */
+    static JsonNode readPublic(InputStream input,Socket socket,boolean authenticated,boolean firstRegistration,long deadline,LongSupplier clock) throws Exception {
+        long authDeadline=clock.getAsLong()+5_000_000_000L;
+        LongSupplier remaining=()->{
+            long nanos=deadline-clock.getAsLong();
+            if(!authenticated)nanos=Math.min(nanos,authDeadline-clock.getAsLong());
+            return nanos<=0?0:Math.max(1,nanos/1_000_000L);
+        };
+        return readFrame(input,socket,!authenticated?5000:firstRegistration?600000:180000,remaining,clock);
+    }
     private static int boundedTimeout(int maximum,LongSupplier remaining) throws SocketTimeoutException {
         long left=remaining==null?maximum:remaining.getAsLong();
         if(left<=0)throw new SocketTimeoutException("PRIVACY_BUILD_DEADLINE");

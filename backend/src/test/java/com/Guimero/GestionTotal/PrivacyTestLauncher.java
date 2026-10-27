@@ -171,7 +171,10 @@ public final class PrivacyTestLauncher {
     }
     static Outcome executePrivacyBrowserReady(Map<String,String> results) {
         BusinessFixtureSession.current();
-        return executeSelections(List.of(new Selection("PF00",PrivacyBrowserFixtureIT.class.getName(),"backendReadinessAndBoundRegistrationBridge")),null,false,results);
+        return executeSelections(privacyBrowserReadySelections(),null,false,results);
+    }
+    static List<Selection> privacyBrowserReadySelections() {
+        return List.of(new Selection("PF00",PrivacyBrowserFixtureIT.class.getName(),"backendReadinessAndBoundRegistrationBridge"));
     }
     static List<Selection> privacyBrowserSetupSelections() {
         return List.of(new Selection("PF01",PrivacyBrowserFixtureIT.class.getName(),"nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal"));
@@ -184,6 +187,12 @@ public final class PrivacyTestLauncher {
     }
     static Outcome executePrivacyBrowserBuild(Map<String,String> results) {
         BusinessFixtureSession.current();return executeSelections(privacyBrowserBuildSelections(),null,false,results);
+    }
+    static List<Selection> privacyBrowserPublicSelections() {
+        return List.of(new Selection("PF03",PrivacyBrowserFixtureIT.class.getName(),"publicAuthMailEndsPartialAfterOwnedCleanup"));
+    }
+    static Outcome executePrivacyBrowserPublic(Map<String,String> results) {
+        BusinessFixtureSession.current();return executeSelections(privacyBrowserPublicSelections(),null,false,results);
     }
     static Outcome discoveryFailureControl() {
         return execute(PrivacyCanaryTest.BenignControl.class, List.of("exercise"), null, true);
