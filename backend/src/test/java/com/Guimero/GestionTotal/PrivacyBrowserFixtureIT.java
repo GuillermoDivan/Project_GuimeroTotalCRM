@@ -26,6 +26,24 @@ class PrivacyBrowserFixtureIT {
     private static BusinessFixtureSession setupOwner;
     private static boolean setupObserved, setupPeerEof, setupBrokerClosed, setupBackendClosed;
     private static boolean buildPrepared,buildObserved,buildPeerEof,buildBrokerClosed,buildBackendClosed;
+    record PublicBootstrap(SetupBootstrap base,long deadlineEpoch,long deadlineNanos) { }
+    private static PublicBootstrap publicBootstrap;
+    private static boolean publicObserved,publicPeerEof,publicBrokerClosed,publicBackendClosed;
+    private static int publicHelperHttp;
+    static boolean publicSequenceObserved(boolean finalCaptureAndCleanup) {
+        return finalCaptureAndCleanup&&publicObserved&&publicPeerEof&&publicBrokerClosed&&publicBackendClosed;
+    }
+    static Map<String,Object> publicSummary(boolean finalCaptureAndCleanup) {
+        var result=new LinkedHashMap<String,Object>();result.put("schema",1);result.put("scope","OWNED_PUBLIC_AUTH_MAIL_PARTIAL");
+        result.put("caseId","AUTH_MAIL");result.put("stage","PUBLIC_AUTH_MAIL");result.put("result","INCOMPLETE_PRIVACY");
+        result.put("c3","INCOMPLETE");result.put("passed",false);result.put("controlPassed",false);
+        result.put("publicSequenceObserved",publicSequenceObserved(finalCaptureAndCleanup));result.put("peerEof",publicPeerEof);
+        result.put("brokerClosed",publicBrokerClosed);result.put("backendClosed",publicBackendClosed);result.put("helperHttp",publicHelperHttp);
+        return Collections.unmodifiableMap(result);
+    }
+    static String publicSummaryJson(boolean finalCaptureAndCleanup) {
+        try{return BusinessBrowserProtocol.JSON.writeValueAsString(publicSummary(finalCaptureAndCleanup));}catch(Exception failure){return "{}";}
+    }
     static String buildSummaryJson() {
         try{return BusinessBrowserProtocol.JSON.writeValueAsString(Map.of("phaseObserved",buildObserved,"peerEof",buildPeerEof,
                 "brokerClosed",buildBrokerClosed,"backendClosed",buildBackendClosed,"inputs",buildObserved?3:0,"tokenRegistrations",0,"functionalRegistrations",0));}
@@ -67,8 +85,60 @@ class PrivacyBrowserFixtureIT {
         var owner=BusinessFixtureSession.current();owner.active(false);var parsed=parseBuild(BusinessBrowserProtocol.read(input,null),owner.ids);owner.active(false);
         owner.registry.register(PrivacyCanaries.Kind.PASSWORD,parsed.nonce());setupOwner=owner;setup=parsed;buildPrepared=true;
     }
+    static PublicBootstrap parsePublic(JsonNode node,BusinessFixtureOutput.Ids ids,long nowEpoch,long nowNanos,long preparationNanos) {
+        BusinessBrowserProtocol.fields(node,Set.of("schema","caseId","stage","run","operation","nodeResource","jvmResource","nonce","origin","deadlineEpoch"));
+        var deadline=node.path("deadlineEpoch");check(deadline.isIntegralNumber()&&deadline.canConvertToLong());long end=deadline.longValue();
+        check(nowEpoch>=0&&end>nowEpoch&&end<=9_007_199_254_740_991L&&end-nowEpoch<=600000);
+        long elapsed=nowNanos-preparationNanos;check(elapsed>=0&&elapsed<600_000_000_000L);
+        long remaining=Math.min((end-nowEpoch)*1_000_000L,600_000_000_000L-elapsed);check(remaining>0);
+        var base=((com.fasterxml.jackson.databind.node.ObjectNode)node).deepCopy();base.remove("deadlineEpoch");
+        return new PublicBootstrap(parseBootstrap(base,ids,"PUBLIC_AUTH_MAIL"),end,nowNanos+remaining);
+    }
+    static void preparePublic(InputStream input) throws Exception {
+        check(BusinessFixtureMain.privacyBrowserPublic()&&input==System.in&&setup==null&&setupOwner==null&&publicBootstrap==null);
+        long preparation=System.nanoTime();var owner=BusinessFixtureSession.current();owner.active(false);
+        var node=BusinessBrowserProtocol.readPublic(input,null,false,false,preparation+600_000_000_000L,System::nanoTime);owner.active(false);
+        var parsed=parsePublic(node,owner.ids,System.currentTimeMillis(),System.nanoTime(),preparation);
+        owner.registry.register(PrivacyCanaries.Kind.PASSWORD,parsed.base().nonce());setupOwner=owner;setup=parsed.base();publicBootstrap=parsed;
+        publicActive(owner);
+    }
+    static void publicActive(BusinessFixtureSession owner) throws Exception {
+        check(publicBootstrap!=null&&setupOwner==owner&&owner==BusinessFixtureSession.current()
+                &&publicBootstrap.deadlineNanos()-System.nanoTime()>0);owner.active(false);
+    }
     static void admitPreparedOrigin(String origin) throws Exception {
         check(setup!=null&&setupOwner==BusinessFixtureSession.current()&&setup.origin().equals(origin));setupOwner.active(false);
+        if(BusinessFixtureMain.privacyBrowserPublic())publicActive(setupOwner);
+    }
+    /** Retained facts around the genuine bridge; test controls may pass an explicitly fake Activity/clock. */
+    static final class PublicExchange {
+        private final PrivacyPublicAuthMailBridge bridge;private final PrivacyPublicAuthMailBridge.Activity activity;
+        private final long deadline;private final java.util.function.LongSupplier clock;
+        private boolean authenticated,authFlushed,firstRegistration=true,invalid;private int dispatched;
+        PublicExchange(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
+            this.bridge=Objects.requireNonNull(bridge);this.deadline=deadline;this.clock=Objects.requireNonNull(clock);this.activity=Objects.requireNonNull(activity);
+        }
+        private void gate() throws Exception {check(!invalid&&deadline-clock.getAsLong()>0);activity.check();check(deadline-clock.getAsLong()>0);}
+        JsonNode readAuth(InputStream input,Socket socket) throws Exception {
+            try{gate();check(!authenticated&&!authFlushed);var node=BusinessBrowserProtocol.readPublic(input,socket,false,false,deadline,clock);gate();return node;}
+            catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}
+        }
+        void authenticateAndWrite(JsonNode node,OutputStream output) throws Exception {
+            try{gate();check(!authenticated&&!authFlushed);var ack=bridge.authenticate(node);authenticated=true;
+                gate();bridge.writeAck(output,ack);gate();authFlushed=true;
+            }catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}
+        }
+        JsonNode readNext(InputStream input,Socket socket) throws Exception {
+            try{gate();check(authenticated&&authFlushed);var node=BusinessBrowserProtocol.readPublic(input,socket,true,firstRegistration,deadline,clock);
+                gate();firstRegistration=false;return node;
+            }catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}
+        }
+        void dispatchAndWrite(JsonNode node,OutputStream output) throws Exception {
+            try{gate();check(authFlushed&&dispatched<7);var ack=bridge.dispatch(node);gate();bridge.writeAck(output,ack);gate();dispatched++;}
+            catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}
+        }
+        void expectedEof(JsonNode node) throws Exception {try{gate();check(dispatched==7);bridge.expectedEof(node);gate();}
+            catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}}
     }
     static final class SetupExchange {
         private final BusinessBrowserProtocol.Binding binding;private final String apiOrigin;
@@ -89,21 +159,41 @@ class PrivacyBrowserFixtureIT {
         private final BusinessBrowserProtocol.Binding binding;
         private final BusinessBrowserProtocol.PrivacyRegistration registration;
         private final String apiOrigin;
-        private int inputs;
+        private int inputs,acknowledgedInputs;
+        private final java.util.function.LongSupplier clock;
+        @FunctionalInterface interface Activity {void check() throws Exception;}
+        private final Activity activity;
+        private final long deadline;
         private boolean authenticated, tokens, eof, invalid;
         BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin) {
+            this(binding,registry,apiOrigin,System::nanoTime);
+        }
+        BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin,java.util.function.LongSupplier clock) {
+            this(binding,registry,apiOrigin,clock,()->{});
+        }
+        BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin,java.util.function.LongSupplier clock,Activity activity) {
             this.binding=Objects.requireNonNull(binding);this.apiOrigin=loopbackOrigin(apiOrigin);
+            this.clock=Objects.requireNonNull(clock);this.activity=Objects.requireNonNull(activity);deadline=clock.getAsLong()+600000000000L;
             registration=BusinessBrowserProtocol.privacyOperation(binding,registry,BusinessBrowserProtocol.PrivacyFlow.AUTH_MAIL,BusinessBrowserProtocol.PrivacyPhase.INPUTS);
+        }
+        // Called only after the corresponding ACK has actually been flushed to the retained socket.
+        private void requireActive() throws Exception {activity.check();if(deadline-clock.getAsLong()<=0)throw new java.net.SocketTimeoutException("PRIVACY_BUILD_DEADLINE");}
+        void inputAcknowledged() {try{requireActive();check(!invalid&&authenticated&&!tokens&&!eof&&acknowledgedInputs<3&&inputs==acknowledgedInputs+1);acknowledgedInputs++;}catch(Exception failure){throw rejected();}}
+        JsonNode readNext(InputStream input,java.net.Socket socket) throws Exception {
+            try{requireActive();check(!invalid&&!eof);
+                var node=BusinessBrowserProtocol.readBuild(input,socket,authenticated&&inputs==3&&acknowledgedInputs==3&&!tokens,deadline,clock);
+                requireActive();return node; // The retained owner's STOP/deadline may have changed while blocked, including EOF.
+            }catch(Exception failure){invalid=true;throw failure;}
         }
         private IllegalStateException rejected(){invalid=true;return new IllegalStateException("PRIVACY_BUILD_INPUTS_REJECTED");}
         Map<String,Object> authenticate(JsonNode node) {
-            try{check(!invalid&&!authenticated&&!eof);binding.authenticate(node,Set.of("run","resource","operation","session","nonce"));authenticated=true;
+            try{requireActive();check(!invalid&&!authenticated&&!eof);binding.authenticate(node,Set.of("run","resource","operation","session","nonce"));authenticated=true;
                 return Map.of("schema",1,"ok",true,"caseId","AUTH_MAIL","stage","BUILD_REGISTER_INPUTS","apiOrigin",apiOrigin);
             }catch(Exception failure){throw rejected();}
         }
         Map<String,Object> dispatch(JsonNode node) {
             try {
-                check(!invalid&&authenticated&&!tokens&&!eof&&node!=null);
+                requireActive();check(!invalid&&authenticated&&!tokens&&!eof&&node!=null);
                 if(inputs<3) {
                     String kind=List.of("EMAIL","PASSWORD","BODY").get(inputs);
                     check(node.path("kind").isTextual()&&node.path("kind").textValue().equals(kind));
@@ -117,7 +207,7 @@ class PrivacyBrowserFixtureIT {
             }catch(Exception failure){throw rejected();}
         }
         void expectedEof(JsonNode node) {
-            try{check(!invalid&&authenticated&&inputs==3&&tokens&&!eof&&node==null);eof=true;}
+            try{requireActive();check(!invalid&&authenticated&&inputs==3&&tokens&&!eof&&node==null);eof=true;}
             catch(Exception failure){throw rejected();}
         }
         boolean observedIncomplete(){return !invalid&&authenticated&&inputs==3&&tokens&&eof;}
@@ -159,10 +249,10 @@ class PrivacyBrowserFixtureIT {
             acceptAttempt=true;accepted=listener.accept();listener.close();accepted.setSoTimeout(5000);f.active();
             var input=accepted.getInputStream();var output=accepted.getOutputStream();
             if(buildInputs){
-                var exchange=new BuildInputExchange(binding,f.owner.registry,f.apiOrigin());
-                BusinessBrowserProtocol.write(output,exchange.authenticate(BusinessBrowserProtocol.read(input,null)));authenticated=true;
-                for(int step=0;step<4;step++){f.active();BusinessBrowserProtocol.write(output,exchange.dispatch(BusinessBrowserProtocol.read(input,accepted)));}
-                exchange.expectedEof(BusinessBrowserProtocol.read(input,accepted));eof=exchange.observedIncomplete();
+                var exchange=new BuildInputExchange(binding,f.owner.registry,f.apiOrigin(),System::nanoTime,f::active);
+                var auth=BusinessBrowserProtocol.read(input,null);f.active();BusinessBrowserProtocol.write(output,exchange.authenticate(auth));authenticated=true;
+                for(int step=0;step<4;step++){f.active();var node=exchange.readNext(input,accepted);f.active();var ack=exchange.dispatch(node);f.active();BusinessBrowserProtocol.write(output,ack);if(step<3)exchange.inputAcknowledged();}
+                exchange.expectedEof(exchange.readNext(input,accepted));eof=exchange.observedIncomplete();
             }else{
                 var exchange=new SetupExchange(binding,f.apiOrigin());
                 BusinessBrowserProtocol.write(output,exchange.authenticate(BusinessBrowserProtocol.read(input,null)));authenticated=true;
@@ -174,6 +264,47 @@ class PrivacyBrowserFixtureIT {
             if(closed)return;boolean complete=true;
             if(accepted!=null){try{accepted.close();complete&=accepted.isClosed();}catch(Exception failure){complete=false;}}
             if(listener!=null){try{listener.close();complete&=listener.isClosed();}catch(Exception failure){complete=false;}}
+            check(complete&&(!listenerAttempt||listener!=null)&&(!acceptAttempt||accepted!=null));closed=true;
+        }
+    }
+    @Test void publicAuthMailEndsPartialAfterOwnedCleanup() throws Exception {
+        check(BusinessFixtureMain.privacyBrowserPublic());publicActive(BusinessFixtureSession.current());admitPreparedOrigin(setup.origin());
+        var f=BusinessAcceptanceFixture.openPrivacyBrowser(setup.origin());
+        try(f){try{
+            f.active();check(f.privacyFrontendMatches(setup.origin()));
+            try(var broker=new NodePublicBroker(f)){broker.serve();publicObserved=broker.observed;publicPeerEof=broker.eof;}
+            publicBrokerClosed=true;f.active();f.noPendingMail();f.active();
+        }catch(Throwable failure){f.diagnostic();throw new IllegalStateException("PRIVACY_PUBLIC_CONTROL_FAILED");}
+        finally{publicHelperHttp=f.requestCount();}}
+        publicBackendClosed=f.physicallyClosedApplications(1);check(publicSequenceObserved(true));
+    }
+    private static final class NodePublicBroker implements AutoCloseable {
+        private final BusinessAcceptanceFixture f;private final BusinessBrowserProtocol.Binding binding;private final long deadline;
+        private ServerSocket listener;private Socket accepted;private boolean listenerAttempt,acceptAttempt,closing,closed,observed,eof;
+        NodePublicBroker(BusinessAcceptanceFixture f) throws Exception {
+            this.f=f;publicActive(f.owner);deadline=publicBootstrap.deadlineNanos();
+            binding=new BusinessBrowserProtocol.Binding(f.owner.ids.run(),f.owner.ids.resource().toString(),f.owner.ids.operation().toString(),UUID.randomUUID().toString(),setup.nonce());
+            synchronized(f){f.registerBrowserBroker(this);f.active();listenerAttempt=true;listener=new ServerSocket();f.active();
+                listener.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),0));f.active();listener.setSoTimeout(timeout());f.active();}
+        }
+        private int timeout() {long left=deadline-System.nanoTime();check(left>0);return (int)Math.min(5000,Math.max(1,left/1_000_000L));}
+        void serve() throws Exception {
+            f.active();BusinessFixtureMain.brokerReady(listener.getLocalPort(),binding.session());f.active();
+            synchronized(this){check(!closing);acceptAttempt=true;}
+            var peer=listener.accept();synchronized(this){accepted=peer;if(closing)peer.close();check(!closing);}
+            listener.close();f.active();accepted.setSoTimeout(timeout());
+            var input=accepted.getInputStream();var output=accepted.getOutputStream();
+            var bridge=PrivacyPublicAuthMailBridge.forFixture(f,binding,setup.origin(),deadline);
+            var exchange=new PublicExchange(bridge,deadline,System::nanoTime,f::active);
+            var auth=exchange.readAuth(input,accepted);f.active();exchange.authenticateAndWrite(auth,output);
+            for(int i=0;i<7;i++){var node=exchange.readNext(input,accepted);f.active();exchange.dispatchAndWrite(node,output);}
+            exchange.expectedEof(exchange.readNext(input,accepted));f.active();eof=true;
+            accepted.shutdownOutput();accepted.close();check(accepted.isClosed());observed=true;
+        }
+        @Override public synchronized void close() throws Exception {
+            if(closed)return;closing=true;boolean complete=true;
+            if(accepted!=null)try{accepted.close();complete&=accepted.isClosed();}catch(Exception failure){complete=false;}
+            if(listener!=null)try{listener.close();complete&=listener.isClosed();}catch(Exception failure){complete=false;}
             check(complete&&(!listenerAttempt||listener!=null)&&(!acceptAttempt||accepted!=null));closed=true;
         }
     }

@@ -12,7 +12,7 @@ import { writeJavaArguments, probeJavaLauncher } from './qa-java-arguments.mjs';
 import { releaseReservation, cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { runBusinessAdmission } from './qa-business-admission.mjs';
 import { businessApiEntries } from './qa-business.mjs';
-import { startBusinessBrowserChild, startPrivacyBrowserE2BChild, startPrivacyBrowserBuildChild, privacySetupJvmBinding, businessBrowserCases,browserOutcomeAccepted } from './qa-business-browser-child.mjs';
+import { startBusinessBrowserChild, startPrivacyBrowserE2BChild, startPrivacyBrowserBuildChild, privacySetupJvmBinding, businessBrowserCases,browserOutcomeAccepted,privacySetupBudgets } from './qa-business-browser-child.mjs';
 import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 import { root, backend, owned, environment, command, wrapper, mavenArgs, sourceSnapshot, treeDigest, safeLine, javaPreflight, shaFile, OriginalOutputCapture } from './qa-runtime.mjs';
@@ -39,15 +39,16 @@ export const businessNativeSelections = Object.freeze({
   'business-browser-failure-control': Object.freeze({ ids: Object.freeze(['BF01']), deadlineMs: 360000, cancellation: false }),
   'business-browser-cancel-control': Object.freeze({ ids: Object.freeze(['BF01']), deadlineMs: 360000, cancellation: false }),
   'privacy-browser-ready-control': Object.freeze({ ids: Object.freeze(['PF00']), deadlineMs: 240000, cancellation: false }),
-  'privacy-browser-auth-mail': Object.freeze({ ids: Object.freeze(['PF01']), deadlineMs: 240000, cancellation: false }),
-  'privacy-browser-build-register-control': Object.freeze({ ids: Object.freeze(['PF02']), deadlineMs: 240000, cancellation: false }),
+  'privacy-browser-auth-mail': Object.freeze({ ids: Object.freeze(['PF01']), deadlineMs: privacySetupBudgets.setup, cancellation: false }),
+  'privacy-browser-build-register-control': Object.freeze({ ids: Object.freeze(['PF02']), deadlineMs: privacySetupBudgets.build, cancellation: false }),
 });
 /** Private PF01 supervision seam. Production and focal tests use this same algorithm;
  * injected clocks/signals/root factories are test adapters, never CLI or ownership proof. */
-export function __createPrivacySetupParent({ controller, capability, argumentFile, state, startNode, changed, incident, nodeObservation = outcome => outcome?.controlPassed===true }, privateDeps = {}) {
+export function __createPrivacySetupParent({ controller, capability, argumentFile, state, startNode, changed, incident, selector='privacy-browser-auth-mail', nodeObservation = outcome => outcome?.controlPassed===true }, privateDeps = {}) {
+  if(!['privacy-browser-auth-mail','privacy-browser-build-register-control'].includes(selector))throw new Error('PRIVACY_SETUP_SELECTOR_REJECTED');
   const clock = privateDeps.now ?? Date.now, signals = privateDeps.signals ?? process;
   const schedule = privateDeps.setTimeout ?? setTimeout, unschedule = privateDeps.clearTimeout ?? clearTimeout;
-  const startedAt = clock(), deadlineAt = startedAt + businessNativeSelections['privacy-browser-auth-mail'].deadlineMs;
+  const startedAt = clock(), deadlineAt = startedAt + businessNativeSelections[selector].deadlineMs;
   let node = null, jvm = null, attempted = false, sealed = false, failed = false, exited = false, closed = false;
   let nodeClose, jvmStop, argumentsClose, rootsDisposal, disarmed = false;
   let terminal;
@@ -385,7 +386,7 @@ async function runSelection(javaHome, selector, controls = null, release = async
   const state = cancellationState();
   let unknown=false,timedOut=false,cancelled=false;
   let browser=null,browserOutcome=null,brokerReady=null,setupNode=null,setupBootstrap=null,setupOutcome=null;
-  const setupParent=privacySetup?__createPrivacySetupParent({controller,capability,argumentFile,state,
+  const setupParent=privacySetup?__createPrivacySetupParent({controller,capability,argumentFile,state,selector,
     startNode:()=>(privacyBuild?startPrivacyBrowserBuildChild:startPrivacyBrowserE2BChild)({controller,directory,env,run,operation:env.CRM_QA_BUSINESS_OPERATION,jvmCapability:capability}),
     nodeObservation:outcome=>privacyBuild?outcome?.infrastructureObserved===true:outcome?.controlPassed===true,
     changed:kind=>{if(kind==='timedOut')timedOut=true;else if(kind==='cancelled')cancelled=true;else unknown=true;},

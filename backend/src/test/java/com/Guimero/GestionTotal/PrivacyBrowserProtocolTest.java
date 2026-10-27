@@ -183,6 +183,7 @@ class PrivacyBrowserProtocolTest {
         int seq=0;for(var kind:List.of(Kind.EMAIL,Kind.PASSWORD,Kind.BODY))buildDispatch(exchange,frame(++seq,kind,"build-private-input-"+kind.name()));
     }
     @Test void buildInputBridgeAcceptsOnlyThreeOrderedInputsAndOneAuthenticatedMilestone() throws Exception {
+        buildWaitHasOneAbsoluteBudgetAndOnlyThreeFlushedAcksEnableLongIdle();
         var registry=new PrivacyCanaries();var exchange=buildExchange(registry);int seq=0;
         for(var kind:List.of(Kind.EMAIL,Kind.PASSWORD,Kind.BODY)) {
             String value="build-private-input-"+kind.name();var ack=buildDispatch(exchange,frame(++seq,kind,value));
@@ -196,6 +197,8 @@ class PrivacyBrowserProtocolTest {
         // No token registers, closeRegistration/seal, browser source or application/process ownership is asserted.
     }
     @Test void buildInputBridgeRejectsTokensReplayEarlyEofAndMalformedMilestones() throws Exception {
+        buildWaitStillBoundsPartialFramesAndRetainsStopAndEof();
+        buildReadReturningAfterStopOrDeadlineCannotDispatchAcknowledgeOrCreditEof();
         for(String mode:List.of("no-auth","early-eof","early-milestone","wrong-kind","wrong-phase","wrong-seq","extra-input","replay","token-after","browser-terminal","duplicate-milestone")) {
             var exchange=mode.equals("no-auth")?new PrivacyBrowserFixtureIT.BuildInputExchange(binding(),new PrivacyCanaries(),"http://127.0.0.1:45124"):buildExchange(new PrivacyCanaries());
             boolean failed=false;
@@ -221,5 +224,71 @@ class PrivacyBrowserProtocolTest {
         var extra=milestone();extra.put("phase","TOKENS");variants.add(extra);
         for(var frame:variants){var exchange=buildExchange(new PrivacyCanaries());threeInputs(exchange);boolean failed=false;
             try{buildDispatch(exchange,frame);}catch(IllegalStateException failure){failed=true;}require(failed&&!exchange.observedIncomplete());}
+    }
+    /** Fake clock/socket timeouts, real SUT framing/exchange/registry; never sleeps600s or starts a fixture. */
+    private static final class BudgetSocket extends java.net.Socket {
+        final List<Integer> waits=new ArrayList<>();
+        @Override public void setSoTimeout(int timeout){waits.add(timeout);}
+    }
+    private static void readBudget(PrivacyBrowserFixtureIT.BuildInputExchange exchange,int expected) throws Exception {
+        var socket=new BudgetSocket();var node=exchange.readNext(new ByteArrayInputStream(rawFrame("{}")),socket);
+        require(node.isObject()&&socket.waits.getFirst()==expected&&socket.waits.subList(1,socket.waits.size()).stream().allMatch(wait->wait>0&&wait<=5000));
+    }
+    private static void buildWaitHasOneAbsoluteBudgetAndOnlyThreeFlushedAcksEnableLongIdle() throws Exception {
+        long[] now={0};var exchange=new PrivacyBrowserFixtureIT.BuildInputExchange(binding(),new PrivacyCanaries(),"http://127.0.0.1:45124",()->now[0]);
+        readBudget(exchange,180000);exchange.authenticate(JSON.valueToTree(buildAuth()));readBudget(exchange,180000);
+        int seq=0;for(var kind:List.of(Kind.EMAIL,Kind.PASSWORD,Kind.BODY)){
+            buildDispatch(exchange,frame(++seq,kind,"budget-private-input-"+kind));readBudget(exchange,180000);
+            exchange.inputAcknowledged();if(seq<3)readBudget(exchange,180000);
+        }
+        readBudget(exchange,600000);now[0]=240001000000L;readBudget(exchange,359999);
+        now[0]=300000000000L;readBudget(exchange,300000); // Progress/frames have not renewed the start.
+        buildDispatch(exchange,milestone());readBudget(exchange,180000); // TOKENS is not BUILD.
+        now[0]=599999000000L;readBudget(exchange,1);
+        now[0]=600000000000L;boolean expired=false;
+        try{exchange.readNext(new ByteArrayInputStream(new byte[0]),new BudgetSocket());}catch(java.net.SocketTimeoutException failure){expired=true;}
+        require(expired&&!exchange.observedIncomplete());boolean sticky=false;try{exchange.expectedEof(null);}catch(IllegalStateException failure){sticky=true;}require(sticky);
+    }
+    private static PrivacyBrowserFixtureIT.BuildInputExchange waitingBuild(long[] now) throws Exception {
+        var exchange=new PrivacyBrowserFixtureIT.BuildInputExchange(binding(),new PrivacyCanaries(),"http://127.0.0.1:45124",()->now[0]);
+        exchange.authenticate(JSON.valueToTree(buildAuth()));int seq=0;
+        for(var kind:List.of(Kind.EMAIL,Kind.PASSWORD,Kind.BODY)){buildDispatch(exchange,frame(++seq,kind,"wait-private-input-"+kind));exchange.inputAcknowledged();}
+        return exchange;
+    }
+    private static void buildWaitStillBoundsPartialFramesAndRetainsStopAndEof() throws Exception {
+        for(boolean absolute:List.of(false,true)){
+            long[] now={0};var exchange=waitingBuild(now);if(absolute)now[0]=599999000000L;
+            var partial=new InputStream(){int reads;
+                @Override public int read(){if(reads++>0)now[0]+=absolute?2000000L:3000000000L;return 0;}};
+            boolean expired=false;try{exchange.readNext(partial,new BudgetSocket());}catch(java.net.SocketTimeoutException failure){expired=true;}
+            require(expired&&!exchange.observedIncomplete());
+        }
+        long[] now={0};var stopped=waitingBuild(now);var socket=new BudgetSocket();socket.close();
+        boolean stop=false;try{stopped.readNext(new InputStream(){@Override public int read() throws IOException {throw new java.net.SocketException("FAKE_RETAINED_SOCKET_CLOSED");}},socket);}
+        catch(java.net.SocketException failure){stop=true;}require(stop&&!stopped.observedIncomplete());
+        var early=waitingBuild(now);require(early.readNext(new ByteArrayInputStream(new byte[0]),new BudgetSocket())==null);
+        boolean denied=false;try{early.expectedEof(null);}catch(IllegalStateException failure){denied=true;}require(denied);
+        var complete=waitingBuild(now);buildDispatch(complete,milestone());
+        complete.expectedEof(complete.readNext(new ByteArrayInputStream(new byte[0]),new BudgetSocket()));require(complete.observedIncomplete());
+    }
+    private static void buildReadReturningAfterStopOrDeadlineCannotDispatchAcknowledgeOrCreditEof() throws Exception {
+        for(String mode:List.of("input-stop","milestone-stop","eof-stop","milestone-deadline","eof-deadline")){
+            long[] now={0};boolean[] stopped={false};int[] effects={0};var registry=new PrivacyCanaries();
+            var exchange=new PrivacyBrowserFixtureIT.BuildInputExchange(binding(),registry,"http://127.0.0.1:45124",()->now[0],()->{if(stopped[0])throw new IllegalStateException("FAKE_OWNER_STOPPED");});
+            exchange.authenticate(JSON.valueToTree(buildAuth()));
+            if(!mode.equals("input-stop")){int seq=0;for(var kind:List.of(Kind.EMAIL,Kind.PASSWORD,Kind.BODY)){buildDispatch(exchange,frame(++seq,kind,"late-private-input-"+kind));exchange.inputAcknowledged();}}
+            boolean eof=mode.startsWith("eof");if(eof)buildDispatch(exchange,milestone());
+            byte[] bytes=eof?new byte[0]:rawFrame(JSON.writeValueAsString(mode.equals("input-stop")?frame(1,Kind.EMAIL,"unregistered-late-input"):milestone()));
+            var input=new ByteArrayInputStream(bytes){
+                private void returned(){if(available()==0){if(mode.endsWith("deadline"))now[0]=600000000000L;else stopped[0]=true;}}
+                @Override public synchronized int read(){int value=super.read();returned();return value;}
+                @Override public synchronized int read(byte[] target,int offset,int length){int value=super.read(target,offset,length);returned();return value;}
+            };
+            boolean rejected=false;try{var node=exchange.readNext(input,new BudgetSocket());if(eof)exchange.expectedEof(node);else{exchange.dispatch(node);effects[0]++;}}
+            catch(Exception failure){rejected=true;}
+            require(rejected&&effects[0]==0&&!exchange.observedIncomplete());
+            require(diagnostic("unregistered-late-input").evaluate(registry).state()==State.CLEAN);
+            boolean sticky=false;try{exchange.expectedEof(null);}catch(IllegalStateException failure){sticky=true;}require(sticky);
+        }
     }
 }

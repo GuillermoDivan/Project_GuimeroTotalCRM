@@ -10,13 +10,14 @@ public final class BusinessFixtureMain {
     private static PerimeterJulCapture beforeBootJul;
     private static PrivacyCanaries registry;
     private static volatile boolean originalCaptureFailed;
-    private static boolean privacyReady, privacySetup, privacyBuild, privacyBootstrapSettled;
+    private static boolean privacyReady, privacySetup, privacyBuild, privacyPublic, privacyBootstrapSettled;
     private static int privacyBootstrapAttempts, privacyBootstrapReturns;
     private static final List<PrivacyLogCapture> retainedBootstrap = new ArrayList<>();
     private static final List<PerimeterJulCapture> retainedJul = new ArrayList<>();
-    static boolean privacyBrowserReady(){return privacyReady&&!privacySetup&&!privacyBuild;}
+    static boolean privacyBrowserReady(){return privacyReady&&!privacySetup&&!privacyBuild&&!privacyPublic;}
     static boolean privacyBrowserSetup(){return privacySetup;}
     static boolean privacyBrowserBuild(){return privacyBuild;}
+    static boolean privacyBrowserPublic(){return privacyPublic;}
     static boolean privacyMayExit(boolean resources,boolean bootstrap,boolean streams){return resources&&bootstrap&&streams;}
     static void markPrivacyCaptureFailure(){originalCaptureFailed=true;}
     static boolean finishPrivacyBootstrap() {
@@ -108,10 +109,11 @@ public final class BusinessFixtureMain {
         String selector = args.length == 0 ? "business-api" : args.length == 1 ? args[0] : "invalid";
         privacySetup=selector.equals("privacy-browser-auth-mail");
         privacyBuild=selector.equals("privacy-browser-build-register-control");
-        privacyReady=selector.equals("privacy-browser-ready-control")||privacySetup||privacyBuild;
+        privacyPublic=selector.equals("privacy-browser-public-auth-mail");
+        privacyReady=selector.equals("privacy-browser-ready-control")||privacySetup||privacyBuild||privacyPublic;
         boolean api = Set.of("business-api", "business-session-api", "business-confirmation-api", "business-contact-users-api", "business-constraints-api", "business-users-queries-api", "business-uniqueness-api", "business-concurrency-api").contains(selector);
         boolean browser=Set.of("business-browser-fixture","business-browser-failure-control","business-browser-cancel-control").contains(selector);
-        List<String> caseIds = privacyReady?List.of(privacyBuild?"PF02":privacySetup?"PF01":"PF00"):controls ? restartStop ? List.of("BC06") : stopControl ? List.of("BC04") : readyOnly ? List.of("BC01") : List.of("BC01", "BC02", "BC03", "BC05","BC07","BC08") : browser?List.of("BF01"):api ? BusinessApiContract.selection(selector).stream().map(BusinessApiContract.Selection::id).toList() : List.of();
+        List<String> caseIds = privacyReady?List.of(privacyPublic?"PF03":privacyBuild?"PF02":privacySetup?"PF01":"PF00"):controls ? restartStop ? List.of("BC06") : stopControl ? List.of("BC04") : readyOnly ? List.of("BC01") : List.of("BC01", "BC02", "BC03", "BC05","BC07","BC08") : browser?List.of("BF01"):api ? BusinessApiContract.selection(selector).stream().map(BusinessApiContract.Selection::id).toList() : List.of();
         var results = new LinkedHashMap<String, String>();
         caseIds.forEach(id -> results.put(id, "MISSING"));
         registry = new PrivacyCanaries();
@@ -132,7 +134,8 @@ public final class BusinessFixtureMain {
             if(browser)BusinessBrowserFixtureIT.prepare(System.in);
             if(privacySetup)PrivacyBrowserFixtureIT.prepare(System.in);
             if(privacyBuild)PrivacyBrowserFixtureIT.prepareBuild(System.in);
-            outcome = privacyBuild?PrivacyTestLauncher.executePrivacyBrowserBuild(results):privacySetup?PrivacyTestLauncher.executePrivacyBrowserSetup(results):privacyReady?PrivacyTestLauncher.executePrivacyBrowserReady(results):browser?PrivacyTestLauncher.executeBusinessBrowser(results):controls ? restartStop ? PrivacyTestLauncher.executeBusinessRestartStop(results) : stopControl ? PrivacyTestLauncher.executeBusinessStop(results) : PrivacyTestLauncher.executeBusinessControls(results, readyOnly) : PrivacyTestLauncher.executeBusiness(results, selector);
+            if(privacyPublic)PrivacyBrowserFixtureIT.preparePublic(System.in);
+            outcome = privacyPublic?PrivacyTestLauncher.executePrivacyBrowserPublic(results):privacyBuild?PrivacyTestLauncher.executePrivacyBrowserBuild(results):privacySetup?PrivacyTestLauncher.executePrivacyBrowserSetup(results):privacyReady?PrivacyTestLauncher.executePrivacyBrowserReady(results):browser?PrivacyTestLauncher.executeBusinessBrowser(results):controls ? restartStop ? PrivacyTestLauncher.executeBusinessRestartStop(results) : stopControl ? PrivacyTestLauncher.executeBusinessStop(results) : PrivacyTestLauncher.executeBusinessControls(results, readyOnly) : PrivacyTestLauncher.executeBusiness(results, selector);
         } catch (Throwable failure) {
             if (output != null) try { output.notice(BusinessFixtureOutput.Notice.BOOTSTRAP_REJECTED); } catch (Throwable ignored) { }
         } finally {
@@ -153,18 +156,18 @@ public final class BusinessFixtureMain {
         int tests = outcome == null ? 0 : outcome.tests(), failed = outcome == null ? 1 : outcome.failed(), skipped = outcome == null ? 0 : outcome.skipped();
         boolean complete = outcome != null && outcome.complete() && !outcome.secondaryFailure() && tests == caseIds.size();
         boolean controlPassed = !cancelled && complete && failed == 0 && skipped == 0 && resourcesClosed && captureSafe && results.values().stream().allMatch("PASS"::equals);
-        boolean javaInfrastructureObserved=controlPassed;controlPassed=controlPassed&&!privacyBuild;
-        boolean passed = controlPassed&&!privacySetup&&!privacyBuild;
+        boolean javaInfrastructureObserved=controlPassed;controlPassed=controlPassed&&!privacyBuild&&!privacyPublic;
+        boolean passed = controlPassed&&!privacySetup&&!privacyBuild&&!privacyPublic;
         // Values are closed statuses, bounded numbers and fixed stage strings; never original failure data.
         String cases = String.join(",", caseIds.stream().map(id -> "\"" + id + "\":\""
                 + ("PASS".equals(results.get(id)) ? "PASS" : "MISSING".equals(results.get(id)) ? "MISSING" : "FAIL") + "\"").toList());
         report.println("CRM_QA_BUSINESS_END {\"schema\":1,\"selector\":\"" + (controls || api || browser || privacyReady ? selector : "invalid") + "\",\"tests\":" + tests + ",\"failed\":" + failed + ",\"skipped\":" + skipped
                 + ",\"complete\":" + complete + ",\"resourcesClosed\":" + resourcesClosed + ",\"captureSafe\":" + captureSafe
                 + ",\"cancelled\":" + cancelled
-                + ",\"stage\":\"" + (privacySetup||privacyBuild?"FLOW_NOT_IMPLEMENTED":diagnosticStage) + "\",\"expectedStatus\":" + expected + ",\"observedStatus\":" + observed
+                + ",\"stage\":\"" + (privacyPublic?"PUBLIC_AUTH_MAIL":privacySetup||privacyBuild?"FLOW_NOT_IMPLEMENTED":diagnosticStage) + "\",\"expectedStatus\":" + expected + ",\"observedStatus\":" + observed
                 + ",\"failureCode\":\"" + failureCode + "\",\"failureLine\":" + failureLine + ",\"failureCategory\":" + failureCategory
                 + ",\"failureType\":\"" + failureType + "\",\"failureBean\":\"" + failureBean + "\""
-                + (privacyBuild?",\"scope\":\"BUILD_REGISTER_INFRA_NOT_AUTH_MAIL\",\"controlPassed\":false,\"result\":\"INCOMPLETE_PRIVACY\",\"c3\":\"INCOMPLETE\",\"javaInfrastructureObserved\":"+javaInfrastructureObserved+",\"bootstrapStage\":\""+diagnosticStage+"\",\"privacyBuild\":"+PrivacyBrowserFixtureIT.buildSummaryJson():privacySetup?",\"scope\":\"INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL\",\"controlPassed\":"+controlPassed+",\"expectedIncomplete\":"+controlPassed
+                + (privacyPublic?",\"scope\":\"OWNED_PUBLIC_AUTH_MAIL_PARTIAL\",\"caseId\":\"AUTH_MAIL\",\"controlPassed\":false,\"result\":\"INCOMPLETE_PRIVACY\",\"c3\":\"INCOMPLETE\",\"publicSequenceObserved\":"+PrivacyBrowserFixtureIT.publicSequenceObserved(javaInfrastructureObserved)+",\"privacyPublic\":"+PrivacyBrowserFixtureIT.publicSummaryJson(javaInfrastructureObserved):privacyBuild?",\"scope\":\"BUILD_REGISTER_INFRA_NOT_AUTH_MAIL\",\"controlPassed\":false,\"result\":\"INCOMPLETE_PRIVACY\",\"c3\":\"INCOMPLETE\",\"javaInfrastructureObserved\":"+javaInfrastructureObserved+",\"bootstrapStage\":\""+diagnosticStage+"\",\"privacyBuild\":"+PrivacyBrowserFixtureIT.buildSummaryJson():privacySetup?",\"scope\":\"INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL\",\"controlPassed\":"+controlPassed+",\"expectedIncomplete\":"+controlPassed
                         +",\"bootstrapStage\":\""+diagnosticStage+"\",\"privacySetup\":"+PrivacyBrowserFixtureIT.setupSummaryJson():privacyReady?",\"scope\":\"PRIVACY_BACKEND_BROKER_READY_NOT_E2B\",\"privacyReady\":"+PrivacyBrowserFixtureIT.summaryJson():"")
                 + ",\"cases\":{" + cases + "},\"passed\":" + passed + "}");
         if(privacyReady) {

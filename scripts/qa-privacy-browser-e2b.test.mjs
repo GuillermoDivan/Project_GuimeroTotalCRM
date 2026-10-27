@@ -4,10 +4,11 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, openPrivacyPublicChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles, __privacyApplicationTree } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
-import { readFile, mkdir, writeFile, lstat, realpath, rm, link, open } from 'node:fs/promises';
+import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, symlink, open, copyFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { root, treeDigest } from './qa-runtime.mjs';
@@ -218,6 +219,10 @@ async function withPeer(mode, action) {
         const request = await frames.next(500);
         assert.ok(Object.keys(binding()).every(key => request[key] === binding()[key]), 'NODE_PEER_BINDING_MISMATCH');
         if (Object.keys(request).length === 5) { stats.auth++;
+          if(mode==='public-partial'){
+            const bytes=packet({schema:1,ok:true});peer.write(bytes.subarray(0,2));
+            stats.completeAuth=()=>peer.write(bytes.subarray(2));stats.partialAuth=true;continue;
+          }
           if(mode.startsWith('setup-')){
             await frames.send({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',apiOrigin:'http://127.0.0.1:45124'});
             if(mode==='setup-partial')peer.write(Buffer.from([0,0]));
@@ -240,6 +245,9 @@ async function withPeer(mode, action) {
           else peer.write(bytes);
           continue;
         }
+        if(mode==='public-partial'&&request.op==='public-auth-mail'){
+          stats.actions=(stats.actions??0)+1;await frames.send({schema:1,ok:true,seq:request.seq,action:request.action});continue;
+        }
         assert.ok(request.op === 'browser-closed' && Object.keys(request).length === 7, 'NODE_PEER_UNCLOSED_TERMINAL'); stats.terminals++;
         if (mode === 'no-terminal-ack') continue;
         const ack = { schema: 1, ok: true, caseId: mode === 'bad-terminal' ? 'FOREIGN' : request.caseId, closed: true };
@@ -251,7 +259,7 @@ async function withPeer(mode, action) {
   server.on('error', () => {});
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   let channel, client, clientClosed;
-  const open = (extra = {}) => channel = openPrivacyBrowserChannel({ binding: binding(), flow: 'AUTH_MAIL', port: server.address().port,
+  const open = (extra = {},factory=openPrivacyBrowserChannel) => channel = factory({ binding: binding(), flow: 'AUTH_MAIL', port: server.address().port,
     admitPeer: async () => true, afterBrowserClosed: async () => true, observationMs: 150, ...extra }, {
     createConnection(options) { client = net.createConnection(options); clientClosed = new Promise(resolve => client.once('close', resolve)); return client; },
   });
@@ -265,6 +273,34 @@ async function withPeer(mode, action) {
       && (!channel || !channel.summary().socketObserved || channel.summary().socketClosed), 'NODE_TCP_FIXTURE_CLEANUP_UNVERIFIED');
   }
 }
+
+test('PUBLIC channel alone admits partial transaction ACK before next, ten-field actions and FIN without terminal ACK',{timeout:3000},async()=>{
+  await withPeer('public-partial',async({open,stats})=>{const cap=open({},openPrivacyPublicChannel);await cap.ready;const wire=cap.wire();
+    await wire.send(binding());while(!stats.partialAuth)await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(wire.healthy(),'PUBLIC_PARTIAL_TRANSACTION_MUST_NOT_FABRICATE_SOURCE_FAILURE');
+    const incoming=wire.next(5000);stats.completeAuth();await incoming;
+    await wire.send({...binding(),op:'public-auth-mail',caseId:'AUTH_MAIL',source:'PUBLIC',seq:1,action:'pending'});const ack=await wire.next(5000);
+    assert.ok(ack.seq===1&&ack.action==='pending'&&stats.actions===1&&stats.auth===1&&stats.terminals===0);
+    await cap.endIncomplete();await cap.awaitClosed();const state=cap.summary();
+    assert.ok(state.socketClosed&&state.peerEnded&&state.writeFinished&&!state.terminalAck&&!state.complete&&state.source.ended&&!state.source.failed);
+  });
+});
+
+test('PUBLIC action profile rejects extra fields wrong source seq/action bounds while legacy profiles still reject PUBLIC',{timeout:3000},async()=>{
+  for(const delta of [{source:'ADMIN'},{seq:0},{seq:5},{seq:2},{action:'foreign'},{extra:true}]){
+    await withPeer('ordinary',async({open,stats})=>{const cap=open({},openPrivacyPublicChannel);await cap.ready;
+      await channelRejected(()=>cap.wire().send({...binding(),op:'public-auth-mail',caseId:'AUTH_MAIL',source:'PUBLIC',seq:1,action:'pending',...delta}));
+      assert.ok(!stats.actions&&stats.auth===0&&stats.terminals===0);});
+  }
+  for(const factory of [openPrivacyBrowserChannel,openPrivacyBuildInputChannel])await withPeer('ordinary',async({open,stats})=>{
+    const cap=open({},factory);await cap.ready;await channelRejected(()=>cap.wire().send({...binding(),op:'public-auth-mail',caseId:'AUTH_MAIL',source:'PUBLIC',seq:1,action:'pending'}));
+    assert.ok(stats.auth===0&&stats.terminals===0);});
+});
+
+test('PUBLIC never uses browser-closed finish and joins its original close without a terminal ACK',{timeout:3000},async()=>{
+  await withPeer('ordinary',async({open,stats})=>{const cap=open({},openPrivacyPublicChannel);await cap.ready;
+    await channelRejected(()=>cap.finish());await cap.awaitClosed();assert.ok(stats.terminals===0&&cap.summary().socketClosed&&!cap.summary().terminalAck);});
+});
 
 test('A5 privateFrames snapshot exposes actual queue buffer EOF and pending read without changing legacy healthy semantics', async () => {
   const stream = new PassThrough(), frames = privateFrames(stream), initial = frames.sourceStatus();
@@ -670,7 +706,7 @@ async function withApplicationFixture(mode,action) {
     admitApi:async origin=>api.listening&&origin===apiOrigin,...extra},{frontend:primary,receipt,Worker:Builder,createServer:handler=>{const server=http.createServer(handler);state.servers.push(server);return server;},observationMs:50,...deps});
   try{await action({create,state,primary,runDir,runId,apiOrigin,originals,originalMain,originalEnv});}
   finally{
-    state.releaseEof?.();if(app){await app.close();if(mode!=='factory-unknown')await app.verify();}
+    state.releaseEof?.();if(app){await app.close();if(mode!=='factory-unknown')await app.awaitClosed();}
     for(const server of state.servers)assert.ok(!server.listening,'APPLICATION_LISTENER_STILL_LIVE');
     await new Promise((resolve,reject)=>api.close(error=>error?reject(error):resolve()));
     const current=await lstat(runDir);assert.ok(current.ino===identity.ino&&current.dev===identity.dev&&!current.isSymbolicLink(),'APPLICATION_FIXTURE_IDENTITY');
@@ -720,7 +756,7 @@ test('A7b2 exact expected tree rejects generated extra cache and primary SDK or 
 
 test('A7b2 missing false or duplicate producer metadata cannot pass even when fake Worker exits0 with both EOF',async()=>{
   for(const mode of ['bad-message','no-message','duplicate-message'])await withApplicationFixture(mode,async({create,apiOrigin})=>{
-    const app=create();await app.ready;await applicationReject(()=>app.build(apiOrigin));await app.close();
+    const app=create();await app.ready;await applicationReject(()=>app.build(apiOrigin));await app.close();await app.verify();
     assert.ok(app.summary().closed&&!app.summary().verified&&!app.summary().servable,'APPLICATION_WORKER_EXIT_IS_ARTIFACT_AUTHORITY');
   });
 });
@@ -776,7 +812,7 @@ function applicationFileRace(target,{at='observe',occurrence=1,closeFailure=fals
         const result=await handle.read(buffer,offset,length,position);if(at==='read'&&!state.changed)await grow();return result;},
         async close(){state.closes++;if(closeFailure)throw new Error('APPLICATION_TEST_CLOSE_UNCONFIRMED');
           await handle.close();state.physicalClosed=true;state.active=false;}};},
-    allocate(size){if(state.active){state.allocations++;assert.ok(size<=Math.min(65536,state.accepted),'APPLICATION_ALLOCATION_BEFORE_FD_QUOTA');}return Buffer.allocUnsafe(size);}
+    allocate(size,file){if(file===target&&state.active){state.allocations++;assert.ok(size<=Math.min(65536,state.accepted),'APPLICATION_ALLOCATION_BEFORE_FD_QUOTA');}return Buffer.allocUnsafe(size);}
   };
   return {state,io};
 }
@@ -846,7 +882,7 @@ test('QA80-F1 HTTP EOF keeps the SAME FD for poststat and one close; post-read d
       else assert.ok(observed.stats===3&&app.summary().code!=='OK'&&!app.summary().verified&&!app.summary().servable,'APPLICATION_HTTP_POSTSTAT_DRIFT_HIDDEN');
     }
     await fdClosed.promise;assert.ok(observed.closes===1&&observed.liveAtClose&&observed.streamReads>0,'APPLICATION_HTTP_FD_EARLY_OR_DOUBLE_CLOSE');await applicationFdClosed(observed.handle);
-    await app.close();assert.ok(app.summary().closed&&app.summary().openFiles===0&&app.summary().openStreams===0&&app.summary().openSockets===0,'APPLICATION_HTTP_PHYSICAL_CLOSE_PENDING');
+    await app.close();await app.verify();assert.ok(app.summary().closed&&app.summary().openFiles===0&&app.summary().openStreams===0&&app.summary().openSockets===0,'APPLICATION_HTTP_PHYSICAL_CLOSE_PENDING');
     if(outcome!=='normal')assert.ok(app.summary().code!=='OK'&&!app.summary().verified,'APPLICATION_HTTP_NEGATIVE_ERASED');
   });
 });
@@ -1066,7 +1102,7 @@ test('QA84-F2 real incomplete peer abort waits its admitted read and FD; read er
       }finally{client.destroy();release.resolve();}
       assert.ok(!await app.verify(),'HTTP_ABORT_VERIFIED');
     }else{if(fault==='gate')admitted=false;await closedAgentGet(origin,'/main.js').catch(()=>null);if(fault==='read')await fdClosed.promise;await app.close();}
-    await app.close();if(state.handle){await fdClosed.promise;await applicationFdClosed(state.handle);assert.ok(state.closes===1,'HTTP_ERROR_FD_DOUBLE_CLOSE');}
+    await app.close();await app.verify();if(state.handle){await fdClosed.promise;await applicationFdClosed(state.handle);assert.ok(state.closes===1,'HTTP_ERROR_FD_DOUBLE_CLOSE');}
     const summary=app.summary(),diagnostic=summary.httpDiagnostic,text=JSON.stringify(diagnostic);
     assert.ok(summary.closed&&summary.code!=='OK'&&!summary.verified&&!summary.servable&&summary.openFiles===0&&summary.openStreams===0&&summary.openSockets===0
       &&diagnostic&&text.length<1024&&!Object.values(values).some(value=>text.includes(value))&&!text.includes('main.js'),'HTTP_ERROR_DIAGNOSTIC_OR_CLOSE');
@@ -1236,7 +1272,7 @@ test('A8b index probe rejects forged body header length MIME cache and aborted r
         if(mode==='aborted'){res.write('short');res.socket.destroy();}else res.end(body);
       });state.servers.push(server);return server;
     }});await app.ready;await app.build(apiOrigin);intercept=true;
-    await applicationReject(()=>app.probeIndex());await app.close();
+    await applicationReject(()=>app.probeIndex());await app.close();await app.verify();
     assert.ok(app.summary().code!=='OK'&&app.summary().closed&&app.summary().openFiles===0&&app.summary().openSockets===0,'BUILD_PROBE_ERROR_OR_CLIENT_CLOSE_ERASED');
   });
 });
@@ -1384,5 +1420,529 @@ test('QA90-F1 app receipt failure reaches strict Node END diagnostic, never a co
       &&diagnostic.errorCode==='EIO'&&diagnostic.sourceFiles===0&&diagnostic.copiedFiles===0,'DIAG_RECEIPT_FAILURE_PREFIX_NOT_PROJECTED');
     const end=privacyBuildEnd({...s,originalsVerified:false,fdClosed:false});assert.ok(end.applicationDiagnostic.errorCode==='EIO'&&!end.passed&&!end.controlPassed,'DIAG_END_BECAME_PASS');
     assert.ok(Buffer.byteLength(JSON.stringify(end))<4096&&!JSON.stringify(end).includes('PRIVATE'),'DIAG_END_NOT_BOUNDED_OR_RAW');
+  });
+});
+
+// Real, small fixture FS/HTTP; journal IO barriers wrap the SUT's own FD. No SDK/Java/Native execution.
+function applicationJournalIo({holdWrite=false,writeFailure=false,closeFailure=false}={}){
+  const writing=deferred(),releaseWrite=deferred(),closing=deferred(),settled=deferred();
+  const state={opens:0,writes:0,syncs:0,closes:0,handle:null,physicalClosed:false,writing:writing.promise,closing:closing.promise,settled:settled.promise,
+    release:()=>releaseWrite.resolve()};
+  const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags,mode){
+    if(path.basename(file)!=='application-diagnostic.json')return open(file,flags,mode);
+    state.opens++;assert.equal(flags,'wx');assert.equal(mode,0o600);const handle=state.handle=await open(file,flags,mode);
+    return {stat:options=>handle.stat(options),async writeFile(text,encoding){state.writes++;writing.resolve();if(holdWrite)await releaseWrite.promise;
+      if(writeFailure)throw Object.assign(new Error(values.password),{code:'ENOSPC',cause:new Error(values.body)});
+      return handle.writeFile(text,encoding);},async sync(){state.syncs++;await handle.sync();},async close(){state.closes++;closing.resolve();
+        if(closeFailure){settled.resolve();throw Object.assign(new Error(values.email),{code:'EACCES'});}
+        await handle.close();state.physicalClosed=true;settled.resolve();}};
+  }};
+  return {io,state};
+}
+async function readApplicationJournal(runDir){
+  const file=path.join(runDir,'application-diagnostic.json'),text=await readFile(file,'utf8'),value=JSON.parse(text),stat=await lstat(file);
+  assert.ok(Buffer.byteLength(text)<=4096&&stat.isFile()&&!stat.isSymbolicLink(),'JOURNAL_NOT_BOUNDED_REGULAR');
+  if(process.platform!=='win32')assert.equal(stat.mode&0o777,0o600);
+  assert.deepEqual(Object.keys(value).sort(),['applicationDiagnostic','schema','scope']);assert.equal(value.schema,1);
+  assert.equal(value.scope,'PARTIAL_APPLICATION_DIAGNOSTIC_NOT_RESULT');
+  assert.deepEqual(value.applicationDiagnostic,projectPrivacyApplicationDiagnostic(value.applicationDiagnostic));
+  for(const secret of [...Object.values(values),'PRIVATE_FIRST_ERROR',runDir,binding().nonce])assert.ok(!text.includes(secret),'JOURNAL_PRIVATE_DATA');
+  for(const key of ['passed','closed','result','cleanup','path','url','nonce','message','stack','cause'])assert.ok(!Object.hasOwn(value,key),'JOURNAL_FINAL_AUTHORITY_OR_RAW');
+  assert.deepEqual((await readdir(runDir)).sort(),['application','application-diagnostic.json','application-tmp','fixture-primary']);
+  return {text,value};
+}
+test('partial journal persists first EIO before the original source FD close and lifecycle settle, then never rewrites',async()=>{
+  await withApplicationFixture('normal',async({create,primary,runDir,apiOrigin,state:owner})=>{
+    const journal=applicationJournalIo(),sourceClose=deferred(),releaseSource=deferred();let sourceHandle;
+    const io={...journal.io,async open(file,flags,mode){const handle=await journal.io.open(file,flags,mode);
+      if(file!==path.join(primary,'src/main.ts'))return handle;sourceHandle=handle;
+      return {stat:options=>handle.stat(options),async read(){throw Object.assign(new Error('PRIVATE_FIRST_ERROR'),{code:'EIO'});},
+        async close(){sourceClose.resolve();await releaseSource.promise;await handle.close();}};}};
+    const app=create({}, {fileIo:io});await app.ready;
+    await assert.rejects(readFile(path.join(runDir,'application-diagnostic.json')),error=>error.code==='ENOENT');
+    let buildSettled=false;const build=applicationReject(()=>app.build(apiOrigin)).finally(()=>{buildSettled=true;});
+    try{
+      await sourceClose.promise;await journal.state.settled;
+      const first=await readApplicationJournal(runDir),prefix=first.value.applicationDiagnostic;
+      assert.ok(prefix.trigger==='ERROR'&&prefix.stage==='SOURCE_SNAPSHOT'&&prefix.operation==='READ'&&prefix.pending&&prefix.errorCode==='EIO');
+      assert.ok(!buildSettled&&!app.summary().closed&&app.summary().openFiles===1&&owner.workers===0,'JOURNAL_WAITED_FOR_LIFECYCLE');
+      assert.deepEqual(prefix,app.summary().applicationDiagnostic);assert.ok((await sourceHandle.stat()).isFile());
+      releaseSource.resolve();await build;await app.close();await app.verify(); // A second VERIFY error cannot replace the first observation.
+      assert.equal((await readApplicationJournal(runDir)).text,first.text);assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);
+      assert.equal(journal.state.syncs,1);assert.equal(journal.state.closes,1);assert.ok(journal.state.physicalClosed&&app.summary().closed);
+    }finally{releaseSource.resolve();await build;}
+  });
+});
+test('partial CLOSE_REQUESTED journal is durable while receipt remains pending; later EIO cannot turn it into a final result or rewrite it',async()=>{
+  await withApplicationFixture('normal',async({create,runDir,apiOrigin})=>{
+    const receipt=deferred(),entered=deferred(),journal=applicationJournalIo();
+    const app=create({}, {fileIo:journal.io,receipt:()=>{entered.resolve();return receipt.promise;}});await app.ready;
+    const build=applicationReject(()=>app.build(apiOrigin));await entered.promise;
+    const close=app.close();
+    try{
+      await journal.state.settled;const first=await readApplicationJournal(runDir),prefix=first.value.applicationDiagnostic;
+      assert.ok(prefix.trigger==='CLOSE_REQUESTED'&&prefix.stage==='RECEIPT'&&prefix.operation==='RECEIPT'&&prefix.pending&&prefix.errorCode==='UNKNOWN');
+      assert.ok(!app.summary().closed&&!app.summary().verified,'JOURNAL_FABRICATED_PENDING_RESOURCE_CLOSE');
+      receipt.reject(Object.assign(new Error('PRIVATE_FIRST_ERROR'),{code:'EIO'}));await build;await close;await app.verify();
+      assert.equal((await readApplicationJournal(runDir)).text,first.text);assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);
+      assert.ok(app.summary().closed&&app.summary().code!=='OK'&&!app.summary().servable);
+    }finally{receipt.resolve({actual:{}});await build;await close;await app.verify();}
+  });
+});
+test('journal write failure is observed without replacing original EIO; physical close joins its own IO and never retries or invents FD closure',async()=>{
+  for(const closeFailure of [false,true])await withApplicationFixture(closeFailure?'factory-unknown':'normal',async({create,runDir,apiOrigin})=>{
+    const journal=applicationJournalIo({holdWrite:true,writeFailure:true,closeFailure});
+    const app=create({}, {fileIo:journal.io,receipt:async()=>{throw Object.assign(new Error('PRIVATE_FIRST_ERROR'),{code:'EIO'});}});await app.ready;
+    const build=applicationReject(()=>app.build(apiOrigin));
+    try{
+      await journal.state.writing;await build;
+      assert.ok(!app.summary().closed&&app.summary().applicationDiagnosticJournal.state==='PENDING','JOURNAL_PENDING_WRITE_NOT_JOINED');
+      journal.state.release();await journal.state.settled;await app.close();await app.verify();
+      const s=app.summary();assert.equal(s.applicationDiagnostic.errorCode,'EIO');assert.equal(s.applicationDiagnosticJournal.state,'FAILED');
+      assert.equal(s.applicationDiagnosticJournal.errorCode,'ENOSPC');assert.equal(s.code,'BUILD');
+      assert.ok(!s.verified&&!s.servable&&s.closed===!closeFailure&&s.applicationDiagnosticJournal.closed===!closeFailure);
+      assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);assert.equal(journal.state.syncs,0);assert.equal(journal.state.closes,1);
+      assert.equal(await readFile(path.join(runDir,'application-diagnostic.json'),'utf8'),''); // Failed provisional artifact is not blessed/repaired.
+      if(closeFailure)assert.ok((await journal.state.handle.stat()).isFile(),'JOURNAL_CLOSE_FAILURE_LOST_OWN_REF');
+      assert.ok(!JSON.stringify(s).includes('PRIVATE_FIRST_ERROR')&&!JSON.stringify(s).includes(values.password));
+    }finally{journal.state.release();await build;await journal.state.settled;if(!journal.state.physicalClosed&&journal.state.handle)await journal.state.handle.close();}
+    await applicationFdClosed(journal.state.handle);
+    if(closeFailure)assert.ok(!app.summary().closed,'JOURNAL_EXTERNAL_FIXTURE_CLOSE_ADOPTED');
+  });
+});
+test('nonempty successful app build and physical close create no negative journal or empty snapshot',async()=>{
+  await withApplicationFixture('normal',async({create,runDir,apiOrigin})=>{
+    const journal=applicationJournalIo(),app=create({}, {fileIo:journal.io});await app.ready;await app.build(apiOrigin);
+    assert.ok(app.summary().copiedFiles>0&&app.summary().outputFiles>0&&await app.verify());await app.close();
+    assert.ok(app.summary().closed&&app.summary().code==='OK'&&!Object.hasOwn(app.summary(),'applicationDiagnosticJournal'));
+    assert.equal(journal.state.opens,0);assert.equal(journal.state.writes,0);
+    await assert.rejects(readFile(path.join(runDir,'application-diagnostic.json')),error=>error.code==='ENOENT');
+  });
+});
+test('partial journal wx refusal never adopts or overwrites an existing fixture file and preserves the original error',async()=>{
+  await withApplicationFixture('normal',async({create,runDir,apiOrigin})=>{
+    const file=path.join(runDir,'application-diagnostic.json'),original='own preexisting fixture, not diagnostic evidence';
+    await writeFile(file,original,{flag:'wx',mode:0o600});const journal=applicationJournalIo();
+    const app=create({}, {fileIo:journal.io,receipt:async()=>{throw Object.assign(new Error('PRIVATE_FIRST_ERROR'),{code:'EIO'});}});await app.ready;
+    await applicationReject(()=>app.build(apiOrigin));await app.close();await app.verify();const s=app.summary();
+    assert.equal(await readFile(file,'utf8'),original);assert.equal(s.applicationDiagnostic.errorCode,'EIO');
+    assert.deepEqual(s.applicationDiagnosticJournal,{state:'FAILED',closed:true,errorCode:'EEXIST'});
+    assert.ok(s.code!=='OK'&&s.closed&&!s.verified&&!s.servable);
+    assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,0);assert.equal(journal.state.closes,0);assert.equal(journal.state.handle,null);
+  });
+});
+test('bounded close observation is not cached as physical settlement after the same retained journal finally closes',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin})=>{
+    const journal=applicationJournalIo({holdWrite:true});
+    const app=create({}, {fileIo:journal.io,receipt:async()=>{throw Object.assign(new Error('PRIVATE_FIRST_ERROR'),{code:'EIO'});}});await app.ready;
+    const build=applicationReject(()=>app.build(apiOrigin));
+    try{
+      await journal.state.writing;await build;const pending=await app.close();
+      assert.ok(!pending.closed&&pending.applicationDiagnosticJournal.state==='PENDING'&&!pending.verified,'JOURNAL_TIMEOUT_FABRICATED_SETTLEMENT');
+      journal.state.release();assert.equal(await app.verify(),false); // Existing private owner barrier, not sleep/poll/a larger deadline.
+      const settled=await app.close();assert.ok(settled.closed&&settled.applicationDiagnosticJournal.state==='WRITTEN'&&!settled.verified&&!settled.servable);
+      assert.equal(settled.applicationDiagnostic.errorCode,'EIO');assert.equal(settled.code,'BUILD');
+      assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);assert.equal(journal.state.closes,1);
+    }finally{journal.state.release();await build;await app.verify();}
+  });
+});
+
+// Direct SAME file-owner SUT; real small fixture files/FDs. Trace only observes lifecycle or injects the labelled unlink race.
+function applicationOpenTrace(handles,afterStep=async()=>{}){
+  const state={opens:0,closes:0,resolves:0,bytesRead:0,files:0,slot:null,openError:null};
+  const trace={read:bytes=>{state.bytesRead+=bytes;},file:()=>{state.files++;},async wait(operation,action){
+    if(operation==='OPEN'){state.opens++;state.slot=[...handles][0];const resolve=state.slot.resolve;
+      state.slot.resolve=()=>{state.resolves++;resolve();};}
+    if(operation==='CLOSE_FD')state.closes++;
+    try{const result=await action();await afterStep(operation,result);return result;}
+    catch(error){if(operation==='OPEN')state.openError=error;throw error;}
+  }};return {state,trace};
+}
+test('native open rejection after a real unlink race settles only NOT_CREATED, propagates the same error and never closes or retries',async()=>{
+  await withApplicationFixture('normal',async({primary})=>{
+    const file=path.join(primary,'src/main.ts'),handles=new Set();let stats=0,openerReads=0,substituteCalls=0;
+    const f=applicationOpenTrace(handles,async operation=>{if(operation==='STAT'&&++stats===2)await rm(file);});
+    // Getter is an explicit private-seam adversary: capture once, invoke that very builtin, never compare a later property value.
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),get open(){openerReads++;return openerReads===1?open:async()=>{substituteCalls++;throw new Error('NOT_THE_CAPTURED_OPENER');};}};
+    await assert.rejects(__privacyApplicationFile(file,handles,{},io,f.trace),error=>error===f.state.openError&&error.code==='ENOENT');
+    const slot=f.state.slot;
+    assert.equal(openerReads,1);assert.equal(substituteCalls,0);assert.equal(f.state.opens,1);assert.equal(f.state.closes,0);assert.equal(f.state.resolves,1);
+    assert.equal(handles.size,0);assert.equal(slot.handle,null);assert.equal(slot.closed,false);assert.equal(slot.notCreated,true);await slot.done;
+  });
+});
+test('native opener returning a genuine FD still requires its original close on success and on a later quota rejection',async()=>{
+  for(const mode of ['success','quota'])await withApplicationFixture('normal',async({primary})=>{
+    const file=path.join(primary,'src/main.ts'),handles=new Set(),f=applicationOpenTrace(handles),bytes=await readFile(file);
+    if(mode==='quota')await assert.rejects(__privacyApplicationFile(file,handles,{expectedSize:0},undefined,f.trace),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+    else{const row=await __privacyApplicationFile(file,handles,{},undefined,f.trace);assert.equal(row.size,bytes.length);assert.equal(row.sha256,createHash('sha256').update(bytes).digest('hex'));}
+    const slot=f.state.slot;assert.ok(slot.handle&&slot.closed&&!slot.notCreated);await applicationFdClosed(slot.handle);
+    assert.equal(f.state.opens,1);assert.equal(f.state.closes,1);assert.equal(f.state.resolves,1);assert.equal(handles.size,0);await slot.done;
+  });
+});
+test('custom factory creating an FD then throwing without returning it stays UNKNOWN even with genuine ENOENT or EIO Error codes',async()=>{
+  for(const code of ['ENOENT','EIO'])await withApplicationFixture('normal',async({primary})=>{
+    const file=path.join(primary,'src/main.ts'),handles=new Set(),f=applicationOpenTrace(handles),original=Object.assign(new Error('PRIVATE_FACTORY_ERROR'),{code});let leaked,opens=0;
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(...args){opens++;leaked=await open(...args);throw original;}};
+    try{
+      await assert.rejects(__privacyApplicationFile(file,handles,{},io,f.trace),error=>error===original);
+      const slot=f.state.slot;let settled=false;void slot.done.then(()=>{settled=true;});await Promise.resolve();
+      assert.ok(handles.has(slot)&&slot.handle===null&&!slot.closed&&!slot.notCreated&&!settled);assert.ok((await leaked.stat()).isFile());
+      assert.equal(opens,1);assert.equal(f.state.opens,1);assert.equal(f.state.closes,0);assert.equal(f.state.resolves,0);
+      await leaked.close();await applicationFdClosed(leaked);await Promise.resolve();
+      assert.ok(handles.has(slot)&&!slot.closed&&!settled,'FACTORY_EXTERNAL_CLOSE_ADOPTED');
+    }finally{if(leaked)try{await leaked.stat();await leaked.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});
+test('observed handle read error closes once; close error retains the same FD barrier without retry or external-close adoption',async()=>{
+  for(const fault of ['read','close'])await withApplicationFixture('normal',async({primary})=>{
+    const file=path.join(primary,'src/main.ts'),handles=new Set(),f=applicationOpenTrace(handles),original=Object.assign(new Error('PRIVATE_FD_ERROR'),{code:'EIO'});let handle,opens=0,closes=0;
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(...args){opens++;handle=await open(...args);
+      return {stat:options=>handle.stat(options),read:(...args)=>{if(fault==='read')throw original;return handle.read(...args);},async close(){closes++;if(fault==='close')throw original;await handle.close();}};}};
+    try{
+      await assert.rejects(__privacyApplicationFile(file,handles,{},io,f.trace),error=>error===original);
+      const slot=f.state.slot;let settled=false;void slot.done.then(()=>{settled=true;});await Promise.resolve();
+      assert.equal(opens,1);assert.equal(closes,1);assert.equal(f.state.opens,1);assert.equal(f.state.closes,1);assert.ok(slot.handle&&!slot.notCreated);
+      if(fault==='read'){assert.ok(slot.closed&&settled);assert.equal(handles.size,0);assert.equal(f.state.resolves,1);await slot.done;await applicationFdClosed(handle);}
+      else{assert.ok(handles.has(slot)&&!slot.closed&&!settled);assert.equal(f.state.resolves,0);assert.ok((await handle.stat()).isFile());
+        await handle.close();await applicationFdClosed(handle);await Promise.resolve();assert.ok(handles.has(slot)&&!slot.closed&&!settled,'FD_EXTERNAL_CLOSE_ADOPTED');assert.equal(closes,1);}
+    }finally{if(handle)try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});
+
+// COPY_FILES SUT only: real small own FS; gates/IO delays/errors are explicit private Node fakes, never SDK/Native PF02.
+async function withCopyFilesFixture(action,count=8){
+  await withApplicationFixture('normal',async({runDir})=>{
+    const source=path.join(runDir,'pool-source'),target=path.join(runDir,'pool-target'),files=new Map(),handles=new Set();await mkdir(source);await mkdir(target);
+    for(let index=0;index<count;index++){const name=`f${index}.bin`,bytes=Buffer.from('pool-fixture-'+index+'-'.repeat(index));await writeFile(path.join(source,name),bytes,{flag:'wx'});
+      files.set(name,{size:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex'),identity:await lstat(path.join(source,name),{bigint:true})});}
+    await action({source,target,files,handles});
+  });
+}
+test('COPY_FILES uses one global pool4, handles out-of-order completions and returns original expected order with unchanged hashes and sizes',async()=>{
+  await withCopyFilesFixture(async({source,target,files,handles})=>{
+    const releases=Array.from({length:8},deferred),copied=Array.from({length:8},deferred),four=deferred(),completed=[];let active=0,max=0,calls=0;
+    const copy=async(from,to,flags)=>{const index=Number(path.basename(from).slice(1,-4));calls++;max=Math.max(max,++active);if(calls===4)four.resolve();
+      try{await releases[index].promise;assert.equal(flags,constants.COPYFILE_EXCL);await copyFile(from,to,flags);completed.push(index);copied[index].resolve();}finally{active--;}};
+    const diagnostic=createPrivacyApplicationDiagnostic(),work=__privacyCopyApplicationFiles(files,source,target,handles,diagnostic,async()=>{},()=>true,undefined,copy);void work.catch(()=>{});
+    try{
+      await four.promise;assert.equal(calls,4);assert.equal(max,4);
+      for(const index of [3,2,1,0]){releases[index].resolve();await copied[index].promise;}
+      assert.deepEqual(completed,[3,2,1,0]);for(const release of releases)release.resolve();const rows=await work;
+      assert.deepEqual(rows.map(([name])=>name),[...files.keys()]);assert.equal(calls,8);assert.equal(max,4);assert.equal(handles.size,0);
+      for(const [name,row]of rows){const wanted=files.get(name);assert.equal(row.size,wanted.size);assert.equal(row.sha256,wanted.sha256);
+        assert.equal(createHash('sha256').update(await readFile(path.join(source,name))).digest('hex'),wanted.sha256);
+        assert.equal(createHash('sha256').update(await readFile(path.join(target,name))).digest('hex'),wanted.sha256);}
+      diagnostic.record('CLOSE_REQUESTED');assert.equal(diagnostic.snapshot().copiedFiles,8);assert.equal(diagnostic.snapshot().copiedBytes,[...files.values()].reduce((sum,row)=>sum+row.size,0));
+    }finally{for(const release of releases)release.resolve();await work.catch(()=>{});}
+  });
+});
+test('COPY_FILES first peer error stops new copies, drains admitted FDs and retains an unconfirmed close without adopting external cleanup',async()=>{
+  for(const unknownClose of [false,true])await withCopyFilesFixture(async({source,target,files,handles})=>{
+    const reads=Array.from({length:4},deferred),fourReads=deferred(),negative=deferred(),native=new Map(),closes=new Map();let copying=0,held=0,settled=false;
+    const original=Object.assign(new Error('PRIVATE_POOL_READ'),{code:'EIO'}),diagnostic=createPrivacyApplicationDiagnostic(undefined,()=>negative.resolve());
+    const io={lstat,allocate:size=>{assert.ok(size<=65536);return Buffer.allocUnsafe(size);},async open(file,flags){const index=Number(path.basename(file).slice(1,-4)),handle=await open(file,flags);native.set(index,handle);
+      return {stat:options=>handle.stat(options),async read(...args){if(++held===4)fourReads.resolve();await reads[index].promise;return handle.read(...args);},
+        async close(){closes.set(index,(closes.get(index)??0)+1);if(unknownClose&&index===1)throw Object.assign(new Error('PRIVATE_POOL_CLOSE'),{code:'EACCES'});await handle.close();}};}};
+    const work=__privacyCopyApplicationFiles(files,source,target,handles,diagnostic,async()=>{},()=>true,io,async(...args)=>{copying++;return copyFile(...args);});void work.then(()=>{settled=true;},()=>{settled=true;});
+    try{
+      await fourReads.promise;reads[0].reject(original);await negative.promise;const prefix=diagnostic.snapshot();
+      assert.ok(prefix.operation==='READ'&&prefix.stage==='COPY_FILES'&&prefix.errorCode==='EIO'&&prefix.pending);assert.equal(copying,4);assert.ok(!settled,'POOL_DID_NOT_DRAIN_ADMITTED_IO');
+      for(const read of reads)read.resolve();await assert.rejects(work,error=>error===original);assert.equal(copying,4);assert.equal(diagnostic.snapshot(),prefix);
+      assert.equal(closes.size,4);for(const count of closes.values())assert.equal(count,1);assert.equal(handles.size,unknownClose?1:0);
+      if(unknownClose){const slot=[...handles][0];let done=false;void slot.done.then(()=>{done=true;});await native.get(1).close();await applicationFdClosed(native.get(1));await Promise.resolve();
+        assert.ok(handles.has(slot)&&!slot.closed&&!done,'POOL_UNKNOWN_CLOSE_ADOPTED');}
+      else for(const handle of native.values())await applicationFdClosed(handle);
+    }finally{for(const read of reads)read.resolve();await work.catch(()=>{});for(const handle of native.values())try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});
+test('COPY_FILES cancellation during admitted gates permits no late copy and does not admit the rest of the queue',async()=>{
+  await withCopyFilesFixture(async({source,target,files,handles})=>{
+    const four=deferred(),release=deferred(),diagnostic=createPrivacyApplicationDiagnostic();let active=true,gates=0,copies=0;
+    const work=__privacyCopyApplicationFiles(files,source,target,handles,diagnostic,async()=>{if(++gates===4)four.resolve();await release.promise;},()=>active,undefined,async(...args)=>{copies++;return copyFile(...args);});void work.catch(()=>{});
+    try{await four.promise;diagnostic.record('CLOSE_REQUESTED');const prefix=diagnostic.snapshot();active=false;release.resolve();
+      await assert.rejects(work,error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));assert.equal(gates,4);assert.equal(copies,0);assert.equal(handles.size,0);
+      assert.ok(prefix.trigger==='CLOSE_REQUESTED'&&prefix.operation==='GATE'&&prefix.pending);assert.equal(diagnostic.snapshot(),prefix);
+    }finally{active=false;release.resolve();await work.catch(()=>{});}
+  });
+});
+test('COPY_FILES rejects aggregate byte or file N+1 quota before any job gate copy or allocation, not four separate source budgets',async()=>{
+  // Synthetic metadata solely to exercise preflight; never claims these rows were admitted by a native source snapshot.
+  const bytes=new Map([['a',{size:2147483648}],['b',{size:1}]]),count=new Map();for(let n=0;n<=100000;n++)count.set(String(n),{size:0});
+  for(const files of [bytes,count]){let effects=0;const handles=new Set(),io={open:async()=>{effects++;throw new Error();},lstat:async()=>{effects++;throw new Error();},allocate:()=>{effects++;throw new Error();}};
+    await assert.rejects(__privacyCopyApplicationFiles(files,'unused','unused',handles,createPrivacyApplicationDiagnostic(),async()=>{effects++;},()=>true,io,async()=>{effects++;}),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+    assert.equal(effects,0);assert.equal(handles.size,0);}
+});
+test('diagnostic forks retain real ancestor and failing-job frame or oldest pending leaf, with per-stage union wall time and one immutable publication',async()=>{
+  for(const trigger of ['ERROR','CLOSE_REQUESTED']){
+    let time=0,published=0,a,b;const holdA=deferred(),holdB=deferred(),original=Object.assign(new Error('PRIVATE_FORK_ERROR'),{code:'EIO'}),d=createPrivacyApplicationDiagnostic(()=>time,()=>{published++;});
+    const outer=d.wait('SOURCE_SNAPSHOT','TREE',async()=>{const first=d.fork(),second=d.fork();time=5;a=first.wait('COPY_FILES','READ',()=>holdA.promise);
+      time=10;b=second.wait('COPY_FILES','STAT',()=>holdB.promise);return Promise.allSettled([a,b]);});
+    try{time=20;if(trigger==='ERROR'){holdA.reject(original);await assert.rejects(a,error=>error===original);}else d.record('CLOSE_REQUESTED');
+      const prefix=d.snapshot();assert.ok(prefix.trigger===trigger&&prefix.stage==='COPY_FILES'&&prefix.operation==='READ'&&prefix.pending);
+      assert.equal(prefix.elapsedMs,20);assert.equal(prefix.operationMs,15);assert.equal(prefix.waitMsByStage.COPY_FILES,15);assert.equal(prefix.waitMsByStage.SOURCE_SNAPSHOT,20);
+      assert.equal(prefix.errorCode,trigger==='ERROR'?'EIO':'UNKNOWN');assert.deepEqual(projectPrivacyApplicationDiagnostic(prefix),prefix);
+      time=30;holdA.resolve();holdB.resolve();await outer;d.record('ERROR',Object.assign(new Error('PRIVATE_LATE_FORK'),{code:'ENOSPC'}));assert.equal(d.snapshot(),prefix);assert.equal(published,1);
+    }finally{holdA.resolve();holdB.resolve();await outer;}
+  }
+});
+
+// Finite SMALL native fixture oracle for the old unsorted DFS result only; no duplicated security/admission algorithm.
+async function finiteTreeRows(directory){
+  const files=new Map(),dirs=new Set(['']),dirIds=new Map();let entries=0,bytes=0;
+  const walk=async(folder,relative)=>{const stat=await lstat(folder);dirIds.set(relative,{dev:stat.dev,ino:stat.ino});
+    for(const entry of await readdir(folder,{withFileTypes:true})){entries++;const name=relative?relative+'/'+entry.name:entry.name,file=path.join(folder,entry.name);
+      if(entry.isDirectory()){dirs.add(name);await walk(file,name);}else{const data=await readFile(file);bytes+=data.length;files.set(name,{size:data.length,sha256:createHash('sha256').update(data).digest('hex')});}}
+  };await walk(directory,'');return {files,dirs,dirIds,entries,bytes};
+}
+async function withTreeFilesFixture(action){
+  await withApplicationFixture('normal',async({runDir,primary})=>{
+    const directory=path.join(runDir,'tree-source');await mkdir(directory);
+    for(const folder of ['','z','a','a/deep']){if(folder)await mkdir(path.join(directory,...folder.split('/')));
+      for(let n=0;n<5;n++)await writeFile(path.join(directory,...folder.split('/').filter(Boolean),`f${n}.bin`),'tree-'+folder+'-'+n,{flag:'wx'});}
+    await action({directory,runDir,primary,handles:new Set()});
+  });
+}
+test('Tree16 is ONE global traversal window across directories; reversed file completions retain native unsorted DFS maps IDs bytes and entries',async()=>{
+  await withTreeFilesFixture(async({directory,handles})=>{
+    const baseline=await finiteTreeRows(directory),release=Array.from({length:20},deferred),closed=Array.from({length:20},deferred),sixteen=deferred(),completed=[];
+    let opens=0,live=0,max=0;const native=[];
+    const io={lstat,allocate:size=>{assert.ok(size<=65536);return Buffer.allocUnsafe(size);},async open(file,flags){const index=opens++,handle=await open(file,flags);native.push(handle);max=Math.max(max,++live);if(live===16)sixteen.resolve();
+      return {stat:options=>handle.stat(options),async read(...args){await release[index].promise;return handle.read(...args);},async close(){await handle.close();live--;completed.push(index);closed[index].resolve();}};}};
+    const d=createPrivacyApplicationDiagnostic(),work=d.wait('PREPARED_VERIFY','TREE',()=>__privacyApplicationTree(directory,handles,false,100000,2147483648,baseline.files,io,d.scope('PREPARED_VERIFY')));void work.catch(()=>{});
+    try{
+      await sixteen.promise;assert.equal(opens,16);assert.equal(max,16);assert.equal(handles.size,16);
+      for(let n=15;n>=0;n--){release[n].resolve();await closed[n].promise;}assert.deepEqual(completed,Array.from({length:16},(_,n)=>15-n));
+      for(const r of release)r.resolve();const tree=await work;
+      assert.deepEqual([...tree.files].map(([name,row])=>[name,{size:row.size,sha256:row.sha256}]),[...baseline.files]);
+      assert.deepEqual([...tree.dirs],[...baseline.dirs]);assert.deepEqual([...tree.dirIds],[...baseline.dirIds]);assert.equal(tree.bytes,baseline.bytes);assert.equal(tree.entries,baseline.entries);
+      assert.equal(opens,20);assert.equal(max,16);assert.equal(live,0);assert.equal(handles.size,0);
+      const again=await __privacyApplicationTree(directory,handles,false,tree.entries,tree.bytes,tree.files);assert.deepEqual([...again.files.keys()],[...tree.files.keys()]); // Fresh post-close traversal is not sealed.
+    }finally{for(const r of release)r.resolve();await work.catch(()=>{});for(const handle of native)try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});
+test('Tree16 primary filters preserve old root-entry accounting and exact admitted DFS order without sorting readdir',async()=>{
+  await withTreeFilesFixture(async({primary,handles})=>{
+    await writeFile(path.join(primary,'ignored-root.bin'),'excluded input',{flag:'wx'});const baseline=await finiteTreeRows(primary);
+    const names=new Set(['angular.json','package.json','package-lock.json','tsconfig.json','tsconfig.app.json','src/main.ts','src/environments/environment.development.ts','public/asset.txt','node_modules/pkg/index.js']);
+    const dirs=new Set(['','src','src/environments','public','node_modules','node_modules/pkg']),tree=await __privacyApplicationTree(primary,handles,true);
+    const wanted=[...baseline.files].filter(([name])=>names.has(name));assert.deepEqual([...tree.files].map(([name,row])=>[name,{size:row.size,sha256:row.sha256}]),wanted);
+    assert.deepEqual([...tree.dirs],[...baseline.dirs].filter(name=>dirs.has(name)));assert.deepEqual([...tree.dirIds],[...baseline.dirIds].filter(([name])=>dirs.has(name)));
+    assert.equal(tree.entries,15);assert.equal(tree.bytes,wanted.reduce((sum,[,row])=>sum+row.size,0));assert.equal(handles.size,0);
+  });
+});
+test('Tree16 global quotas and unexpected path reject before extra file IO; depth symlink hardlink and global casefold aliases remain negative',async()=>{
+  await withTreeFilesFixture(async({directory,runDir,handles})=>{
+    for(const [entries,bytes,expected]of [[0,2147483648,undefined],[100000,0,undefined],[100000,2147483648,new Map()]]){
+      let opens=0,allocations=0;const io={lstat,allocate:size=>{allocations++;return Buffer.allocUnsafe(size);},async open(...args){opens++;return open(...args);}};
+      await assert.rejects(__privacyApplicationTree(directory,handles,false,entries,bytes,expected,io),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+      assert.equal(opens,0);assert.equal(allocations,0);assert.equal(handles.size,0);
+    }
+    const baseline=await finiteTreeRows(directory),first=[...baseline.files][0];let allocations=0,opens=0;
+    const io={lstat,allocate:size=>{allocations++;return Buffer.allocUnsafe(size);},async open(...args){opens++;return open(...args);}};
+    await assert.rejects(__privacyApplicationTree(directory,handles,false,100000,first[1].size,undefined,io),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+    assert.ok(opens<=1&&allocations<=1);assert.equal(handles.size,0); // N+1 authentic observed bytes, not sixteen independent budgets.
+    const deep=path.join(runDir,'tree-depth');await mkdir(deep);let folder=deep;for(let n=0;n<65;n++){folder=path.join(folder,'d');await mkdir(folder);}
+    await assert.rejects(__privacyApplicationTree(deep,handles),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));assert.equal(handles.size,0);
+    const linked=path.join(runDir,'tree-linked'),target=path.join(runDir,'tree-link-target');await mkdir(linked);await mkdir(target);await symlink(target,path.join(linked,'link'),'junction');
+    await assert.rejects(__privacyApplicationTree(linked,handles),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));assert.equal(handles.size,0);
+    const hard=path.join(runDir,'tree-hard');await mkdir(hard);await writeFile(path.join(hard,'a'),'own hardlink');await link(path.join(hard,'a'),path.join(hard,'b'));
+    await assert.rejects(__privacyApplicationTree(hard,handles),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));assert.equal(handles.size,0);
+    // Distinct native Unicode names, SAME JS casefold, including on case-insensitive NTFS (no host case-sensitivity setting).
+    const aliases=path.join(runDir,'tree-aliases');await mkdir(aliases);const upper='\u0130.txt',lower='i\u0307.txt';assert.equal(upper.toLowerCase(),lower.toLowerCase());
+    await writeFile(path.join(aliases,upper),'alias1',{flag:'wx'});await writeFile(path.join(aliases,lower),'alias2',{flag:'wx'});
+    assert.notEqual((await lstat(path.join(aliases,upper),{bigint:true})).ino,(await lstat(path.join(aliases,lower),{bigint:true})).ino);
+    await assert.rejects(__privacyApplicationTree(aliases,handles),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));assert.equal(handles.size,0);
+  });
+});
+test('Tree16 failure or cancellation drains all admitted FDs, stops late admission and preserves an UNKNOWN close plus the correct diagnostic fork',async()=>{
+  for(const fault of ['read','close-unknown','cancel'])await withTreeFilesFixture(async({directory,handles})=>{
+    const release=Array.from({length:16},deferred),sixteen=deferred(),negative=deferred(),native=[],closes=[];let opens=0,reads=0,settled=false,active=true;
+    const original=Object.assign(new Error('PRIVATE_TREE_READ'),{code:'EIO'}),d=createPrivacyApplicationDiagnostic(undefined,()=>negative.resolve());
+    const io={lstat,allocate:size=>{assert.ok(size<=65536);return Buffer.allocUnsafe(size);},async open(file,flags){const index=opens++,handle=await open(file,flags);native[index]=handle;
+      return {stat:options=>handle.stat(options),async read(...args){if(++reads===16)sixteen.resolve();await release[index].promise;return handle.read(...args);},
+        async close(){closes[index]=(closes[index]??0)+1;if(fault==='close-unknown'&&index===1)throw Object.assign(new Error('PRIVATE_TREE_CLOSE'),{code:'EACCES'});await handle.close();}};}};
+    const work=d.wait('PREPARED_VERIFY','TREE',()=>__privacyApplicationTree(directory,handles,false,100000,2147483648,undefined,io,d.scope('PREPARED_VERIFY'),()=>active));void work.then(()=>{settled=true;},()=>{settled=true;});
+    try{
+      await sixteen.promise;if(fault==='cancel'){d.record('CLOSE_REQUESTED');active=false;}else release[0].reject(original);await negative.promise;const prefix=d.snapshot();
+      assert.ok(prefix.stage==='PREPARED_VERIFY'&&prefix.operation==='READ'&&prefix.pending);assert.ok(!settled);assert.equal(opens,16);
+      for(const r of release)r.resolve();await assert.rejects(work,error=>fault==='cancel'?fixed(error,'PRIVACY_APPLICATION_INVALID'):error===original);
+      assert.equal(opens,16);assert.equal(closes.length,16);for(const count of closes)assert.equal(count,1);assert.equal(d.snapshot(),prefix);assert.deepEqual(projectPrivacyApplicationDiagnostic(prefix),prefix);
+      assert.equal(prefix.errorCode,fault==='cancel'?'UNKNOWN':'EIO');assert.equal(handles.size,fault==='close-unknown'?1:0);
+      if(fault==='close-unknown'){const slot=[...handles][0];let done=false;void slot.done.then(()=>{done=true;});await native[1].close();await applicationFdClosed(native[1]);await Promise.resolve();assert.ok(handles.has(slot)&&!slot.closed&&!done,'TREE_EXTERNAL_CLOSE_ADOPTED');}
+      else for(const handle of native)await applicationFdClosed(handle);
+    }finally{active=false;for(const r of release)r.resolve();await work.catch(()=>{});for(const handle of native)try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});
+test('allocation context belongs to the admitted file FD, not another still-active peer; scratch and text allocations remain attributed',async()=>{
+  await withApplicationFixture('normal',async({primary})=>{
+    const target=path.join(primary,'src/main.ts'),peer=path.join(primary,'public/asset.txt'),race=applicationFileRace(target,{at:'read'});
+    const entered=deferred(),release=deferred(),handles=new Set(),events=[];let targetSettled=false;
+    const io={...race.io,async open(file,flags){const handle=await race.io.open(file,flags);if(file!==target)return handle;
+      return {...handle,async read(...args){entered.resolve();await release.promise;return handle.read(...args);}};},
+      allocate(size,file){events.push({size,file,targetActive:race.state.active,openFiles:handles.size});return race.io.allocate(size,file);}};
+    const work=__privacyApplicationFile(target,handles,{},io);void work.then(()=>{targetSettled=true;},()=>{targetSettled=true;});
+    try{
+      await entered.promise;const peerBytes=await readFile(peer);assert.ok(peerBytes.length>race.state.accepted);
+      const row=await __privacyApplicationFile(peer,handles,{text:true},io);
+      assert.equal(row.text,peerBytes.toString('utf8'));assert.equal(row.sha256,createHash('sha256').update(peerBytes).digest('hex'));
+      assert.ok(!targetSettled&&race.state.active);assert.equal(handles.size,1);assert.equal(race.state.allocations,1);
+      assert.deepEqual(events.map(event=>event.file),[target,peer,peer]);assert.equal(events[0].size,race.state.accepted);
+      for(const event of events.slice(1)){assert.equal(event.size,peerBytes.length);assert.ok(event.targetActive&&event.openFiles===2);}
+      release.resolve();await assert.rejects(work,error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+      assert.ok(race.state.sameInode&&race.state.changed&&race.state.reads===1&&race.state.requested===race.state.accepted
+        &&race.state.allocations===1&&race.state.closes===1&&race.state.physicalClosed&&!race.state.active);
+      assert.equal(handles.size,0);await applicationFdClosed(race.state.handle);assert.equal(events.length,3);
+    }finally{release.resolve();await work.catch(()=>{});}
+  });
+});
+
+// Genuine app/FS/HTTP owners; SDK Worker is the existing explicit fake. No Native PF02/SDK execution here.
+test('one retained full owner close joins physical work final crypto verification and journal without re-running IO; explicit verify still detects later drift',async()=>{
+  await withApplicationFixture('normal',async({create,primary,runDir,apiOrigin,state})=>{
+    let measuring=false,journals=0;const counts=new Map(),source=path.join(primary,'node_modules/pkg/index.js'),copy=path.join(runDir,'application/node_modules/pkg/index.js');
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags,mode){if(measuring){if(flags==='wx')journals++;else counts.set(file,(counts.get(file)??0)+1);}return open(file,flags,mode);}};
+    const app=create({}, {fileIo:io});await app.ready;await app.build(apiOrigin);const before=state.receiptCalls;measuring=true;
+    const complete=app.awaitClosed();assert.equal(app.awaitClosed(),complete);assert.equal(app.awaitClosed(),complete);assert.equal(JSON.stringify(app),'{}');
+    await Promise.all([complete,app.awaitClosed(),app.awaitClosed()]);const after=Object.fromEntries(counts);
+    assert.ok(app.summary().closed&&app.summary().verified&&app.summary().code==='OK'&&!app.summary().servable);
+    assert.equal(state.receiptCalls,before+1);assert.equal(counts.get(source),1);assert.equal(counts.get(copy),1);assert.equal(journals,0);
+    await app.close();await app.close();await app.awaitClosed();assert.deepEqual(Object.fromEntries(counts),after);assert.equal(state.receiptCalls,before+1);
+    await writeFile(source,'explicit later fixture drift');assert.equal(await app.verify(),false); // Requested NEW proof, not a cached closed snapshot.
+    assert.ok(app.summary().closed&&!app.summary().verified&&app.summary().code!=='OK');assert.equal(counts.get(source),2);assert.equal(counts.get(copy),2);assert.equal(journals,1);
+    const negative=Object.fromEntries(counts),receiptAfterDrift=state.receiptCalls;assert.equal(app.awaitClosed(),complete);await app.awaitClosed();const view=await app.close();
+    assert.ok(!view.verified&&view.code!=='OK');assert.deepEqual(Object.fromEntries(counts),negative);assert.equal(state.receiptCalls,receiptAfterDrift);assert.equal(journals,1);
+  });
+});
+test('RAW close already settled does not time out a retained final verification FD; all observers still await the same complete proof',async()=>{
+  await withApplicationFixture('normal',async({create,runDir,apiOrigin,state})=>{
+    const target=path.join(runDir,'application/dist/browser/index.html'),held=deferred(),release=deferred();let closingPhase=false,opens=0,closes=0,joined=false;
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags,mode){const handle=await open(file,flags,mode);if(file!==target||!closingPhase)return handle;opens++;
+      return {stat:options=>handle.stat(options),async read(...args){held.resolve();await release.promise;return handle.read(...args);},async close(){closes++;await handle.close();}};}};
+    const app=create({}, {fileIo:io});await app.ready;await app.build(apiOrigin);const receipts=state.receiptCalls;closingPhase=true;
+    let views=0;const firstView=app.close(),complete=app.awaitClosed();void firstView.then(()=>{views++;});void complete.then(()=>{joined=true;});
+    try{
+      await held.promise;assert.ok(state.servers.every(server=>!server.listening));assert.ok(!joined&&!app.summary().closed&&app.summary().openFiles>=1);
+      const secondView=app.close();void secondView.then(()=>{views++;});
+      await new Promise(resolve=>setTimeout(resolve,75)); // Hold a real post-physical FD beyond the UNCHANGED 50ms RAW observer.
+      assert.ok(!joined&&views===0&&!app.summary().closed&&app.summary().code==='OK'&&!app.summary().servable);
+      assert.equal(app.awaitClosed(),complete);assert.equal(app.awaitClosed(),complete);assert.equal(opens,1);assert.equal(closes,0);assert.equal(state.receiptCalls,receipts);
+      release.resolve();const [first,second]=await Promise.all([firstView,secondView,complete,app.awaitClosed()]);const settled=await app.close();
+      assert.ok(joined&&views===2&&first.closed&&second.closed&&settled.closed&&settled.verified&&settled.code==='OK'&&settled.openFiles===0);assert.equal(opens,1);assert.equal(closes,1);assert.equal(state.receiptCalls,receipts+1);
+      await app.close();await app.awaitClosed();assert.equal(opens,1);assert.equal(state.receiptCalls,receipts+1);
+    }finally{release.resolve();await complete;}
+  });
+});
+test('setup joins its genuine owner twice without duplicating the final receipt or turning nominal incomplete C3 into privacy PASS',async()=>{
+  await jointBuildFixture('normal',async({cap,state,finish})=>{
+    const {result:s}=await finish();
+    // Initial receipt, pre-worker, post-worker, pre/post GET+HEAD proof, ONE mandatory final close verification.
+    assert.equal(state.receiptCalls,6);assert.ok(s.closed&&s.applicationClosed&&s.buildObserved&&s.code==='OK');
+    assert.ok(!s.passed&&!s.controlPassed&&s.c3==='INCOMPLETE'&&!s.c3SourceComplete&&!s.c3KindsComplete&&s.result==='INCOMPLETE_PRIVACY');
+    await cap.close();await cap.close();assert.equal(state.receiptCalls,6);
+  });
+});
+test('a supplied fake app method or closed metadata cannot substitute for the same-owner private full-close barrier',async()=>{
+  await withApplicationFixture('normal',async({runId,originals})=>{
+    const refs=setupReferences(runId,originals);let fakeBarrierReads=0,closes=0;
+    const fake={ready:Promise.resolve(),origin:()=> 'http://127.0.0.1:45124',close:async()=>{closes++;},summary:()=>({closed:true,buildAttempted:true,verified:true,code:'OK'})};
+    Object.defineProperty(fake,'awaitClosed',{get(){fakeBarrierReads++;return async()=>{};}}); // Explicit fake: no actual owner/HTTP resource is claimed.
+    const cap=createPrivacyBrowserSetup(refs.options,{createApplication:()=>fake,probe:async()=>{}});
+    try{await cap.ready;await cap.close();refs.deliver();await cap.done;const s=cap.summary();
+      assert.ok(!s.closed&&!s.applicationClosed&&!s.controlPassed&&!s.passed&&s.code==='SETUP');assert.equal(fakeBarrierReads,0);assert.equal(closes,2);
+    }finally{refs.deliver();await cap.close();}
+  });
+});
+test('first negative gate after full owner settlement stays failed in memory without reopening journal IO or full verification',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,runId,runDir,state})=>{
+    let sealed=false,ioCalls=0;const io={async lstat(...args){if(sealed)ioCalls++;return lstat(...args);},
+      allocate:size=>{if(sealed)ioCalls++;return Buffer.allocUnsafe(size);},async open(...args){if(sealed)ioCalls++;return open(...args);}};
+    const app=create({}, {fileIo:io});await app.ready;const wire=buildInputWire(),capture=new PrivacyBrowserCapture();
+    const control=createPrivacyBuildInputControl({wire:wire.wire,capture,binding:{...binding(),run:runId},application:app});await buildInputs(control);await app.build(apiOrigin);
+    const complete=app.awaitClosed();await complete;assert.ok(app.summary().closed&&app.summary().code==='OK'&&app.summary().verified);
+    assert.ok(!Object.hasOwn(app.summary(),'applicationDiagnostic'));const receipts=state.receiptCalls,workers=state.workers,requests=app.summary().requests;sealed=true;
+    await buildInputRejected(()=>control.completeInputs());const failure=app.summary(),prefix=failure.applicationDiagnostic;
+    assert.ok(prefix&&prefix.trigger==='ERROR');assert.deepEqual(projectPrivacyApplicationDiagnostic(prefix),prefix);
+    assert.ok(failure.closed&&failure.code==='HTTP_PROBE'&&!failure.verified&&!failure.servable);
+    assert.ok(!Object.hasOwn(failure,'applicationDiagnosticJournal'),'CLOSED_SCOPE_ADMITTED_LAZY_JOURNAL');assert.equal(ioCalls,0);
+    assert.equal(app.awaitClosed(),complete);await app.close();await app.awaitClosed();await applicationReject(()=>app.probeIndex());
+    await new Promise(resolve=>setImmediate(resolve)); // One genuine turn to observe queued fail/join callbacks, not a longer timeout.
+    assert.equal(ioCalls,0);assert.equal(state.receiptCalls,receipts);assert.equal(state.workers,workers);assert.equal(app.summary().requests,requests);
+    assert.equal(app.summary().applicationDiagnostic,prefix);assert.ok(!Object.hasOwn(app.summary(),'applicationDiagnosticJournal'));
+    assert.ok(!control.status().passed&&!control.status().controlPassed&&control.status().phase==='INPUTS');
+    await assert.rejects(readFile(path.join(runDir,'application-diagnostic.json')),error=>error.code==='ENOENT');
+  });
+});
+
+test('copy owner profile16 admits sixteen of 32 jobs only, preserves ordinal results and enforces the SAME aggregate quotas before any effect',async()=>{
+  await withCopyFilesFixture(async({source,target,files,handles})=>{
+    const release=Array.from({length:32},deferred),copied=Array.from({length:32},deferred),sixteen=deferred(),completed=[];let calls=0,gates=0,live=0,max=0;
+    const copy=async(from,to,flags)=>{const index=Number(path.basename(from).slice(1,-4));calls++;max=Math.max(max,++live);if(calls===16)sixteen.resolve();
+      try{await release[index].promise;assert.equal(flags,constants.COPYFILE_EXCL);await copyFile(from,to,flags);completed.push(index);copied[index].resolve();}finally{live--;}};
+    const d=createPrivacyApplicationDiagnostic(),work=__privacyCopyApplicationFiles(files,source,target,handles,d,async()=>{gates++;},()=>true,undefined,copy,16);void work.catch(()=>{});
+    try{
+      await sixteen.promise;assert.equal(gates,16);assert.equal(calls,16);assert.equal(max,16); // No 17th admission while all sixteen are held.
+      for(let n=15;n>=0;n--){release[n].resolve();await copied[n].promise;}assert.deepEqual(completed,Array.from({length:16},(_,n)=>15-n));
+      for(const r of release)r.resolve();const rows=await work;assert.deepEqual(rows.map(([name])=>name),[...files.keys()]);assert.equal(calls,32);assert.equal(max,16);assert.equal(handles.size,0);
+      for(const [name,row]of rows){const expected=files.get(name);assert.equal(row.size,expected.size);assert.equal(row.sha256,expected.sha256);
+        for(const directory of [source,target])assert.equal(createHash('sha256').update(await readFile(path.join(directory,name))).digest('hex'),expected.sha256);}
+      d.record('CLOSE_REQUESTED');assert.equal(d.snapshot().copiedFiles,32);assert.equal(d.snapshot().copiedBytes,[...files.values()].reduce((sum,row)=>sum+row.size,0));
+    }finally{for(const r of release)r.resolve();await work.catch(()=>{});}
+  },32);
+  // Explicit synthetic metadata for preflight, never asserted as native source evidence.
+  const bytes=new Map([['a',{size:2147483648}],['b',{size:1}]]),count=new Map();for(let n=0;n<=100000;n++)count.set(String(n),{size:0});
+  for(const [files,profile]of [[bytes,16],[count,16],...[0,8,17,32,'16',NaN,{}].map(profile=>[new Map(),profile])]){
+    let effects=0;const io={lstat:async()=>{effects++;throw new Error();},open:async()=>{effects++;throw new Error();},allocate:()=>{effects++;throw new Error();}};
+    await assert.rejects(__privacyCopyApplicationFiles(files,'unused','unused',new Set(),createPrivacyApplicationDiagnostic(),async()=>{effects++;},()=>true,io,async()=>{effects++;},profile),error=>fixed(error,'PRIVACY_APPLICATION_INVALID'));
+    assert.equal(effects,0);
+  }
+});
+test('genuine appowner source selects copy16 before the fake SDK Worker, with at most sixteen observed FDs and 64KiB scratch per admitted job',async()=>{
+  await withApplicationFixture('normal',async({create,primary,runDir,apiOrigin,state})=>{
+    for(let n=0;n<32;n++)await writeFile(path.join(primary,'node_modules/pkg',`payload-${n}.bin`),'x'.repeat(1024+n),{flag:'wx'});
+    const prefix=path.join(runDir,'application')+path.sep,held=deferred(),release=deferred(),scratch=new Map();let holding=true,opens=0,reads=0,live=0,max=0,bufferBytes=0,maxBufferBytes=0,closes=0;
+    const io={lstat,allocate(size,file){if(holding&&file.startsWith(prefix)){assert.ok(size<=65536);assert.ok(!scratch.has(file));scratch.set(file,size);bufferBytes+=size;maxBufferBytes=Math.max(maxBufferBytes,bufferBytes);}return Buffer.allocUnsafe(size);},
+      async open(file,flags,mode){const handle=await open(file,flags,mode);if(!holding||!file.startsWith(prefix)||flags!=='r')return handle;opens++;max=Math.max(max,++live);
+        return {stat:options=>handle.stat(options),async read(...args){if(++reads===16)held.resolve();await release.promise;return handle.read(...args);},async close(){closes++;await handle.close();live--;bufferBytes-=scratch.get(file)??0;scratch.delete(file);}};}};
+    const app=create({}, {fileIo:io});await app.ready;const build=app.build(apiOrigin);void build.catch(()=>{});
+    try{await held.promise;assert.equal(state.workers,0);assert.equal(state.receiptCalls,1);assert.equal(opens,16);assert.equal(live,16);assert.equal(max,16);assert.equal(scratch.size,16);
+      assert.equal(app.summary().openFiles,16);assert.ok(maxBufferBytes<=16*65536);assert.ok(!app.summary().servable&&!app.summary().verified);
+      holding=false;release.resolve();await build;await app.awaitClosed();assert.equal(state.workers,1);assert.equal(closes,16);assert.equal(live,0);assert.equal(bufferBytes,0);
+      assert.ok(app.summary().closed&&app.summary().verified&&app.summary().code==='OK'&&app.summary().openFiles===0);
+    }finally{holding=false;release.resolve();await build.catch(()=>{});}
+  });
+});
+test('copy16 first error or cancellation stops all new copies, drains admitted original FDs and retains UNKNOWN close without retry or external adoption',async()=>{
+  for(const fault of ['read','close-unknown','cancel'])await withCopyFilesFixture(async({source,target,files,handles})=>{
+    const release=Array.from({length:16},deferred),held=deferred(),negative=deferred(),native=new Map(),closes=new Map();let copies=0,reads=0,active=true,settled=false;
+    const original=Object.assign(new Error('PRIVATE_COPY16_READ'),{code:'EIO'}),d=createPrivacyApplicationDiagnostic(undefined,()=>negative.resolve());
+    const io={lstat,allocate:size=>{assert.ok(size<=65536);return Buffer.allocUnsafe(size);},async open(file,flags){const index=Number(path.basename(file).slice(1,-4)),handle=await open(file,flags);native.set(index,handle);
+      return {stat:options=>handle.stat(options),async read(...args){if(++reads===16)held.resolve();await release[index].promise;return handle.read(...args);},
+        async close(){closes.set(index,(closes.get(index)??0)+1);if(fault==='close-unknown'&&index===1)throw Object.assign(new Error('PRIVATE_COPY16_CLOSE'),{code:'EACCES'});await handle.close();}};}};
+    const work=__privacyCopyApplicationFiles(files,source,target,handles,d,async()=>{},()=>active,io,async(...args)=>{copies++;return copyFile(...args);},16);void work.then(()=>{settled=true;},()=>{settled=true;});
+    try{await held.promise;assert.equal(copies,16);if(fault==='cancel'){d.record('CLOSE_REQUESTED');active=false;}else release[0].reject(original);await negative.promise;const prefix=d.snapshot();
+      assert.ok(!settled&&prefix.stage==='COPY_FILES'&&prefix.operation==='READ'&&prefix.pending);for(const r of release)r.resolve();
+      await assert.rejects(work,error=>fault==='cancel'?fixed(error,'PRIVACY_APPLICATION_INVALID'):error===original);assert.equal(copies,16);assert.equal(closes.size,16);for(const count of closes.values())assert.equal(count,1);
+      assert.equal(handles.size,fault==='close-unknown'?1:0);assert.equal(d.snapshot(),prefix);assert.equal(prefix.errorCode,fault==='cancel'?'UNKNOWN':'EIO');
+      if(fault==='close-unknown'){const slot=[...handles][0];let done=false;void slot.done.then(()=>{done=true;});await native.get(1).close();await applicationFdClosed(native.get(1));await Promise.resolve();assert.ok(handles.has(slot)&&!slot.closed&&!done,'COPY16_EXTERNAL_CLOSE_ADOPTED');}
+      else for(const handle of native.values())await applicationFdClosed(handle);
+    }finally{active=false;for(const r of release)r.resolve();await work.catch(()=>{});for(const handle of native.values())try{await handle.stat();await handle.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  },32);
+});
+test('RAW source FD pending beyond the unchanged physical observer really times out and remains sticky after its genuine close and full settlement',async()=>{
+  await withApplicationFixture('normal',async({create,primary,apiOrigin,state})=>{
+    const target=path.join(primary,'src/main.ts'),held=deferred(),release=deferred();let handle,opens=0,reads=0,closes=0,joined=false;
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags,mode){const fd=await open(file,flags,mode);if(file!==target)return fd;handle=fd;opens++;
+      return {stat:options=>fd.stat(options),async read(...args){reads++;held.resolve();await release.promise;return fd.read(...args);},async close(){closes++;await fd.close();}};}};
+    const app=create({}, {fileIo:io});await app.ready;const build=applicationReject(()=>app.build(apiOrigin));
+    try{
+      await held.promise;assert.equal(app.summary().code,'OK');assert.ok((await handle.stat()).isFile());
+      const observing=app.close(),complete=app.awaitClosed();void complete.then(()=>{joined=true;});const pending=await observing;
+      assert.ok(!joined&&!pending.closed&&!pending.verified&&!pending.servable&&pending.code==='CLOSE_TIMEOUT'&&pending.openFiles>=1);
+      assert.equal(app.awaitClosed(),complete);assert.equal(opens,1);assert.equal(reads,1);assert.equal(closes,0);assert.equal(state.workers,0);
+      release.resolve();await build;await complete;const final=await app.close();
+      assert.ok(joined&&final.closed&&!final.verified&&!final.servable&&final.code==='CLOSE_TIMEOUT'&&final.openFiles===0);
+      assert.equal(opens,1);assert.equal(reads,1);assert.equal(closes,1);assert.equal(state.workers,0);await applicationFdClosed(handle);
+      assert.equal(app.awaitClosed(),complete);await app.close();assert.equal(opens,1);assert.equal(closes,1);
+    }finally{release.resolve();await build;await app.awaitClosed();}
   });
 });

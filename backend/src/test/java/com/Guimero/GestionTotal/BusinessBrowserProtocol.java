@@ -5,6 +5,7 @@ import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.function.LongSupplier;
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.*;
 import static com.Guimero.GestionTotal.BusinessAcceptanceFixture.check;
@@ -14,14 +15,48 @@ final class BusinessBrowserProtocol {
     static final ObjectMapper JSON=new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
     static JsonNode read(InputStream input,Socket socket) throws Exception {
+        return readFrame(input,socket,180000,null,null);
+    }
+    /** Only the source-selected PF02 exchange calls this; deadline is created once, not per frame/ACK. */
+    static JsonNode readBuild(InputStream input,Socket socket,boolean building,long deadline,LongSupplier clock) throws Exception {
+        LongSupplier remaining=()->{
+            long nanos=deadline-clock.getAsLong();
+            return nanos<=0?0:Math.max(1,nanos/1000000);
+        };
+        return readFrame(input,socket,building?600000:180000,remaining,clock);
+    }
+    /** PUBLIC only: caller supplies retained auth-flushed/first-wait facts, never a frame flag. */
+    static JsonNode readPublic(InputStream input,Socket socket,boolean authenticated,boolean firstRegistration,long deadline,LongSupplier clock) throws Exception {
+        long authDeadline=clock.getAsLong()+5_000_000_000L;
+        LongSupplier remaining=()->{
+            long nanos=deadline-clock.getAsLong();
+            if(!authenticated)nanos=Math.min(nanos,authDeadline-clock.getAsLong());
+            return nanos<=0?0:Math.max(1,nanos/1_000_000L);
+        };
+        return readFrame(input,socket,!authenticated?5000:firstRegistration?600000:180000,remaining,clock);
+    }
+    private static int boundedTimeout(int maximum,LongSupplier remaining) throws SocketTimeoutException {
+        long left=remaining==null?maximum:remaining.getAsLong();
+        if(left<=0)throw new SocketTimeoutException("PRIVACY_BUILD_DEADLINE");
+        return (int)Math.min(maximum,left);
+    }
+    private static JsonNode readFrame(InputStream input,Socket socket,int idle,LongSupplier remaining,LongSupplier clock) throws Exception {
         // Idle between UI operations is not a partly received frame. Once a frame starts it has 5s.
-        if(socket!=null)socket.setSoTimeout(180000);
-        int first=input.read();if(first<0)return null;
-        if(socket!=null)socket.setSoTimeout(5000);
-        var data=new DataInputStream(input);
+        int wait=boundedTimeout(idle,remaining);if(socket!=null)socket.setSoTimeout(wait);
+        int first=input.read();boundedTimeout(idle,remaining);if(first<0)return null;
+        wait=boundedTimeout(5000,remaining);if(socket!=null)socket.setSoTimeout(wait);
+        // PF02's absolute budget also bounds every partial read; frame progress cannot renew either clock.
+        final long frameDeadline=clock==null?0:clock.getAsLong()+5000000000L;
+        LongSupplier partial=clock==null?null:()->Math.min(remaining.getAsLong(),Math.max(0,(frameDeadline-clock.getAsLong())/1000000));
+        InputStream framed=partial==null?input:new FilterInputStream(input){
+            private void gate() throws IOException {int timeout=boundedTimeout(5000,partial);if(socket!=null)socket.setSoTimeout(timeout);}
+            @Override public int read() throws IOException {gate();int value=in.read();gate();return value;}
+            @Override public int read(byte[] bytes,int offset,int length) throws IOException {gate();int value=in.read(bytes,offset,length);gate();return value;}
+        };
+        var data=new DataInputStream(framed);
         int length=(first<<24)|(data.readUnsignedByte()<<16)|(data.readUnsignedByte()<<8)|data.readUnsignedByte();
         check(length>0 && length<=4096);byte[] bytes=data.readNBytes(length);check(bytes.length==length);
-        return JSON.readTree(bytes);
+        var node=JSON.readTree(bytes);boundedTimeout(5000,remaining);return node;
     }
     static void write(OutputStream output,Object value) throws Exception {
         byte[] bytes=JSON.writeValueAsBytes(value);check(bytes.length>0 && bytes.length<=4096);
