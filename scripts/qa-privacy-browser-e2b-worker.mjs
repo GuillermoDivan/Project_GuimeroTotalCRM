@@ -500,7 +500,10 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
   const runDir=path.join(root,'reports','privacy-browser',cfg.runId),directory=path.join(runDir,'application'),temp=path.join(runDir,'application-tmp');
   let runIdentity,journalWork,journalHandle,journalClosed=false,journalState,journalErrorCode;
   // One retained write, installed synchronously by record, BEFORE its first await. Never joins build/Worker settlement.
-  const publishDiagnostic=prefix=>{journalState='PENDING';journalWork??=Promise.resolve().then(async()=>{
+  const publishDiagnostic=prefix=>{
+    // A rejected method cannot reopen a completed close scope. Explicit verification owns a NEW awaited IO scope.
+    if(closeCompleteDone&&verifications===0)return; // The diagnostic was already retained in RAM by record(), before this callback.
+    journalState='PENDING';journalWork??=Promise.resolve().then(async()=>{
     try{
       const text=JSON.stringify({schema:1,scope:'PARTIAL_APPLICATION_DIAGNOSTIC_NOT_RESULT',applicationDiagnostic:projectPrivacyApplicationDiagnostic(prefix)})+'\n';
       need(Buffer.byteLength(text)<=4096&&!!runIdentity);
@@ -518,17 +521,18 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
   });};
   const diagnostic=createPrivacyApplicationDiagnostic(undefined,publishDiagnostic),wait=diagnostic.wait;
   let code='OK',closing=false,closed=false,servable=false,created=false,identity,tempIdentity,server,listenDone=false,serverClosed=false,serverAttempt=false;
-  let building,workerCap,worker,workerAttempt=false,stopSent=false,producer,producerMessages=0,copy,sourceBefore,receiptBefore,verified=false,closeWork,closeView,boundApiOrigin,httpFailure;
+  let building,workerCap,worker,workerAttempt=false,stopSent=false,producer,producerMessages=0,copy,sourceBefore,receiptBefore,verified=false,closeWork,closeComplete,closeCompleteDone=false,closeView,boundApiOrigin,httpFailure,verifications=0;
   const indexProbes=new Set();let indexProbeWork,indexProbed=false;
   const handles=new Set(),sockets=new Set(),socketJoins=new Set(),tasks=new Set(),streams=new Set(),expected=new Map(),expectedDirs=new Set(['']),directoryIds=new Map();let requests=0;
   let resolveServerClosed,serverTerminal=new Promise(resolve=>{resolveServerClosed=resolve;});
-  const fail=value=>{if(code==='OK')code=value;servable=false;verified=false;queueMicrotask(()=>{void closeActual().catch(()=>{});});};
+  const fail=value=>{if(code==='OK')code=value;servable=false;verified=false;queueMicrotask(()=>{void awaitClosed().catch(()=>{});});};
   const need=condition=>{if(!condition)throw invalid('PRIVACY_APPLICATION_INVALID');};
   const gate=async()=>{need(!closing&&code==='OK');need(await cfg.admitApplication()===true);need(!closing&&code==='OK');};
   const observe=async work=>{let timer;try{return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(invalid('PRIVACY_APPLICATION_TIMEOUT')),dep.observationMs);})]);}finally{clearTimeout(timer);}};
   const primaryFingerprint=tree=>digest(Buffer.from(JSON.stringify([...tree.files].sort(([a],[b])=>a<b?-1:1).map(([file,row])=>({file,size:row.size,sha256:row.sha256})))));
   const receiptFingerprint=value=>digest(Buffer.from(JSON.stringify(value.actual)));
   const verifyTree=async()=>{
+    verifications++;
     try{
       const postClose=closing,treeActive=()=>postClose||!closing&&code==='OK'; // A new post-close verification owns a NEW, unsealed traversal.
       need(created&&identity&&copy&&producer);const now=await lstat(await owned(directory),{bigint:true});need(now.dev===identity.dev&&now.ino===identity.ino&&!now.isSymbolicLink());
@@ -544,7 +548,7 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
       need(receiptFingerprint(await wait('RECEIPT_RECHECK','RECEIPT',()=>dep.receipt(dep.frontend)))===receiptBefore);
       const tempNow=await lstat(await owned(temp),{bigint:true});need(tempIdentity&&tempNow.dev===tempIdentity.dev&&tempNow.ino===tempIdentity.ino&&!tempNow.isSymbolicLink());
       const scratch=await applicationTree(temp,handles,false,0,0,undefined,dep.fileIo,undefined,treeActive);need(scratch.files.size===0&&scratch.dirs.size===1);verified=code==='OK';return verified;
-    }catch(error){diagnostic.record('ERROR',error);fail('VERIFY');verified=false;return false;}
+    }catch(error){diagnostic.record('ERROR',error);fail('VERIFY');verified=false;return false;}finally{verifications--;}
   };
   const sendFixed=(response,status)=>{response.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});response.end();};
   const routes=new Set(['/','/iniciar-sesion','/registrarse','/verificar-email','/dashboard','/dashboard/clientes','/dashboard/usuarios','/dashboard/contactos','/dashboard/empresas','/dashboard/tareas']);
@@ -691,18 +695,24 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
     if(indexProbeWork)await indexProbeWork.catch(()=>{});while(indexProbes.size)await Promise.all([...indexProbes].map(slot=>slot.done));
     while(handles.size)await Promise.all([...handles].map(slot=>slot.done));await journalWork;closed=created&&!!identity&&!!tempIdentity&&(!server||serverClosed)&&(!workerCap||!workerCap.summary().pending);
   })();
-  const summary=()=>Object.freeze({schema:1,scope:'OWN_FRONTEND_INFRA_NOT_E2B',code,ready:listenDone&&!closing&&!serverClosed&&code==='OK',servable,created,closed:closed&&journalState!=='PENDING'&&(!journalHandle||journalClosed)&&handles.size===0&&streams.size===0&&sockets.size===0&&tasks.size===0,verified,
+  const summary=()=>Object.freeze({schema:1,scope:'OWN_FRONTEND_INFRA_NOT_E2B',code,ready:listenDone&&!closing&&!serverClosed&&code==='OK',servable,created,closed:closed&&closeCompleteDone&&verifications===0&&journalState!=='PENDING'&&(!journalHandle||journalClosed)&&handles.size===0&&streams.size===0&&sockets.size===0&&tasks.size===0,verified,
     buildAttempted:!!building,workerAttempted:workerAttempt,producerMessages,copiedFiles:copy?.files.size??0,outputFiles:producer?.rows.length??0,requests,openFiles:handles.size,openStreams:streams.size,openSockets:sockets.size,
      ...(httpFailure?{httpDiagnostic:Object.freeze({schema:1,stage:httpFailure.stage,errorCode:httpFailure.errorCode,...httpFailure.state})}:{}),
      ...(journalState?{applicationDiagnosticJournal:Object.freeze({state:journalState,closed:journalState!=='PENDING'&&(!journalHandle||journalClosed),...(journalErrorCode?{errorCode:journalErrorCode}:{})})}:{}),
     ...(diagnostic.snapshot()?{applicationDiagnostic:diagnostic.snapshot()}:{})});
-  const close=()=>{const actual=closeActual();return closeView??=observe(actual).then(async()=>{if(copy&&producer){
-      // closeWork is settled now; readonly verification will not recursively wait on itself.
-      await verifyTree();}await journalWork;return summary();},()=>{closeView=undefined;fail('CLOSE_TIMEOUT');return summary();});};
-  const verify=async()=>{try{if(closing&&closeWork)await closeWork;const result=await verifyTree();if(closing)await journalWork;return result;}catch{fail('VERIFY');return false;}};
+  // Retain ONE complete close, independent of bounded observers. No snapshot/boolean can join or restart this work.
+  const awaitClosed=()=>closeComplete??=(async()=>{
+    await closeActual();if(copy&&producer)await verifyTree(); // Exactly one mandatory full post-physical verification.
+    while(handles.size)await Promise.all([...handles].map(slot=>slot.done)); // Includes FDs/UNKNOWN created by that verification.
+    let joinedJournal;do{joinedJournal=journalWork;await joinedJournal;}while(joinedJournal!==journalWork);
+    closeCompleteDone=true; // Seal synchronously after the LAST retained journal; no admission gap across the final await.
+  })();
+  const close=()=>{const actual=awaitClosed(),view=closeView??=observe(actual).then(()=>{},()=>{closeView=undefined;fail('CLOSE_TIMEOUT');});
+    return view.then(summary);}; // Re-observation gets live facts, never a cached evidence snapshot or another verification.
+  const verify=async()=>{try{if(closing)await awaitClosed();const result=await verifyTree();if(closing)await journalWork;return result;}catch{fail('VERIFY');return false;}};
   const capability={};Object.defineProperties(capability,{ready:{value:ready},origin:{value:()=>{need(listenDone&&!closing&&!serverClosed&&code==='OK');return `http://127.0.0.1:${server.address().port}`;}},
-     build:{value:build},probeIndex:{value:probeIndex},close:{value:close},verify:{value:verify},summary:{value:summary}});
-   applicationProofs.set(capability,Object.freeze({runId:cfg.runId,check:async()=>{
+      build:{value:build},probeIndex:{value:probeIndex},close:{value:close},awaitClosed:{value:awaitClosed},verify:{value:verify},summary:{value:summary}});
+   applicationProofs.set(capability,Object.freeze({runId:cfg.runId,awaitClosed,check:async()=>{
      await gate();need(indexProbed&&!closing&&servable&&verified&&code==='OK');
      need(await cfg.admitApi(boundApiOrigin)===true);need(indexProbed&&!closing&&servable&&verified&&code==='OK');return true;
    }}));return Object.freeze(capability);
@@ -738,7 +748,7 @@ function createPrivacyBrowserSetupInternal(options,dependencies,buildInputs) {
   const extra=data(dependencies,['createApplication','createChannel','probe'],[]),dep={createApplication:createPrivacyBrowserApplication,createChannel:buildInputs?openPrivacyBuildInputChannel:openPrivacyBrowserChannel,probe:setupProbe,...extra};
   if(!Object.values(dep).every(value=>typeof value==='function'))throw invalid('PRIVACY_SETUP_ADMISSION');
   const nonce=randomBytes(32).toString('base64url'),probes=new Set(),stage=buildInputs?'BUILD_REGISTER_INPUTS':'BOOTSTRAP_ONLY';
-  let app,channel,inputControl,apiOrigin,appAttempt=false,channelAttempt=false,closing=false,closed=false,code='OK',setupObserved=false,standby=0,closeWork;
+  let app,channel,inputControl,apiOrigin,appAttempt=false,channelAttempt=false,appJoined=false,closing=false,closed=false,code='OK',setupObserved=false,standby=0,closeWork;
   let signalStop;const stop=new Promise(resolve=>{signalStop=resolve;});
   const need=value=>{if(!value)throw invalid('PRIVACY_SETUP_INVALID');};
   const active=async()=>!closing&&code==='OK'&&cfg.wire.healthy()&&await cfg.receiver.bootstrapAllowed()&&!await cfg.receiver.stopped();
@@ -747,13 +757,13 @@ function createPrivacyBrowserSetupInternal(options,dependencies,buildInputs) {
       c3:'INCOMPLETE',c3Reason:'BROWSER_SOURCE_AND_TOKEN_KINDS_MISSING',c3SourceComplete:false,c3KindsComplete:false,code,
       setupObserved,standbyObserved:standby===1,buildObserved:a?.buildAttempted===true&&a.verified===true&&a.code==='OK',
       inputs:r?.inputs??0,phase:r?.phase??'INPUTS',tokenRegistrations:0,functionalRegistrations:0,
-      applicationClosed:!!a?.closed,channelClosed:!!c?.socketClosed,channelEof:!!c?.peerEnded,channelFinished:!!c?.writeFinished,
+      applicationClosed:appJoined&&!!a?.closed,channelClosed:!!c?.socketClosed,channelEof:!!c?.peerEnded,channelFinished:!!c?.writeFinished,
       channelSourceClosed:!!c?.source&&c.source.ended===true&&c.source.failed===false&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead,
-      closed,phaseObserved:r?.code==='OK'&&r.phase==='TOKENS'&&r.inputs===3&&!r.pending,
+      closed:closed&&(!appAttempt||appJoined&&a?.closed===true),phaseObserved:r?.code==='OK'&&r.phase==='TOKENS'&&r.inputs===3&&!r.pending,
       ...(a?.applicationDiagnostic?{applicationDiagnostic:a.applicationDiagnostic}:{}),
     });}return Object.freeze({schema:1,scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',caseId:'AUTH_MAIL',stage:'FLOW_NOT_IMPLEMENTED',passed:false,code,
-    setupObserved,standbyObserved:standby===2,applicationClosed:!!app?.summary().closed,channelClosed:!!c?.socketClosed,channelEof:!!c?.peerEnded,channelFinished:!!c?.writeFinished,
-    closed,controlPassed:code==='OK'&&setupObserved&&standby===2&&closed&&!!c?.peerEnded&&!!c?.writeFinished&&!c.hadError&&!!c.source&&!c.source.failed
+    setupObserved,standbyObserved:standby===2,applicationClosed:appJoined&&!!app?.summary().closed,channelClosed:!!c?.socketClosed,channelEof:!!c?.peerEnded,channelFinished:!!c?.writeFinished,
+    closed:closed&&(!appAttempt||appJoined&&app?.summary().closed===true),controlPassed:code==='OK'&&setupObserved&&standby===2&&closed&&appJoined&&app?.summary().closed===true&&!!c?.peerEnded&&!!c?.writeFinished&&!c.hadError&&!!c.source&&!c.source.failed
       &&c.source.ended&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead,expectedIncomplete:setupObserved&&closed});};
   const ready=Promise.resolve().then(async()=>{need(await active());appAttempt=true;
     app=dep.createApplication({runId:cfg.runId,originals:cfg.originals,admitApplication:active,
@@ -764,11 +774,10 @@ function createPrivacyBrowserSetupInternal(options,dependencies,buildInputs) {
   const close=()=>closeWork??=(async()=>{closing=true;signalStop();
     if(buildInputs&&inputControl?.status().phase!=='TOKENS')inputControl?.stop();
     const closeKnown=async()=>{await Promise.allSettled([app?.close(),channel?.close()]);for(const slot of probes)if(!slot.closed)slot.request?.destroy();
-      // close() may return a bounded observation, NOT settlement. This existing owner method joins closeWork/journal.
-      // Standby PF01 has no build tree to verify; do not turn that absence into a new negative observation.
-      if(app?.summary().buildAttempted)await app.verify();};
+      if(app){const owner=applicationProofs.get(app);if(!owner||owner.runId!==cfg.runId){if(code==='OK')code='SETUP';return;}
+        await owner.awaitClosed();const observed=app.summary();appJoined=observed.closed;if(observed.code!=='OK'&&code==='OK')code='SETUP';}}; // Private same-owner reference, not a supplied method/closed flag.
     await closeKnown();await ready.catch(()=>{});await closeKnown();await Promise.all([...probes].map(slot=>slot.settlement));
-    closed=(!appAttempt||!!app&&app.summary().closed)&&(!channelAttempt||!!channel&&channel.summary().socketClosed)
+    closed=(!appAttempt||appJoined)&&(!channelAttempt||!!channel&&channel.summary().socketClosed)
       &&[...probes].every(slot=>slot.closed&&slot.socketClosed);return summary();})();
   const work=ready.then(async()=>{try{
     const incoming=cfg.wire.next(180000),value=await Promise.race([incoming,stop.then(()=>{throw invalid('PRIVACY_SETUP_STOPPED');})]);need(await active());

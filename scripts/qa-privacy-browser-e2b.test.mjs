@@ -671,7 +671,7 @@ async function withApplicationFixture(mode,action) {
     admitApi:async origin=>api.listening&&origin===apiOrigin,...extra},{frontend:primary,receipt,Worker:Builder,createServer:handler=>{const server=http.createServer(handler);state.servers.push(server);return server;},observationMs:50,...deps});
   try{await action({create,state,primary,runDir,runId,apiOrigin,originals,originalMain,originalEnv});}
   finally{
-    state.releaseEof?.();if(app){await app.close();if(mode!=='factory-unknown')await app.verify();}
+    state.releaseEof?.();if(app){await app.close();if(mode!=='factory-unknown')await app.awaitClosed();}
     for(const server of state.servers)assert.ok(!server.listening,'APPLICATION_LISTENER_STILL_LIVE');
     await new Promise((resolve,reject)=>api.close(error=>error?reject(error):resolve()));
     const current=await lstat(runDir);assert.ok(current.ino===identity.ino&&current.dev===identity.dev&&!current.isSymbolicLink(),'APPLICATION_FIXTURE_IDENTITY');
@@ -1758,5 +1758,80 @@ test('allocation context belongs to the admitted file FD, not another still-acti
         &&race.state.allocations===1&&race.state.closes===1&&race.state.physicalClosed&&!race.state.active);
       assert.equal(handles.size,0);await applicationFdClosed(race.state.handle);assert.equal(events.length,3);
     }finally{release.resolve();await work.catch(()=>{});}
+  });
+});
+
+// Genuine app/FS/HTTP owners; SDK Worker is the existing explicit fake. No Native PF02/SDK execution here.
+test('one retained full owner close joins physical work final crypto verification and journal without re-running IO; explicit verify still detects later drift',async()=>{
+  await withApplicationFixture('normal',async({create,primary,runDir,apiOrigin,state})=>{
+    let measuring=false,journals=0;const counts=new Map(),source=path.join(primary,'node_modules/pkg/index.js'),copy=path.join(runDir,'application/node_modules/pkg/index.js');
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags,mode){if(measuring){if(flags==='wx')journals++;else counts.set(file,(counts.get(file)??0)+1);}return open(file,flags,mode);}};
+    const app=create({}, {fileIo:io});await app.ready;await app.build(apiOrigin);const before=state.receiptCalls;measuring=true;
+    const complete=app.awaitClosed();assert.equal(app.awaitClosed(),complete);assert.equal(app.awaitClosed(),complete);assert.equal(JSON.stringify(app),'{}');
+    await Promise.all([complete,app.awaitClosed(),app.awaitClosed()]);const after=Object.fromEntries(counts);
+    assert.ok(app.summary().closed&&app.summary().verified&&app.summary().code==='OK'&&!app.summary().servable);
+    assert.equal(state.receiptCalls,before+1);assert.equal(counts.get(source),1);assert.equal(counts.get(copy),1);assert.equal(journals,0);
+    await app.close();await app.close();await app.awaitClosed();assert.deepEqual(Object.fromEntries(counts),after);assert.equal(state.receiptCalls,before+1);
+    await writeFile(source,'explicit later fixture drift');assert.equal(await app.verify(),false); // Requested NEW proof, not a cached closed snapshot.
+    assert.ok(app.summary().closed&&!app.summary().verified&&app.summary().code!=='OK');assert.equal(counts.get(source),2);assert.equal(counts.get(copy),2);assert.equal(journals,1);
+    const negative=Object.fromEntries(counts),receiptAfterDrift=state.receiptCalls;assert.equal(app.awaitClosed(),complete);await app.awaitClosed();const view=await app.close();
+    assert.ok(!view.verified&&view.code!=='OK');assert.deepEqual(Object.fromEntries(counts),negative);assert.equal(state.receiptCalls,receiptAfterDrift);assert.equal(journals,1);
+  });
+});
+test('bounded close timeout and re-observation share the same final verification FD and full barrier, with no false physical closure or retry',async()=>{
+  await withApplicationFixture('normal',async({create,runDir,apiOrigin,state})=>{
+    const target=path.join(runDir,'application/dist/browser/index.html'),held=deferred(),release=deferred();let closingPhase=false,opens=0,closes=0,joined=false;
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags,mode){const handle=await open(file,flags,mode);if(file!==target||!closingPhase)return handle;opens++;
+      return {stat:options=>handle.stat(options),async read(...args){held.resolve();await release.promise;return handle.read(...args);},async close(){closes++;await handle.close();}};}};
+    const app=create({}, {fileIo:io});await app.ready;await app.build(apiOrigin);const receipts=state.receiptCalls;closingPhase=true;
+    const firstView=app.close(),complete=app.awaitClosed();void complete.then(()=>{joined=true;});
+    try{
+      await held.promise;assert.ok(state.servers.every(server=>!server.listening));assert.ok(!joined&&!app.summary().closed&&app.summary().openFiles>=1);
+      const first=await firstView,second=await app.close();assert.ok(!first.closed&&!second.closed&&!joined&&!second.verified);
+      assert.equal(app.awaitClosed(),complete);assert.equal(app.awaitClosed(),complete);assert.equal(opens,1);assert.equal(closes,0);assert.equal(state.receiptCalls,receipts);
+      release.resolve();await Promise.all([complete,app.awaitClosed()]);const settled=await app.close();
+      assert.ok(joined&&settled.closed&&!settled.verified&&settled.code==='CLOSE_TIMEOUT'&&settled.openFiles===0);assert.equal(opens,1);assert.equal(closes,1);assert.equal(state.receiptCalls,receipts+1);
+      await app.close();await app.awaitClosed();assert.equal(opens,1);assert.equal(state.receiptCalls,receipts+1);
+    }finally{release.resolve();await complete;}
+  });
+});
+test('setup joins its genuine owner twice without duplicating the final receipt or turning nominal incomplete C3 into privacy PASS',async()=>{
+  await jointBuildFixture('normal',async({cap,state,finish})=>{
+    const {result:s}=await finish();
+    // Initial receipt, pre-worker, post-worker, pre/post GET+HEAD proof, ONE mandatory final close verification.
+    assert.equal(state.receiptCalls,6);assert.ok(s.closed&&s.applicationClosed&&s.buildObserved&&s.code==='OK');
+    assert.ok(!s.passed&&!s.controlPassed&&s.c3==='INCOMPLETE'&&!s.c3SourceComplete&&!s.c3KindsComplete&&s.result==='INCOMPLETE_PRIVACY');
+    await cap.close();await cap.close();assert.equal(state.receiptCalls,6);
+  });
+});
+test('a supplied fake app method or closed metadata cannot substitute for the same-owner private full-close barrier',async()=>{
+  await withApplicationFixture('normal',async({runId,originals})=>{
+    const refs=setupReferences(runId,originals);let fakeBarrierReads=0,closes=0;
+    const fake={ready:Promise.resolve(),origin:()=> 'http://127.0.0.1:45124',close:async()=>{closes++;},summary:()=>({closed:true,buildAttempted:true,verified:true,code:'OK'})};
+    Object.defineProperty(fake,'awaitClosed',{get(){fakeBarrierReads++;return async()=>{};}}); // Explicit fake: no actual owner/HTTP resource is claimed.
+    const cap=createPrivacyBrowserSetup(refs.options,{createApplication:()=>fake,probe:async()=>{}});
+    try{await cap.ready;await cap.close();refs.deliver();await cap.done;const s=cap.summary();
+      assert.ok(!s.closed&&!s.applicationClosed&&!s.controlPassed&&!s.passed&&s.code==='SETUP');assert.equal(fakeBarrierReads,0);assert.equal(closes,2);
+    }finally{refs.deliver();await cap.close();}
+  });
+});
+test('first negative gate after full owner settlement stays failed in memory without reopening journal IO or full verification',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,runId,runDir,state})=>{
+    let sealed=false,ioCalls=0;const io={async lstat(...args){if(sealed)ioCalls++;return lstat(...args);},
+      allocate:size=>{if(sealed)ioCalls++;return Buffer.allocUnsafe(size);},async open(...args){if(sealed)ioCalls++;return open(...args);}};
+    const app=create({}, {fileIo:io});await app.ready;const wire=buildInputWire(),capture=new PrivacyBrowserCapture();
+    const control=createPrivacyBuildInputControl({wire:wire.wire,capture,binding:{...binding(),run:runId},application:app});await buildInputs(control);await app.build(apiOrigin);
+    const complete=app.awaitClosed();await complete;assert.ok(app.summary().closed&&app.summary().code==='OK'&&app.summary().verified);
+    assert.ok(!Object.hasOwn(app.summary(),'applicationDiagnostic'));const receipts=state.receiptCalls,workers=state.workers,requests=app.summary().requests;sealed=true;
+    await buildInputRejected(()=>control.completeInputs());const failure=app.summary(),prefix=failure.applicationDiagnostic;
+    assert.ok(prefix&&prefix.trigger==='ERROR');assert.deepEqual(projectPrivacyApplicationDiagnostic(prefix),prefix);
+    assert.ok(failure.closed&&failure.code==='HTTP_PROBE'&&!failure.verified&&!failure.servable);
+    assert.ok(!Object.hasOwn(failure,'applicationDiagnosticJournal'),'CLOSED_SCOPE_ADMITTED_LAZY_JOURNAL');assert.equal(ioCalls,0);
+    assert.equal(app.awaitClosed(),complete);await app.close();await app.awaitClosed();await applicationReject(()=>app.probeIndex());
+    await new Promise(resolve=>setImmediate(resolve)); // One genuine turn to observe queued fail/join callbacks, not a longer timeout.
+    assert.equal(ioCalls,0);assert.equal(state.receiptCalls,receipts);assert.equal(state.workers,workers);assert.equal(app.summary().requests,requests);
+    assert.equal(app.summary().applicationDiagnostic,prefix);assert.ok(!Object.hasOwn(app.summary(),'applicationDiagnosticJournal'));
+    assert.ok(!control.status().passed&&!control.status().controlPassed&&control.status().phase==='INPUTS');
+    await assert.rejects(readFile(path.join(runDir,'application-diagnostic.json')),error=>error.code==='ENOENT');
   });
 });
