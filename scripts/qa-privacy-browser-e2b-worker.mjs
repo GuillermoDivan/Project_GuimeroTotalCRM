@@ -200,14 +200,17 @@ export function openPrivacyBrowserChannel(options, dependencies = {}) {
 export function openPrivacyBuildInputChannel(options, dependencies = {}) {
   return openPrivacyBrowserChannelInternal(options,dependencies,true);
 }
-function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs) {
+export function openPrivacyPublicChannel(options, dependencies = {}) {
+  return openPrivacyBrowserChannelInternal(options,dependencies,false,true);
+}
+function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, publicProfile=false) {
   let cfg, binding, createConnection;
   try {
     cfg = data(options, ['binding','flow','port','admitPeer','afterBrowserClosed','observationMs'], ['binding','flow','port','admitPeer','afterBrowserClosed']);
     binding = projectBinding(cfg.binding);
     const dep = data(dependencies, ['createConnection'], []); createConnection = dep.createConnection ?? (options => net.createConnection(options));
     if (!['AUTH_MAIL','SESSION','CONTACT_LIMIT'].includes(cfg.flow) || buildInputs&&cfg.flow!=='AUTH_MAIL' || typeof cfg.admitPeer !== 'function' || typeof cfg.afterBrowserClosed !== 'function'
-      || !Number.isInteger(cfg.port) || cfg.port < 1024 || cfg.port > 65535 || [8080,4200].includes(cfg.port) || typeof createConnection !== 'function') throw new Error();
+      || publicProfile&&cfg.flow!=='AUTH_MAIL' || !Number.isInteger(cfg.port) || cfg.port < 1024 || cfg.port > 65535 || [8080,4200].includes(cfg.port) || typeof createConnection !== 'function') throw new Error();
     cfg.observationMs ??= 5000;
     if (!Number.isInteger(cfg.observationMs) || cfg.observationMs < 1 || cfg.observationMs > 5000) throw new Error();
   } catch { throw invalid('PRIVACY_BROWSER_CHANNEL_ADMISSION'); }
@@ -254,7 +257,7 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs) {
   const healthy = () => {
     const s = source();
     const ok = code === 'OK' && connected && !!s && !s.failed && s.queuedCount <= (transaction ? 1 : 0)
-      && (!s.bufferedBytes || reading || buildInputs&&transaction) && (!s.ended || terminalAck || phase === 'FINISHING' && terminalFrame)
+      && (!s.bufferedBytes || reading || (buildInputs||publicProfile)&&transaction) && (!s.ended || terminalAck || phase === 'FINISHING' && terminalFrame)
       && (!socketClosed || terminalAck || phase === 'FINISHING' && terminalFrame);
     if (!ok && code === 'OK' && phase !== 'CONNECTING') stopOnFailure('SOURCE'); return ok;
   };
@@ -282,11 +285,16 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs) {
   const facade = Object.freeze({
     send: async frame => {
       try {
+        if(publicProfile)need(await cfg.admitPeer()===true);
         need(phase === 'OPEN' && !transaction && healthy());
         const names = ['run','resource','operation','session','nonce'];
-        const projected = data(frame, names.concat(['op','caseId','phase','seq','kind','value']), names);
+        const projected = data(frame, names.concat(['op','caseId','phase','seq','kind','value',...(publicProfile?['source','action']:[])]), names);
         need(names.every(key => projected[key] === binding[key]));
-        if (buildInputs&&Object.keys(projected).length===7) {
+        if (publicProfile&&Object.keys(projected).length===10) {
+          need(projected.op==='public-auth-mail'&&projected.caseId==='AUTH_MAIL'&&projected.source==='PUBLIC'
+            && Number.isInteger(projected.seq)&&projected.seq>=1&&projected.seq<=4
+            && projected.action===['pending','mail','confirmed','idempotent'][projected.seq-1]);
+        } else if (buildInputs&&Object.keys(projected).length===7) {
           need(projected.op==='inputs-complete'&&projected.caseId==='AUTH_MAIL');
         } else if (Object.keys(projected).length !== 5) {
           need(Object.keys(projected).length === 11 && projected.op === 'register-known' && projected.caseId === cfg.flow
@@ -297,19 +305,20 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs) {
         need(2 + Object.keys(projected).length - 1 + Object.entries(projected).reduce((sum, [key, value]) => sum + stringBytes(key) + 1
           + (typeof value === 'string' ? stringBytes(value) : String(value).length), 0) <= 4096);
         transaction = true; await frames.send(Object.freeze(projected)); need(code === 'OK');
+        if(publicProfile)need(await cfg.admitPeer()===true);
       }
       catch { stopOnFailure('TRANSACTION'); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
     },
     next: async timeout => {
-      try { need(phase === 'OPEN' && transaction && !reading && timeout === 5000); reading = true;
-        const value = await frames.next(5000); transaction = false; reading = false; need(healthy()); return value;
+      try { if(publicProfile)need(await cfg.admitPeer()===true);need(phase === 'OPEN' && transaction && !reading && timeout === 5000); reading = true;
+        const value = await frames.next(5000);if(publicProfile)need(await cfg.admitPeer()===true);transaction = false; reading = false; need(healthy()); return value;
       } catch { reading = false; stopOnFailure('TRANSACTION'); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
     }, healthy,
   });
   const finish = () => finishWork ??= (async () => {
     finishDeadline = performance.now() + cfg.observationMs;
     try {
-      need(!buildInputs&&phase === 'OPEN' && !transaction && !reading && healthy()); phase = 'FINISHING';
+      need(!buildInputs&&!publicProfile&&phase === 'OPEN' && !transaction && !reading && healthy()); phase = 'FINISHING';
       need(await observe(Promise.resolve().then(() => cfg.afterBrowserClosed()), finishDeadline) === true); need(code === 'OK' && cleanSource(false));
       transaction = true;
       await observe(frames.send(Object.freeze(Object.assign(Object.create(null), binding, { op: 'browser-closed', caseId: cfg.flow }))), finishDeadline);
@@ -341,6 +350,9 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs) {
     try { need(phase === 'OPEN' && healthy()); return facade; } catch { stopOnFailure('TRANSACTION'); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
   } },
     finish: { value: finish }, endIncomplete: { value: endIncomplete }, close: { value: close }, summary: { value: summary } });
+  if(publicProfile)Object.defineProperty(capability,'awaitClosed',{value:async()=>{
+    void close().catch(()=>{});await ready.catch(()=>{});if(attempted)await physicalClose;return summary();
+  }});
   return Object.freeze(capability); // JSON {}; ready is actual TCP connect only. No Java handler/fixture implemented here.
 }
 
@@ -735,6 +747,7 @@ export function __privacyPublicApplicationReference(application,runId,originals)
 
 function setupOrigin(value){if(typeof value!=='string'||!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(value))throw invalid('PRIVACY_SETUP_INVALID');
   const uri=new URL(value);if(uri.origin!==value||+uri.port<1024||+uri.port>65535||[8080,4200].includes(+uri.port))throw invalid('PRIVACY_SETUP_INVALID');return value;}
+export function __probePrivacyPublicStandby(origin,slots){return setupProbe(origin,slots);}
 function setupProbe(origin,slots){
   let settle;const slot={attempted:true,request:null,socket:null,closed:false,socketClosed:false,ended:false,settlement:new Promise(resolve=>{settle=resolve;})};slots.add(slot);
   return new Promise((resolve,reject)=>{let status=0,bytes=0;const finish=()=>{if(slot.closed&&slot.socketClosed){settle();if(slot.ended)status===503&&bytes===0?resolve():reject(invalid('PRIVACY_SETUP_STANDBY'));}};

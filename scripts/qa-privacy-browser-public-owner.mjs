@@ -3,7 +3,7 @@ import { types } from 'node:util';
 import path from 'node:path';
 import { openOwnedPrivacyBrowser, preparePrivacyBrowserFiles } from './qa-privacy-browser-child.mjs';
 import { __privacyPublicApplicationReference } from './qa-privacy-browser-e2b-worker.mjs';
-import { createPrivacyPublicAuthMailBroker } from './qa-privacy-browser-auth-mail-broker.mjs';
+import { createPrivacyPublicAuthMailBroker, claimPrivacyPublicAuthMailSession } from './qa-privacy-browser-auth-mail-broker.mjs';
 import { runPrivacyBrowserPublicAuthMail } from './qa-privacy-browser-auth-mail.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 
@@ -29,13 +29,17 @@ const native = Object.freeze({ applicationReference: __privacyPublicApplicationR
  * ready observes the PUBLIC sequence; awaitClosed joins the actual browser barrier, NOT a 15s snapshot.
  * No EOF/terminal ACK/global CLEAN/seal is emitted. The future fixed runtime entry must join all owners. */
 export function openPrivacyBrowserPublicOwner(options) { return open(options,native); }
+export function openPreparedPrivacyBrowserPublicOwner(options) { return open(options,native,true); }
 
 /** PRIVATE FAKE factory seams for Node tests, never selected by CLI/env/IPC or runtime metadata. */
 export function __openPrivacyBrowserPublicOwner(options, adapters) {
   return open(options,fields(adapters,['applicationReference','prepareFiles','openBrowser']));
 }
-function open(options, dep) {
-  let cfg, app, files, browser, capture, bridge, browserMethods, closing=false, closed=false;
+export function __openPreparedPrivacyBrowserPublicOwner(options, adapters) {
+  return open(options,fields(adapters,['applicationReference','prepareFiles','openBrowser']),true);
+}
+function open(options, dep, prepared=false) {
+  let cfg, app, files, browser, capture, bridge, claim, browserMethods, closing=false, closed=false;
   let filesCreating=false, browserCreating=false, closeRequested=false, browserJoined=false, artifactsObserved=false, artifactSafe=false;
   let code='OK', cleanupCode=null, sequenceObserved=false, captureSourceComplete=false, registrations=0, counts=null, fullClose, closeView, browserBarrier, filesJoined=false;
   const unknown = new Promise(()=>{}); // Unreturned creators retain the capability/barrier, never manufacture NOT_CREATED.
@@ -71,7 +75,7 @@ function open(options, dep) {
     filesCreating,browserCreating,browserObserved:!!browser,browserJoined,filesJoined,closed,artifactsObserved,artifactSafe,
     captureSourceComplete,registrations,counts,c3:'INCOMPLETE',passed:false,controlPassed:false});};
   const startClose = () => {
-    closing=true;try{bridge?.stop();}catch{cleanupCode='PRIVACY_PUBLIC_OWNER_CLOSE';fail(cleanupCode);}
+    closing=true;try{bridge?.stop();claim?.stop();}catch{cleanupCode='PRIVACY_PUBLIC_OWNER_CLOSE';fail(cleanupCode);}
     requestBrowserClose();
     return fullClose??=(async()=>{
       await ready.catch(()=>{});requestBrowserClose();
@@ -105,7 +109,8 @@ function open(options, dep) {
   };
   const ready=Promise.resolve().then(async()=>{
     try {
-      cfg=fields(options,['application','channel','binding','originals','actorDir','browserConfig','stopGate']);
+      cfg=fields(options,['application','channel','binding','originals','actorDir','browserConfig','stopGate',...(prepared?['session']:[])]);
+      const bindingReference=cfg.binding;
       cfg.binding=Object.freeze(fields(cfg.binding,['run','resource','operation','session','nonce']));
       if(typeof cfg.stopGate!=='function')throw error('PRIVACY_PUBLIC_OWNER_ADMISSION');gate();
       // Same-run genuine app + SAME originals. A copied manifest or a caller URL is never proof.
@@ -121,6 +126,8 @@ function open(options, dep) {
       const origins=app.origins();gate();
       await step(()=>cfg.channel.ready);
       const wire=cfg.channel.wire();gate();
+      if(prepared){claim=claimPrivacyPublicAuthMailSession({session:cfg.session,wire,binding:bindingReference,origin:origins.origin,active});
+        gate();if(claim.apiOrigin()!==origins.apiOrigin)throw error('PRIVACY_PUBLIC_OWNER_ADMISSION');}
       const browserConfig=fields(cfg.browserConfig,['executable','executableSha256','env']);
       gate();filesCreating=true;
       files=await dep.prepareFiles(cfg.actorDir,active); // FIRST return retains even a late STOP prefix.
@@ -136,7 +143,7 @@ function open(options, dep) {
       retainMethods();browserCreating=false;capture=call('capture');
       if(closing){requestBrowserClose();gate();}
       await step(()=>browser.ready);
-      gate();bridge=await createPrivacyPublicAuthMailBroker({wire,binding:cfg.binding,origin:origins.origin,capture,active});
+      gate();bridge=await (prepared?claim.attachCapture(capture):createPrivacyPublicAuthMailBroker({wire,binding:cfg.binding,origin:origins.origin,capture,active}));
       gate();if(bridge.apiOrigin()!==origins.apiOrigin)throw error('PRIVACY_PUBLIC_OWNER_ADMISSION');gate();
       const observed=await step(()=>runPrivacyBrowserPublicAuthMail({page:call('page'),...origins,account:bridge.account,
         remember:bridge.remember,broker:bridge.broker,active}));

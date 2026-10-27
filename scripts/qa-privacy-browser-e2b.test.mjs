@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles, __privacyApplicationTree } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, openPrivacyPublicChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles, __privacyApplicationTree } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
 import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, symlink, open, copyFile } from 'node:fs/promises';
@@ -219,6 +219,10 @@ async function withPeer(mode, action) {
         const request = await frames.next(500);
         assert.ok(Object.keys(binding()).every(key => request[key] === binding()[key]), 'NODE_PEER_BINDING_MISMATCH');
         if (Object.keys(request).length === 5) { stats.auth++;
+          if(mode==='public-partial'){
+            const bytes=packet({schema:1,ok:true});peer.write(bytes.subarray(0,2));
+            stats.completeAuth=()=>peer.write(bytes.subarray(2));stats.partialAuth=true;continue;
+          }
           if(mode.startsWith('setup-')){
             await frames.send({schema:1,ok:true,caseId:'AUTH_MAIL',stage:'BOOTSTRAP_ONLY',apiOrigin:'http://127.0.0.1:45124'});
             if(mode==='setup-partial')peer.write(Buffer.from([0,0]));
@@ -241,6 +245,9 @@ async function withPeer(mode, action) {
           else peer.write(bytes);
           continue;
         }
+        if(mode==='public-partial'&&request.op==='public-auth-mail'){
+          stats.actions=(stats.actions??0)+1;await frames.send({schema:1,ok:true,seq:request.seq,action:request.action});continue;
+        }
         assert.ok(request.op === 'browser-closed' && Object.keys(request).length === 7, 'NODE_PEER_UNCLOSED_TERMINAL'); stats.terminals++;
         if (mode === 'no-terminal-ack') continue;
         const ack = { schema: 1, ok: true, caseId: mode === 'bad-terminal' ? 'FOREIGN' : request.caseId, closed: true };
@@ -252,7 +259,7 @@ async function withPeer(mode, action) {
   server.on('error', () => {});
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   let channel, client, clientClosed;
-  const open = (extra = {}) => channel = openPrivacyBrowserChannel({ binding: binding(), flow: 'AUTH_MAIL', port: server.address().port,
+  const open = (extra = {},factory=openPrivacyBrowserChannel) => channel = factory({ binding: binding(), flow: 'AUTH_MAIL', port: server.address().port,
     admitPeer: async () => true, afterBrowserClosed: async () => true, observationMs: 150, ...extra }, {
     createConnection(options) { client = net.createConnection(options); clientClosed = new Promise(resolve => client.once('close', resolve)); return client; },
   });
@@ -266,6 +273,34 @@ async function withPeer(mode, action) {
       && (!channel || !channel.summary().socketObserved || channel.summary().socketClosed), 'NODE_TCP_FIXTURE_CLEANUP_UNVERIFIED');
   }
 }
+
+test('PUBLIC channel alone admits partial transaction ACK before next, ten-field actions and FIN without terminal ACK',{timeout:3000},async()=>{
+  await withPeer('public-partial',async({open,stats})=>{const cap=open({},openPrivacyPublicChannel);await cap.ready;const wire=cap.wire();
+    await wire.send(binding());while(!stats.partialAuth)await new Promise(resolve=>setImmediate(resolve));
+    assert.ok(wire.healthy(),'PUBLIC_PARTIAL_TRANSACTION_MUST_NOT_FABRICATE_SOURCE_FAILURE');
+    const incoming=wire.next(5000);stats.completeAuth();await incoming;
+    await wire.send({...binding(),op:'public-auth-mail',caseId:'AUTH_MAIL',source:'PUBLIC',seq:1,action:'pending'});const ack=await wire.next(5000);
+    assert.ok(ack.seq===1&&ack.action==='pending'&&stats.actions===1&&stats.auth===1&&stats.terminals===0);
+    await cap.endIncomplete();await cap.awaitClosed();const state=cap.summary();
+    assert.ok(state.socketClosed&&state.peerEnded&&state.writeFinished&&!state.terminalAck&&!state.complete&&state.source.ended&&!state.source.failed);
+  });
+});
+
+test('PUBLIC action profile rejects extra fields wrong source seq/action bounds while legacy profiles still reject PUBLIC',{timeout:3000},async()=>{
+  for(const delta of [{source:'ADMIN'},{seq:0},{seq:5},{seq:2},{action:'foreign'},{extra:true}]){
+    await withPeer('ordinary',async({open,stats})=>{const cap=open({},openPrivacyPublicChannel);await cap.ready;
+      await channelRejected(()=>cap.wire().send({...binding(),op:'public-auth-mail',caseId:'AUTH_MAIL',source:'PUBLIC',seq:1,action:'pending',...delta}));
+      assert.ok(!stats.actions&&stats.auth===0&&stats.terminals===0);});
+  }
+  for(const factory of [openPrivacyBrowserChannel,openPrivacyBuildInputChannel])await withPeer('ordinary',async({open,stats})=>{
+    const cap=open({},factory);await cap.ready;await channelRejected(()=>cap.wire().send({...binding(),op:'public-auth-mail',caseId:'AUTH_MAIL',source:'PUBLIC',seq:1,action:'pending'}));
+    assert.ok(stats.auth===0&&stats.terminals===0);});
+});
+
+test('PUBLIC never uses browser-closed finish and joins its original close without a terminal ACK',{timeout:3000},async()=>{
+  await withPeer('ordinary',async({open,stats})=>{const cap=open({},openPrivacyPublicChannel);await cap.ready;
+    await channelRejected(()=>cap.finish());await cap.awaitClosed();assert.ok(stats.terminals===0&&cap.summary().socketClosed&&!cap.summary().terminalAck);});
+});
 
 test('A5 privateFrames snapshot exposes actual queue buffer EOF and pending read without changing legacy healthy semantics', async () => {
   const stream = new PassThrough(), frames = privateFrames(stream), initial = frames.sourceStatus();

@@ -79,7 +79,21 @@ export async function openPrivacyPublicAuthMailSession(options) {
 
 /** One authenticated exchange, registration owner and in-flight slot. No listener/selector,
  * reconnect, retry, secret catalogue, full privacy seal or global PASS. Account stays RAM-only. */
-export async function createPrivacyPublicAuthMailBroker(options) {
+export function createPrivacyPublicAuthMailBroker(options) { return createBroker(options); }
+
+/** One finite private handoff: consume proof before browser/files creation, attach its sole capture later. */
+export function claimPrivacyPublicAuthMailSession(options) {
+  try {
+    const cfg=exact(options,['session','wire','binding','origin','active']),proof=sessionProofs.get(cfg.session);
+    need(proof&&!proof.consumed&&proof.wire===cfg.wire&&proof.binding===cfg.binding&&proof.origin===cfg.origin&&typeof cfg.active==='function');
+    proof.gate();proof.consumed=true;need(cfg.active()===true);let attached=false,stopped=false;
+    const gate=()=>{try{need(!stopped&&cfg.active()===true);proof.gate();}catch{stopped=true;throw new Error(code);}};
+    return privateObject({apiOrigin(){gate();return proof.apiOrigin;},stop(){stopped=true;},
+      attachCapture(capture){gate();need(!attached);attached=true;
+        return createBroker({session:cfg.session,wire:cfg.wire,binding:cfg.binding,origin:cfg.origin,active:()=>{gate();return true;},capture},proof);}});
+  }catch{throw new Error(code);}
+}
+async function createBroker(options,reservedProof) {
   let failed = false, busy = false, stopped = false, step = 0, inputs = 0, tokens = false, verified = false;
   const reject = () => { failed = true; throw new Error(code); };
   try {
@@ -92,7 +106,7 @@ export async function createPrivacyPublicAuthMailBroker(options) {
     admitCapture(cfg.capture); // Preserve existing rejection before auth IO, without constructing a Remember early.
     const session = prepared ? cfg.session : await openPrivacyPublicAuthMailSession({ wire: cfg.wire, binding: cfg.binding, origin, active: cfg.active });
     const proof = sessionProofs.get(session);
-    need(proof && !proof.consumed && proof.wire === cfg.wire && proof.binding === cfg.binding && proof.origin === origin);
+    need(proof && (reservedProof===proof || !proof.consumed) && proof.wire === cfg.wire && proof.binding === cfg.binding && proof.origin === origin);
     proof.gate(); proof.consumed = true; need(cfg.active() === true); // Atomic, non-retryable admission BEFORE the sole Remember.
     const gate = () => { try { need(!failed && !stopped && cfg.active() === true && wire.healthy.call(cfg.wire) === true); proof.gate(); }
       catch { failed = true; throw new Error(code); } };

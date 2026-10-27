@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyPublicAuthMailBroker, openPrivacyPublicAuthMailSession } from './qa-privacy-browser-auth-mail-broker.mjs';
+import { createPrivacyPublicAuthMailBroker, openPrivacyPublicAuthMailSession, claimPrivacyPublicAuthMailSession } from './qa-privacy-browser-auth-mail-broker.mjs';
 
 // FAKE wire/auth peer/Oracle only. No TCP, browser, SQL or SMTP result is asserted here.
 const binding = () => ({ run: '20261024180000000-11111111-1111-4111-8111-111111111111', resource: '22222222-2222-4222-8222-222222222222',
@@ -209,4 +209,19 @@ test('STOP at matching consumer admission burns the session without Remember or 
   const f=fixture(),session=await f.session();await rejected(()=>createPrivacyPublicAuthMailBroker({...f.options,session,active:()=>false}));
   need(session.status().state==='CONSUMED'&&f.state.frames.length===1&&f.capture.secretSummary().values===0);
   await rejected(()=>createPrivacyPublicAuthMailBroker({...f.options,session}));need(f.state.frames.length===1);
+});
+
+test('finite claim consumes before capture exists, attaches the single later Remember and denies all replay',{timeout:3000},async()=>{
+  const f=fixture(),session=await f.session(),claim=claimPrivacyPublicAuthMailSession({session,wire:f.options.wire,binding:f.options.binding,origin,active:f.options.active});
+  need(JSON.stringify(claim)==='{}'&&f.capture.secretSummary().values===0&&session.status().state==='CONSUMED');
+  await rejected(()=>createPrivacyPublicAuthMailBroker({...f.options,session}));
+  const capture=new PrivacyBrowserCapture(),cap=await claim.attachCapture(capture);await confirmed(cap);await cap.broker.idempotent();
+  await rejected(async()=>claim.attachCapture(new PrivacyBrowserCapture()));need(capture.secretSummary().values===3&&!capture.secretSummary().sealed);
+  need(f.state.frames.filter(frame=>!frame.op).length===1&&f.capture.secretSummary().values===0);
+});
+
+test('claim STOP before attachment is sticky and never creates registrations or another auth',{timeout:3000},async()=>{
+  const f=fixture(),session=await f.session(),claim=claimPrivacyPublicAuthMailSession({session,wire:f.options.wire,binding:f.options.binding,origin,active:f.options.active});
+  f.state.alive=false;await rejected(async()=>claim.attachCapture(f.capture));f.state.alive=true;
+  await rejected(async()=>claim.attachCapture(f.capture));need(f.state.frames.length===1&&f.capture.secretSummary().values===0);
 });

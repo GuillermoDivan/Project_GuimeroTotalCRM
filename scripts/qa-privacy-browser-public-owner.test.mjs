@@ -5,7 +5,8 @@ import path from 'node:path';
 import { root } from './qa-runtime.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 import { __privacyPublicApplicationReference } from './qa-privacy-browser-e2b-worker.mjs';
-import { openPrivacyBrowserPublicOwner, __openPrivacyBrowserPublicOwner } from './qa-privacy-browser-public-owner.mjs';
+import { openPrivacyBrowserPublicOwner, __openPrivacyBrowserPublicOwner, __openPreparedPrivacyBrowserPublicOwner } from './qa-privacy-browser-public-owner.mjs';
+import { openPrivacyPublicAuthMailSession } from './qa-privacy-browser-auth-mail-broker.mjs';
 
 // Explicit FAKE application admission, files, browser/page and authenticated peer. The real bridge,
 // UI runner and RAM capture run unchanged. No genuine application/Chromium/SQL/SMTP proof is claimed.
@@ -264,4 +265,22 @@ test('authenticated fixture API must match the genuine admitted application API 
   await rejected(cap.ready,'PRIVACY_PUBLIC_OWNER_ADMISSION');const result=await cap.awaitClosed();
   need(result.closed&&!result.sequenceObserved&&!f.events.includes('page')&&f.state.frames.length===1);
   need(f.capture.secretSummary().values===0&&!result.passed&&result.c3==='INCOMPLETE');safe(result);
+});
+
+test('prepared owner retains original binding/wire/session before creators and authenticates only once',{timeout:3000},async()=>{
+  const f=fixture(),session=await openPrivacyPublicAuthMailSession({wire:f.options.channel.wire(),binding:f.options.binding,origin,active:f.options.stopGate});
+  const cap=__openPreparedPrivacyBrowserPublicOwner({...f.options,session},f.adapters);await cap.ready;const result=await cap.awaitClosed();
+  need(result.code==='OK'&&result.sequenceObserved&&result.closed&&result.registrations===3&&!result.passed);
+  need(f.state.frames.filter(frame=>!frame.op).length===1&&!f.capture.secretSummary().sealed);safe(result);
+});
+
+test('prepared proof clone/foreign binding and replay deny new browser/files creation',{timeout:3000},async()=>{
+  for(const change of ['clone','binding','replay']){const f=fixture(),session=await openPrivacyPublicAuthMailSession({wire:f.options.channel.wire(),binding:f.options.binding,origin,active:f.options.stopGate});
+    if(change==='replay'){const first=__openPreparedPrivacyBrowserPublicOwner({...f.options,session},f.adapters);await first.ready;await first.awaitClosed();}
+    const before=f.events.filter(event=>['files','browser'].includes(event)).length;
+    const cap=__openPreparedPrivacyBrowserPublicOwner({...f.options,session:change==='clone'?{...session}:session,
+      binding:change==='binding'?{...f.options.binding}:f.options.binding},f.adapters);
+    await rejected(cap.ready);await cap.awaitClosed();need(f.events.filter(event=>['files','browser'].includes(event)).length===before);
+    need(f.state.frames.filter(frame=>!frame.op).length===1);
+  }
 });
