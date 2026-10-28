@@ -12,7 +12,7 @@ import { writeJavaArguments, probeJavaLauncher } from './qa-java-arguments.mjs';
 import { releaseReservation, cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { runBusinessAdmission } from './qa-business-admission.mjs';
 import { businessApiEntries } from './qa-business.mjs';
-import { startBusinessBrowserChild, startPrivacyBrowserE2BChild, startPrivacyBrowserBuildChild, privacySetupJvmBinding, businessBrowserCases,browserOutcomeAccepted,privacySetupBudgets } from './qa-business-browser-child.mjs';
+import { startBusinessBrowserChild, startPrivacyBrowserE2BChild, startPrivacyBrowserBuildChild, privacySetupJvmBinding, privacyPublicEnd, businessBrowserCases,browserOutcomeAccepted,privacySetupBudgets } from './qa-business-browser-child.mjs';
 import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 import { root, backend, owned, environment, command, wrapper, mavenArgs, sourceSnapshot, treeDigest, safeLine, javaPreflight, shaFile, OriginalOutputCapture } from './qa-runtime.mjs';
@@ -41,14 +41,17 @@ export const businessNativeSelections = Object.freeze({
   'privacy-browser-ready-control': Object.freeze({ ids: Object.freeze(['PF00']), deadlineMs: 240000, cancellation: false }),
   'privacy-browser-auth-mail': Object.freeze({ ids: Object.freeze(['PF01']), deadlineMs: privacySetupBudgets.setup, cancellation: false }),
   'privacy-browser-build-register-control': Object.freeze({ ids: Object.freeze(['PF02']), deadlineMs: privacySetupBudgets.build, cancellation: false }),
+  'privacy-browser-public-auth-mail': Object.freeze({ ids: Object.freeze(['PF03']), deadlineMs: 600000, cancellation: false }),
 });
-/** Private PF01 supervision seam. Production and focal tests use this same algorithm;
+/** Private privacy parent supervision seam. Production and focal tests use this same algorithm;
  * injected clocks/signals/root factories are test adapters, never CLI or ownership proof. */
 export function __createPrivacySetupParent({ controller, capability, argumentFile, state, startNode, changed, incident, selector='privacy-browser-auth-mail', nodeObservation = outcome => outcome?.controlPassed===true }, privateDeps = {}) {
-  if(!['privacy-browser-auth-mail','privacy-browser-build-register-control'].includes(selector))throw new Error('PRIVACY_SETUP_SELECTOR_REJECTED');
+  if(!['privacy-browser-auth-mail','privacy-browser-build-register-control','privacy-browser-public-auth-mail'].includes(selector))throw new Error('PRIVACY_SETUP_SELECTOR_REJECTED');
   const clock = privateDeps.now ?? Date.now, signals = privateDeps.signals ?? process;
+  const monotonic = privateDeps.monotonicNow ?? (() => performance.now());
   const schedule = privateDeps.setTimeout ?? setTimeout, unschedule = privateDeps.clearTimeout ?? clearTimeout;
   const startedAt = clock(), deadlineAt = startedAt + businessNativeSelections[selector].deadlineMs;
+  const monotonicEnd = monotonic() + businessNativeSelections[selector].deadlineMs;
   let node = null, jvm = null, attempted = false, sealed = false, failed = false, exited = false, closed = false;
   let nodeClose, jvmStop, argumentsClose, rootsDisposal, disarmed = false;
   let terminal;
@@ -71,10 +74,11 @@ export function __createPrivacySetupParent({ controller, capability, argumentFil
     admitCancellation(state, async () => { await Promise.all([nodeClose, jvmStop]); });
   };
   const expire = () => { changed('timedOut'); incident('deadline'); cancel(); };
-  const timeout = schedule(expire, Math.max(1, deadlineAt - clock()));
+  const timeout = schedule(expire, Math.max(1, selector==='privacy-browser-public-auth-mail'
+    ? Math.min(deadlineAt-clock(),monotonicEnd-monotonic()) : deadlineAt-clock()));
   signals.on('SIGINT', cancel); signals.on('SIGTERM', cancel);
   const gate = () => {
-    if (!sealed && clock() >= deadlineAt) expire();
+    if (!sealed && (clock() >= deadlineAt || selector==='privacy-browser-public-auth-mail'&&monotonic()>=monotonicEnd)) expire();
     if (sealed || state.cancelled) { reject(); throw new Error('PRIVACY_SETUP_ADMISSION_SEALED'); }
   };
   const closeArguments = () => argumentsClose ??= safeCall(() => argumentFile.close());
@@ -99,7 +103,7 @@ export function __createPrivacySetupParent({ controller, capability, argumentFil
   return Object.freeze({ startedAt, deadlineAt, reject, gate,
     get failed() { return failed; },
     async prepareNode() {
-      gate(); node = startNode();
+      gate(); node = selector==='privacy-browser-public-auth-mail'?startNode(deadlineAt):startNode();
       // Observe rejection from creation onward, not only after the JVM/stdin already exist.
       void node.done.then(outcome => { if (!nodeObservation(outcome)) reject(); }, reject);
       if (sealed) stopKnown();
@@ -159,16 +163,49 @@ export function __privacyBuildResult(value,observations) {
   if(observations.state.cancelled||value.cancelled||value.timedOut||value.exitCode===130)return 'CANCELLED';
   return !value.unknownOutput&&__privacyBuildInfrastructureEligible(value,observations)?'INCOMPLETE_PRIVACY':'INCOMPLETO';
 }
+// PUBLIC has its own observations: never alias PF02 infrastructure or certify full C3.
+export function __privacyPublicNodeObserved(outcome) {
+  return outcome?.transportVerified===true&&outcome.publicSequenceObserved===true;
+}
+export function __privacyPublicSequenceCandidate({summary,setupOutcome,exit,brokerReady,stdinFinished,stdinClosed}) {
+  let node;
+  try { node=privacyPublicEnd(setupOutcome?.summary); } catch { return false; }
+  return !!(summaryShape(summary,'privacy-browser-public-auth-mail')&&summary.publicSequenceObserved
+    &&summary.tests===1&&summary.failed===0&&summary.skipped===0&&summary.complete&&summary.resourcesClosed&&summary.captureSafe
+    &&!summary.cancelled&&summary.failureCode==='NONE'&&summary.cases.PF03==='PASS'
+    &&summary.privacyPublic.publicSequenceObserved&&['peerEof','brokerClosed','backendClosed'].every(key=>summary.privacyPublic[key]===true)
+    &&setupOutcome?.passed===false&&setupOutcome.controlPassed===false&&setupOutcome.privacyVerified===false
+    &&__privacyPublicNodeObserved(setupOutcome)&&node.publicSequenceObserved===true
+    &&setupOutcome.exit?.code===0&&setupOutcome.exit.signal===null&&exit?.code===0&&exit.signal===null
+    &&brokerReady&&stdinFinished&&stdinClosed);
+}
+export function __privacyPublicSequenceEligible(value,{candidate,state,setupParent}) {
+  return !!(candidate&&!state.cancelled&&!setupParent.failed&&!value.cancelled&&!value.nativeFailure&&!value.timedOut&&!value.unknownOutput
+    &&value.cleanup?.verified===true&&value.direct?.registeredResourcesClosed===true&&value.dockerCleanup?.verified===true
+    &&value.publicSourcesVerified===true&&value.stable===true&&value.reservation?.removalVerified===true&&value.reservation.fdClosed===true
+    &&Array.isArray(value.reportFailures)&&value.reportFailures.length===0);
+}
+export function __reconcilePrivacyPublicSequence(value,observations,code) {
+  value.publicSequenceObserved=value.publicSequenceObserved===true&&code===1&&value.exitCode===1
+    &&__privacyPublicSequenceEligible(value,observations);
+  value.passed=false;value.controlPassed=false;value.c3='INCOMPLETE';
+  if(value.privacy)value.privacy.verified=false;
+  return value.publicSequenceObserved;
+}
+export function __privacyPublicResult(value,observations) {
+  if(observations.state.cancelled||value.cancelled||value.timedOut||value.exitCode===130)return 'CANCELLED';
+  return value.publicSequenceObserved===true&&__privacyPublicSequenceEligible(value,observations)?'INCOMPLETE_PRIVACY':'INCOMPLETO';
+}
 export function summaryShape(value, selector) {
-  const build=selector==='privacy-browser-build-register-control',setup = selector === 'privacy-browser-auth-mail'||build, privacy = selector === 'privacy-browser-ready-control';
+  const publicFlow=selector==='privacy-browser-public-auth-mail',build=selector==='privacy-browser-build-register-control',setup = selector === 'privacy-browser-auth-mail'||build, privacy = selector === 'privacy-browser-ready-control';
   const fields = ('schema selector tests failed skipped complete resourcesClosed captureSafe cancelled stage expectedStatus observedStatus failureCode failureLine failureCategory failureType failureBean cases passed'
-    + (build ? ' scope controlPassed result c3 javaInfrastructureObserved bootstrapStage privacyBuild' : setup ? ' scope controlPassed expectedIncomplete bootstrapStage privacySetup' : privacy ? ' scope privacyReady' : '')).split(' ').sort().join();
+    + (publicFlow ? ' scope caseId controlPassed result c3 publicSequenceObserved privacyPublic' : build ? ' scope controlPassed result c3 javaInfrastructureObserved bootstrapStage privacyBuild' : setup ? ' scope controlPassed expectedIncomplete bootstrapStage privacySetup' : privacy ? ' scope privacyReady' : '')).split(' ').sort().join();
   const stages = ['ADMISSION', 'MYSQL_FACTORY', 'MYSQL_START', 'SQL_IDENTITY', 'SMTP', 'SPRING_INITIALIZER', 'SPRING_START', 'READY', 'HTTP', 'ASSERTION'];
   const ids = businessNativeSelections[selector]?.ids;
   return !!ids && value && Object.keys(value).sort().join() === fields && value.schema === 1 && value.selector === selector
     && ['tests', 'failed', 'skipped'].every(key => Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 64)
     && ['complete', 'resourcesClosed', 'captureSafe', 'cancelled', 'passed'].every(key => typeof value[key] === 'boolean')
-    && (setup ? value.stage === 'FLOW_NOT_IMPLEMENTED' && stages.includes(value.bootstrapStage) : stages.includes(value.stage))
+    && (publicFlow ? value.stage==='PUBLIC_AUTH_MAIL' : setup ? value.stage === 'FLOW_NOT_IMPLEMENTED' && stages.includes(value.bootstrapStage) : stages.includes(value.stage))
     && ['expectedStatus', 'observedStatus'].every(key => value[key] === 0 || Number.isInteger(value[key]) && value[key] >= 100 && value[key] <= 599)
     && /^(NONE|UNCLASSIFIED|UNRESOLVED_PLACEHOLDER|MISSING_(?:DataSourceProperties|JpaProperties|EntityManagerFactory|JavaMailSender|Clock)|BUSINESS_ASSERTION_FAILED|LOGBACK_INSTALL_INCOMPLETE|BUSINESS_BOOTSTRAP_CAPTURE_INCOMPLETE|BUSINESS_SPRING_ADMISSION_REJECTED|BUSINESS_BEAN_ADMISSION_REJECTED|CRM_SCHEMA_[A-Za-z0-9_.-]{1,120})$/.test(value.failureCode)
     && ['NONE', 'BeanCreationException', 'NoSuchBeanDefinitionException', 'UnsatisfiedDependencyException', 'BeanDefinitionOverrideException', 'ConfigurationPropertiesBindException', 'BindException', 'IllegalStateException', 'IllegalArgumentException', 'PersistenceException', 'AnnotationException', 'MappingException', 'SchemaManagementException', 'FlywayException', 'SQLException', 'ClassNotFoundException'].includes(value.failureType)
@@ -176,6 +213,12 @@ export function summaryShape(value, selector) {
     && Number.isInteger(value.failureLine) && value.failureLine >= 0 && value.failureLine <= 10000
     && Number.isInteger(value.failureCategory) && value.failureCategory >= 0 && value.failureCategory <= 3
     && value.cases && Object.keys(value.cases).join() === ids.join() && Object.values(value.cases).every(status => ['PASS', 'FAIL', 'MISSING'].includes(status))
+    && (!publicFlow || value.scope==='OWNED_PUBLIC_AUTH_MAIL_PARTIAL'&&value.caseId==='AUTH_MAIL'&&value.passed===false&&value.controlPassed===false
+      &&value.result==='INCOMPLETE_PRIVACY'&&value.c3==='INCOMPLETE'&&typeof value.publicSequenceObserved==='boolean'&&value.privacyPublic
+      &&Object.keys(value.privacyPublic).sort().join()==='backendClosed,brokerClosed,c3,caseId,controlPassed,helperHttp,passed,peerEof,publicSequenceObserved,result,schema,scope,stage'
+      &&['schema','scope','caseId','stage','result','c3','passed','controlPassed','publicSequenceObserved'].every(key=>value.privacyPublic[key]===value[key])
+      &&['peerEof','brokerClosed','backendClosed'].every(key=>typeof value.privacyPublic[key]==='boolean')
+      &&Number.isSafeInteger(value.privacyPublic.helperHttp)&&value.privacyPublic.helperHttp>=0&&value.privacyPublic.helperHttp<=2147483647)
     && (!build || value.scope==='BUILD_REGISTER_INFRA_NOT_AUTH_MAIL'&&value.passed===false&&value.controlPassed===false&&value.result==='INCOMPLETE_PRIVACY'&&value.c3==='INCOMPLETE'
       &&typeof value.javaInfrastructureObserved==='boolean'&&value.privacyBuild&&Object.keys(value.privacyBuild).sort().join()==='backendClosed,brokerClosed,functionalRegistrations,inputs,peerEof,phaseObserved,tokenRegistrations'
       &&Number.isInteger(value.privacyBuild.inputs)&&value.privacyBuild.inputs>=0&&value.privacyBuild.inputs<=3&&value.privacyBuild.tokenRegistrations===0&&value.privacyBuild.functionalRegistrations===0
@@ -277,6 +320,10 @@ export function runPrivacyBrowserSetup(javaHome, dockerOptions = {}) {
 export function runPrivacyBrowserBuildRegistration(javaHome,dockerOptions={}){
   return retainPrivacyBrowserLifetime(runPrivacyBrowserSelection(javaHome,'privacy-browser-build-register-control',dockerOptions));
 }
+/** Programmatic PF03 only. Adapter is loaded only on this path, never during legacy imports/tests. */
+export function runPrivacyBrowserPublicAuthMail(javaHome,dockerOptions={}) {
+  return retainPrivacyBrowserLifetime(runPrivacyBrowserSelection(javaHome,'privacy-browser-public-auth-mail',dockerOptions));
+}
 async function runPrivacyBrowserSelection(javaHome, selector, dockerOptions) {
   requireProcessEffectsActive();
   if (process.versions.node !== '24.14.1' || typeof javaHome !== 'string' || !path.isAbsolute(javaHome)) throw new Error('PRIVACY_READY_RUNTIME_REQUIRED');
@@ -324,8 +371,11 @@ async function runSelection(javaHome, selector, controls = null, release = async
   if (!Object.hasOwn(businessNativeSelections, selector)
       || selector.startsWith('business-') && !(controls?.passed && controls.stopRun && controls.restartStopRun)) throw new Error('BUSINESS_CONTROL_SELECTOR_REJECTED');
   const isBrowser=selector.startsWith('business-browser-');
+  const privacyPublic=selector==='privacy-browser-public-auth-mail';
+  // Parallel entry/adapter preparation must not become a prerequisite of PF00/PF01/PF02 imports.
+  const startPublic=privacyPublic?(await import('./qa-privacy-browser-public-child.mjs')).startPrivacyBrowserPublicChild:null;
   const privacyBuild=selector==='privacy-browser-build-register-control';
-  const privacySetup=selector==='privacy-browser-auth-mail'||privacyBuild;
+  const privacySetup=selector==='privacy-browser-auth-mail'||privacyBuild||privacyPublic;
   const privacyReady=selector==='privacy-browser-ready-control'||privacySetup;
   if(isBrowser!==businessBrowserCases.includes(browserCase))throw new Error('BUSINESS_BROWSER_SELECTION_REJECTED');
   const browserControl=selector==='business-browser-failure-control'?'FAILURE':selector==='business-browser-cancel-control'?'CANCEL':'NONE';
@@ -387,8 +437,8 @@ async function runSelection(javaHome, selector, controls = null, release = async
   let unknown=false,timedOut=false,cancelled=false;
   let browser=null,browserOutcome=null,brokerReady=null,setupNode=null,setupBootstrap=null,setupOutcome=null;
   const setupParent=privacySetup?__createPrivacySetupParent({controller,capability,argumentFile,state,selector,
-    startNode:()=>(privacyBuild?startPrivacyBrowserBuildChild:startPrivacyBrowserE2BChild)({controller,directory,env,run,operation:env.CRM_QA_BUSINESS_OPERATION,jvmCapability:capability}),
-    nodeObservation:outcome=>privacyBuild?outcome?.infrastructureObserved===true:outcome?.controlPassed===true,
+    startNode:deadlineEpoch=>(privacyPublic?startPublic:privacyBuild?startPrivacyBrowserBuildChild:startPrivacyBrowserE2BChild)({controller,directory,env,run,operation:env.CRM_QA_BUSINESS_OPERATION,jvmCapability:capability,...(privacyPublic?{deadlineEpoch}:{})}),
+    nodeObservation:outcome=>privacyPublic?__privacyPublicNodeObserved(outcome):privacyBuild?outcome?.infrastructureObserved===true:outcome?.controlPassed===true,
     changed:kind=>{if(kind==='timedOut')timedOut=true;else if(kind==='cancelled')cancelled=true;else unknown=true;},
     incident:phase=>console.error(`INCIDENCIA: privacy setup ${phase}; admissions sealed, independent cooperative closure only, no raw diagnostic.`),
   }):null;
@@ -545,11 +595,13 @@ async function runSelection(javaHome, selector, controls = null, release = async
     catch{rejectSetup();await setupParent.rollback();throw new Error('PRIVACY_SETUP_NODE_TERMINAL_UNKNOWN');}}
   const expectedCancellation = businessNativeSelections[selector].cancellation;
   const expectedOutcome = browserControl!=='NONE'?summary?.cancelled===false&&summary.passed===false&&summary.cases?.BF01==='FAIL'&&exit.code===1&&browserOutcomeAccepted(browserOutcome,browserControl):expectedCancellation ? summary?.cancelled === true && summary.passed === false && probeStopAccepted && exit.code === 130
+    : privacyPublic ? summary?.publicSequenceObserved===true&&summary.controlPassed===false&&summary.passed===false&&!summary.cancelled&&exit.code===0
     : privacyBuild ? summary?.javaInfrastructureObserved===true&&summary.controlPassed===false&&summary.passed===false&&!summary.cancelled&&exit.code===0
     : privacySetup ? summary?.controlPassed === true && summary.expectedIncomplete === true && summary.passed === false && !summary.cancelled && exit.code === 0
     : summary?.passed === true && !summary.cancelled && exit.code === 0;
   const raceComplete = businessNativeSelections[selector].ids.filter(id => id.startsWith('CA')).every(id => races.some(row => row.id === id));
-  const privacyReadyComplete = privacyBuild ? !!brokerReady&&stdinFinished&&stdinClosed&&setupOutcome?.infrastructureObserved===true&&summary?.privacyBuild?.inputs===3
+  const privacyReadyComplete = privacyPublic ? __privacyPublicSequenceCandidate({summary,setupOutcome,exit,brokerReady,stdinFinished,stdinClosed})
+    : privacyBuild ? !!brokerReady&&stdinFinished&&stdinClosed&&setupOutcome?.infrastructureObserved===true&&summary?.privacyBuild?.inputs===3
     &&summary.privacyBuild.tokenRegistrations===0&&summary.privacyBuild.functionalRegistrations===0&&['backendClosed','brokerClosed','peerEof','phaseObserved'].every(key=>summary.privacyBuild[key]===true)
     : privacySetup ? !!brokerReady && stdinFinished && stdinClosed && setupOutcome?.controlPassed === true && setupOutcome.transportVerified === true
     && summary?.privacySetup?.functionalRegistrations === 0 && ['backendClosed','brokerClosed','peerEof','setupObserved'].every(key=>summary.privacySetup[key]===true)
@@ -558,19 +610,22 @@ async function runSelection(javaHome, selector, controls = null, release = async
   const candidate = expectedOutcome && privacyReadyComplete && (!browser || browserOutcomeAccepted(browserOutcome,browserControl)) && raceComplete && !cancelled && !nativeFailure && summary.tests === businessNativeSelections[selector].ids.length && summary.failed === (browserControl==='NONE'?0:1) && summary.skipped === 0 && summary.complete
     && summary.resourcesClosed && summary.captureSafe
     && !exit.signal && !unknown && stderrBytes === 0 && buffer === '' && !timedOut;
-  const evidence = { schema: 1, run, selector, passed: false, result: candidate ? 'PASS' : 'INCOMPLETO', summary, exit,
+  const evidence = { schema: 1, run, selector, passed: false, result: privacyPublic?'INCOMPLETO':candidate ? 'PASS' : 'INCOMPLETO', summary, exit,
     unknownOutput: unknown || buffer !== '', stderrBytes, timedOut, nativeFailure, cancelled, stable: false, source: before, compiled: compiled.map(value => value.sha256),
-    scope: privacyBuild?'BUILD_REGISTER_INFRA_NOT_AUTH_MAIL':privacySetup?'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL':privacyReady?'PRIVACY_BACKEND_BROKER_READY_NOT_E2B':browserControl!=='NONE'?'BROWSER_'+browserControl+'_CONTROL_NOT_BUSINESS_PASS':expectedCancellation ? 'NATIVE_CONTROL_EXPECTED_CANCEL_NOT_BUSINESS_PASS' : selector,
+    scope: privacyPublic?'OWNED_PUBLIC_AUTH_MAIL_PARTIAL':privacyBuild?'BUILD_REGISTER_INFRA_NOT_AUTH_MAIL':privacySetup?'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL':privacyReady?'PRIVACY_BACKEND_BROKER_READY_NOT_E2B':browserControl!=='NONE'?'BROWSER_'+browserControl+'_CONTROL_NOT_BUSINESS_PASS':expectedCancellation ? 'NATIVE_CONTROL_EXPECTED_CANCEL_NOT_BUSINESS_PASS' : selector,
     expectedCancellation, nativeOriginalExitCode: exit.code, races,negativeDatabaseObservations,captureFailures,routes,browserCase,browser:browserOutcome,
     dockerRoute: { endpointKind: selection.kind, routeHost: selection.routeHost, socketOverride: selection.socketOverride ?? null, runnerId: runnerId ?? null },
     controls: controls ? { run: controls.run, sourceSha256: controls.source.sha256, passed: controls.passed, stopRun: controls.stopRun ?? null, restartStopRun: controls.restartStopRun ?? null } : null,
     admission: admission ? { tests: admission.tests, passed: admission.passed, scope: admission.scope } : null,
     ...(privacyReady ? { dependencyBindings } : {}), ...(privacySetup ? {setup:setupOutcome,controlPassed:false,expectedIncomplete:false} : {}),
-    ...(privacyBuild?{infrastructureVerified:false,infrastructureSourcesVerified:false,c3:'INCOMPLETE'}:{}) };
+    ...(privacyBuild?{infrastructureVerified:false,infrastructureSourcesVerified:false,c3:'INCOMPLETE'}:{}),
+    ...(privacyPublic?{caseId:'AUTH_MAIL',stage:'PUBLIC_AUTH_MAIL',publicSequenceObserved:false,publicSourcesVerified:false,c3:'INCOMPLETE',
+      publicHttp:{counts:setupOutcome?.summary?.counts??null,standbyProbes:setupOutcome?.summary?.standbyProbes??null,
+        indexProbeObserved:setupOutcome?.summary?.indexProbeObserved??false,helperJavaHttp:summary?.privacyPublic?.helperHttp??null,auxiliary:null}}:{}) };
   const report = await owned(path.join(directory, 'summary.json'));
   let reportIdentity;
   const finalize=privacySetup?setupParent.finalize:finalizeRun;
-  const code = await finalize({ manifest: evidence, state, originalExitCode: privacyBuild?1:candidate ? 0 : exit.code || 1,
+  const code = await finalize({ manifest: evidence, state, originalExitCode: privacyBuild||privacyPublic?1:candidate ? 0 : exit.code || 1,
     cleanup: async () => {
        if(privacySetup){await setupParent.disposeRoots();
           evidence.direct=controller.summary();
@@ -585,10 +640,16 @@ async function runSelection(javaHome, selector, controls = null, release = async
       evidence.stable = before.sha256 === after.sha256 && compiled.every((value, i) => value.sha256 === compiledAfter[i].sha256);
        if (!evidence.stable || !summary?.captureSafe || captureFailures.length || browser&&!browserOutcome?.summary?.captureSafe || unknown || stderrBytes || buffer) throw new Error('BUSINESS_EVIDENCE_INCOMPLETE');
        if(privacySetup){
-          if(!eof.stdout||!eof.stderr||!original.verified()||!(privacyBuild?setupOutcome?.infrastructureObserved:setupOutcome?.transportVerified))throw new Error('PRIVACY_SETUP_ORIGINAL_INCOMPLETE');
+           if(!eof.stdout||!eof.stderr||!original.verified()||!(privacyPublic?setupOutcome?.publicSequenceObserved:privacyBuild?setupOutcome?.infrastructureObserved:setupOutcome?.transportVerified))throw new Error('PRIVACY_SETUP_ORIGINAL_INCOMPLETE');
          const texts=['stdout','stderr'].map(channel=>original.text(channel));
          if(knownSecretVariants(setupBootstrap.nonce).some(value=>texts.some(text=>text.includes(value))))throw new Error('PRIVACY_SETUP_ORIGINAL_INCOMPLETE');
-       }
+        }
+        if(privacyPublic){
+          // The adapter observation must come from original Node capture/FD barriers; no matcher/seal is evaluated here.
+          if(!__privacyPublicSequenceCandidate({summary,setupOutcome,exit,brokerReady,stdinFinished,stdinClosed}))throw new Error('PRIVACY_PUBLIC_SOURCE_INCOMPLETE');
+          evidence.publicSourcesVerified=true;
+          return {verified:false,state:'INCOMPLETE',scope:'OWNED_PUBLIC_AUTH_MAIL_PARTIAL',reason:'PARTIAL_REGISTRY_NO_GLOBAL_SEAL',sourceComplete:false,kindsComplete:false};
+        }
        if(privacyBuild){evidence.infrastructureSourcesVerified=true;return {verified:false,state:'INCOMPLETE',scope:'NODE_C3',reason:'BROWSER_SOURCE_AND_TOKEN_KINDS_MISSING',sourceComplete:false,kindsComplete:false};}
        return { verified: true };
     }, release: privacyReady ? () => release(evidence) : release,
@@ -598,8 +659,10 @@ async function runSelection(javaHome, selector, controls = null, release = async
         && value.cleanup?.verified && value.dockerCleanup?.verified && value.privacy?.verified
          && (!privacyReady || value.reservation?.removalVerified === true && value.reservation.fdClosed === true);
          if(privacySetup){value.controlPassed=value.passed;value.expectedIncomplete=value.controlPassed;value.passed=false;value.result=value.controlPassed?'EXPECTED_INCOMPLETE':'INCOMPLETO';}
-          if(privacyBuild){value.infrastructureVerified=__privacyBuildInfrastructureEligible(value,{candidate,state,setupParent});
-            value.passed=false;value.controlPassed=false;value.expectedIncomplete=false;value.result=__privacyBuildResult(value,{candidate,state,setupParent});}
+           if(privacyBuild){value.infrastructureVerified=__privacyBuildInfrastructureEligible(value,{candidate,state,setupParent});
+             value.passed=false;value.controlPassed=false;value.expectedIncomplete=false;value.result=__privacyBuildResult(value,{candidate,state,setupParent});}
+          if(privacyPublic){value.publicSequenceObserved=__privacyPublicSequenceEligible(value,{candidate,state,setupParent});
+            value.passed=false;value.controlPassed=false;value.expectedIncomplete=false;value.result=__privacyPublicResult(value,{candidate,state,setupParent});}
       if (reportIdentity) {
         const current = await lstat(await owned(report));
         if (current.dev !== reportIdentity.dev || current.ino !== reportIdentity.ino) throw new Error('BUSINESS_REPORT_IDENTITY_CHANGED');
@@ -612,10 +675,11 @@ async function runSelection(javaHome, selector, controls = null, release = async
   });
    evidence.passed = evidence.passed && code === 0;
    if(privacySetup)evidence.controlPassed=evidence.controlPassed&&code===0;
-    if(privacyBuild){__reconcilePrivacyBuildInfrastructure(evidence,{candidate,state,setupParent},code);evidence.result=__privacyBuildResult(evidence,{candidate,state,setupParent});}
+     if(privacyBuild){__reconcilePrivacyBuildInfrastructure(evidence,{candidate,state,setupParent},code);evidence.result=__privacyBuildResult(evidence,{candidate,state,setupParent});}
+     if(privacyPublic){__reconcilePrivacyPublicSequence(evidence,{candidate,state,setupParent},code);evidence.result=__privacyPublicResult(evidence,{candidate,state,setupParent});}
    const buildResult=['INCOMPLETE_PRIVACY','INCOMPLETO','CANCELLED'].includes(evidence.result)?evidence.result:'INCOMPLETO';
-   console.log(`${privacySetup?'CRM-052':'CRM-054'} ${selector} result=${privacyBuild?buildResult:privacySetup&&evidence.controlPassed?'EXPECTED_INCOMPLETE':evidence.passed ? 'PASS' : 'FAIL_OR_INCOMPLETE'} tests=${summary?.tests ?? 0} failed=${summary?.failed ?? 0} stage=${summary?.stage ?? 'NO_SUMMARY'} cleanup=${!!evidence.cleanup?.verified && !!evidence.dockerCleanup?.verified}${privacyBuild?' infrastructureVerified='+evidence.infrastructureVerified:''} report=${path.relative(root, directory)}/summary.json`);
-   if (privacyBuild?!evidence.infrastructureVerified:!(privacySetup?evidence.controlPassed:evidence.passed)) console.error(`INCIDENCIA: native validation failed/incomplete; code=${summary?.failureCode ?? 'NONE'} type=${summary?.failureType ?? 'NONE'} bean=${summary?.failureBean ?? 'NONE'} line=${summary?.failureLine ?? 0} cases=${summary ? Object.entries(summary.cases).map(([id, value]) => `${id}:${value}`).join(',') : 'MISSING'}; no raw diagnostics forwarded.`);
+    console.log(`${privacySetup?'CRM-052':'CRM-054'} ${selector} result=${privacyBuild||privacyPublic?buildResult:privacySetup&&evidence.controlPassed?'EXPECTED_INCOMPLETE':evidence.passed ? 'PASS' : 'FAIL_OR_INCOMPLETE'} tests=${summary?.tests ?? 0} failed=${summary?.failed ?? 0} stage=${summary?.stage ?? 'NO_SUMMARY'} cleanup=${!!evidence.cleanup?.verified && !!evidence.dockerCleanup?.verified}${privacyPublic?' publicSequenceObserved='+evidence.publicSequenceObserved:privacyBuild?' infrastructureVerified='+evidence.infrastructureVerified:''} report=${path.relative(root, directory)}/summary.json`);
+    if (privacyPublic?!evidence.publicSequenceObserved:privacyBuild?!evidence.infrastructureVerified:!(privacySetup?evidence.controlPassed:evidence.passed)) console.error(`INCIDENCIA: native validation failed/incomplete; code=${summary?.failureCode ?? 'NONE'} type=${summary?.failureType ?? 'NONE'} bean=${summary?.failureBean ?? 'NONE'} line=${summary?.failureLine ?? 0} cases=${summary ? Object.entries(summary.cases).map(([id, value]) => `${id}:${value}`).join(',') : 'MISSING'}; no raw diagnostics forwarded.`);
   return evidence;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {

@@ -9,6 +9,7 @@ import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 
 const sourceState = PrivacyBrowserCapture.prototype.captureSummary;
 const secretState = PrivacyBrowserCapture.prototype.secretSummary;
+const inspectPublic = PrivacyBrowserCapture.prototype.inspectPublicCapture;
 const fixed = new Set(['AUTH_MAIL_STOPPED','AUTH_MAIL_HTTP','AUTH_MAIL_STATUS','AUTH_MAIL_BROKER','AUTH_MAIL_REGISTRATION',
   'AUTH_MAIL_DENIAL','AUTH_MAIL_MAIL','AUTH_MAIL_LINK','AUTH_MAIL_INVALID','AUTH_MAIL_DETACH','PRIVACY_PUBLIC_BRIDGE_REJECTED',
   'PRIVACY_PUBLIC_OWNER_ADMISSION','PRIVACY_PUBLIC_OWNER_STOPPED']);
@@ -41,7 +42,7 @@ export function __openPreparedPrivacyBrowserPublicOwner(options, adapters) {
 function open(options, dep, prepared=false) {
   let cfg, app, files, browser, capture, bridge, claim, browserMethods, closing=false, closed=false;
   let filesCreating=false, browserCreating=false, closeRequested=false, browserJoined=false, artifactsObserved=false, artifactSafe=false;
-  let code='OK', cleanupCode=null, sequenceObserved=false, captureSourceComplete=false, registrations=0, counts=null, fullClose, closeView, browserBarrier, filesJoined=false;
+  let code='OK', cleanupCode=null, sequenceObserved=false, captureSourceComplete=false, registrations=0, counts=null, fullClose, closeView, browserBarrier, filesJoined=false, publicOriginalCheck;
   const unknown = new Promise(()=>{}); // Unreturned creators retain the capability/barrier, never manufacture NOT_CREATED.
   const fail = value => { if(code==='OK')code=value; };
   const active = () => {
@@ -110,6 +111,7 @@ function open(options, dep, prepared=false) {
   const ready=Promise.resolve().then(async()=>{
     try {
       cfg=fields(options,['application','channel','binding','originals','actorDir','browserConfig','stopGate',...(prepared?['session']:[])]);
+      if(cfg.originals&&!types.isProxy(cfg.originals))publicOriginalCheck=Object.getOwnPropertyDescriptor(cfg.originals,'checkPublicRegistry')?.value;
       const bindingReference=cfg.binding;
       cfg.binding=Object.freeze(fields(cfg.binding,['run','resource','operation','session','nonce']));
       if(typeof cfg.stopGate!=='function')throw error('PRIVACY_PUBLIC_OWNER_ADMISSION');gate();
@@ -165,6 +167,19 @@ function open(options, dep, prepared=false) {
       try{await Promise.race([full,new Promise(resolve=>{timer=setTimeout(()=>{fail('PRIVACY_PUBLIC_OWNER_CLOSE_TIMEOUT');resolve();},15000);})]);}
       finally{clearTimeout(timer);}return summary();})();
   };
+  const checkPublicOriginals=()=>{
+    try{
+      if(code!=='OK'||!closed||!browserJoined||!filesJoined||!captureSourceComplete||!artifactsObserved||!artifactSafe
+        ||!capture||types.isProxy(capture)||Object.getPrototypeOf(capture)!==PrivacyBrowserCapture.prototype
+        ||typeof inspectPublic!=='function'||Object.getOwnPropertyDescriptor(PrivacyBrowserCapture.prototype,'inspectPublicCapture')?.value!==inspectPublic
+        ||Object.hasOwn(capture,'inspectPublicCapture')||typeof publicOriginalCheck!=='function')throw error('PRIVACY_PUBLIC_OWNER_SOURCE');
+      const observed=Reflect.apply(inspectPublic,capture,[]);
+      if(observed.scope!=='PUBLIC_THREE_KINDS_ONLY'||observed.state!=='NOMATCH'||observed.sourceComplete!==true
+        ||observed.complete!==false||observed.c3!=='INCOMPLETE'
+        ||Reflect.apply(publicOriginalCheck,cfg.originals,[capture])!==true)throw error('PRIVACY_PUBLIC_OWNER_SOURCE');
+      return true;
+    }catch{fail('PRIVACY_PUBLIC_OWNER_SOURCE');return false;}
+  };
   const capability={};Object.defineProperties(capability,{ready:{value:ready},close:{value:close},
-    awaitClosed:{value:startClose},summary:{value:summary}});return Object.freeze(capability);
+    awaitClosed:{value:startClose},summary:{value:summary},checkPublicOriginals:{value:checkPublicOriginals}});return Object.freeze(capability);
 }

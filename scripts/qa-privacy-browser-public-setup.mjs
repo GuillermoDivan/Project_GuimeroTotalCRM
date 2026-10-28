@@ -20,14 +20,15 @@ export function createPrivacyBrowserPublicSetup(options){return open(options,nat
 /** Explicit FAKE dependencies only; never selected through CLI/env/IPC/config. */
 export function __createPrivacyBrowserPublicSetup(options,dependencies){return open(options,exact(dependencies,Object.keys(native)));}
 function open(options,dep){
-  const cfg=exact(options,['runId','operation','nodeResource','jvmResource','receiver','wire','originals','browserConfig','actorId','deadlineEpoch']);
+  const cfg=exact(options,['runId','operation','nodeResource','jvmResource','receiver','wire','originals','browserConfig','actorId','deadlineEpoch','admitEntry']);
   need(typeof cfg.runId==='string'&&/^\d{17}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(cfg.runId)
     &&[cfg.operation,cfg.nodeResource,cfg.jvmResource,cfg.actorId].every(uuid)&&cfg.nodeResource!==cfg.jvmResource);
   need(typeof cfg.originals?.healthy==='function'&&typeof cfg.originals?.startBuilder==='function');
   need(['send','next','healthy'].every(key=>typeof cfg.wire?.[key]==='function')
-    &&['bootstrapAllowed','stopped'].every(key=>typeof cfg.receiver?.[key]==='function')&&Object.values(dep).every(value=>typeof value==='function'));
+    &&['bootstrapAllowed','stopped'].every(key=>typeof cfg.receiver?.[key]==='function')&&typeof cfg.admitEntry==='function'&&Object.values(dep).every(value=>typeof value==='function'));
+  need(Number.isSafeInteger(cfg.deadlineEpoch));
   const start=dep.now(),remaining=cfg.deadlineEpoch-dep.epoch();
-  need(Number.isSafeInteger(cfg.deadlineEpoch)&&remaining>0&&remaining<=600000);const deadline=start+Math.min(remaining,600000);
+  need(remaining>0&&remaining<=600000);const deadline=start+Math.min(remaining,600000);
   const nonce=randomBytes(32).toString('base64url'),probes=new Set(),unknown=new Promise(()=>{});
   let signalStop;const stopSignal=new Promise(resolve=>{signalStop=resolve;});
   let app,channel,owner,session,appFns,channelFns,ownerFns,watcher,apiOrigin,binding,incomingPeer;
@@ -35,7 +36,9 @@ function open(options,dep){
   let appJoined=false,browserJoined=false,channelJoined=false,indexProbeObserved=false,code='OK',closeWork,standby=0;
   let settleWork;const workSettlement=new Promise(resolve=>{settleWork=resolve;});
   const fail=value=>{if(code==='OK')code=value;};
-  const active=()=>{if(stopping||code!=='OK')return false;try{if(dep.now()<deadline&&cfg.originals.healthy()===true&&cfg.wire.healthy()===true)return true;}catch{}
+  const admitted=()=>{try{if(cfg.admitEntry()===true&&dep.now()<deadline)return true;}catch{}
+    fail('PRIVACY_PUBLIC_SETUP_STOPPED');return false;};
+  const active=()=>{if(stopping||code!=='OK')return false;try{if(admitted()&&cfg.originals.healthy()===true&&cfg.wire.healthy()===true)return true;}catch{}
     fail('PRIVACY_PUBLIC_SETUP_STOPPED');return false;};
   const gate=async()=>{need(active());const allowed=await cfg.receiver.bootstrapAllowed();need(active()&&allowed===true);
     const stopped=await cfg.receiver.stopped();if(stopped!==false)fail('PRIVACY_PUBLIC_SETUP_STOPPED');need(active()&&stopped===false);return true;};
@@ -90,7 +93,7 @@ function open(options,dep){
     const actorDir=path.join(proof.actorParent(),'actor-'+cfg.actorId);await gate();need(active());ownerCreating=true;
     owner=dep.openOwner({application:app,channel,binding,session,originals:cfg.originals,actorDir,browserConfig:cfg.browserConfig,stopGate:active});
     if(types.isPromise(owner)){const pending=owner;owner=undefined;owner=await pending;}
-    ownerFns=retain(owner,['close','awaitClosed','summary']);ownerCreating=false;await step(()=>owner.ready);
+    ownerFns=retain(owner,['close','awaitClosed','summary','checkPublicOriginals']);ownerCreating=false;await step(()=>owner.ready);
     await step(()=>call(owner,ownerFns,'awaitClosed'));browserJoined=true;const observed=call(owner,ownerFns,'summary');
     need(observed.closed===true&&observed.code==='OK'&&observed.sequenceObserved===true&&observed.captureSourceComplete===true&&observed.artifactSafe===true);
     await gate();await call(app,appFns,'close');await call(app,appFns,'awaitClosed');appJoined=true;const a=call(app,appFns,'summary');need(a.closed===true&&a.code==='OK');
@@ -98,6 +101,12 @@ function open(options,dep){
     need(c.code==='CLOSED_EARLY'&&c.socketClosed&&c.peerEnded&&c.writeFinished&&!c.hadError&&c.source?.ended===true
       &&c.source.failed===false&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead);protocolEnded=true;
   }catch{fail('PRIVACY_PUBLIC_SETUP_FAILED');}finally{workFinished=true;settleWork();await close();}return summary();})();
+  const checkPublicOriginals=()=>{try{need(code==='OK'&&admitted()&&closed&&protocolEnded&&appJoined&&browserJoined&&channelJoined&&ownerFns);
+      const c=channelFns?call(channel,channelFns,'summary'):null;
+      need(c?.socketClosed===true&&c.peerEnded===true&&c.writeFinished===true&&!c.hadError&&c.source?.ended===true&&c.source.failed===false
+        &&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead&&cfg.originals.healthy()===true);
+      need(call(owner,ownerFns,'checkPublicOriginals')===true);need(admitted());return true;
+    }catch{fail('PRIVACY_PUBLIC_SETUP_FAILED');return false;}};
   void done.catch(()=>{});const capability={};Object.defineProperties(capability,{ready:{value:ready},done:{value:done},close:{value:close},
-    awaitClosed:{value:close},summary:{value:summary},nonceRef:{value:()=>nonce}});return Object.freeze(capability);
+    awaitClosed:{value:close},summary:{value:summary},nonceRef:{value:()=>nonce},checkPublicOriginals:{value:checkPublicOriginals}});return Object.freeze(capability);
 }
