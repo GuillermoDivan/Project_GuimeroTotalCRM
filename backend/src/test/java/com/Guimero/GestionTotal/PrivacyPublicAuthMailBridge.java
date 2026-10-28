@@ -17,19 +17,58 @@ final class PrivacyPublicAuthMailBridge {
         String confirmation() throws Exception;
         Map<String,Map<String,List<String>>> graph() throws Exception;
         void noPendingMail() throws Exception;
+        default LoopbackSmtpFixture.Observation mailObservation() throws Exception { throw new IllegalStateException("PRIVACY_PUBLIC_BRIDGE_REJECTED"); }
+        default void validTokenUnconsumed() throws Exception { throw new IllegalStateException("PRIVACY_PUBLIC_BRIDGE_REJECTED"); }
     }
     static final class Oracle {
         private final Data data;
         private Map<String,Map<String,List<String>>> retained;
+        private Map<String,Map<String,List<String>>> beforeInvalidGraph;
+        private LoopbackSmtpFixture.Observation beforeInvalidMail;
+        private boolean mailConsumed,invalidAttempted,invalidChecked,invalidFailed;
         Oracle(Data data) { this.data=Objects.requireNonNull(data); }
         private void state(boolean confirmed) throws Exception {
+            require(!invalidFailed);
             data.active(); require((confirmed?"USER:1:1":"USER:1:0").equals(data.userState())); data.active();
             require("1".equals(data.tokenCount(confirmed))); data.active();
         }
         void pending() throws Exception { state(false); }
-        String mail() throws Exception { data.active();String token=data.confirmation();data.active();return token; }
+        String mail() throws Exception { require(!invalidFailed&&!mailConsumed);data.active();String token=data.confirmation();data.active();
+            require(token!=null&&token.matches("[A-Za-z0-9_-]{32,256}"));mailConsumed=true;return token; }
+        private static void completeMail(LoopbackSmtpFixture.Observation mail) {
+            require(mail!=null&&mail.dataAttempts()==1&&mail.queued()==0&&!mail.failed()&&!mail.closed()
+                    &&!mail.dataPending()&&!mail.framingPending()&&mail.last()!=null&&mail.last()==mail.consumed()
+                    &&mail.last().status()==LoopbackSmtpFixture.Status.ACCEPTED&&mail.last().payload()!=null&&!mail.last().payload().isEmpty());
+        }
+        private LoopbackSmtpFixture.Observation observeMail() throws Exception {
+            data.active();var mail=data.mailObservation();data.active();completeMail(mail);return mail;
+        }
+        private static boolean sameMail(LoopbackSmtpFixture.Observation a,LoopbackSmtpFixture.Observation b) {
+            return a.equals(b)&&a.last()==b.last()&&a.consumed()==b.consumed();
+        }
+        private void pendingValidToken() throws Exception {
+            state(false);data.active();data.validTokenUnconsumed();data.active();
+        }
+        /** Future UI seam only: no dispatch/frame invokes this checkpoint in the current positive contract. */
+        void beforeInvalid() throws Exception {
+            try {
+                require(!invalidFailed&&!invalidAttempted&&mailConsumed&&retained==null);invalidAttempted=true;
+                pendingValidToken();var first=observeMail();data.active();var graph=freeze(data.graph());data.active();
+                var last=observeMail();require(sameMail(first,last));pendingValidToken();
+                beforeInvalidGraph=graph;beforeInvalidMail=last;data.active();
+            }catch(Exception failure){invalidFailed=true;throw new IllegalStateException("PRIVACY_PUBLIC_BRIDGE_REJECTED");}
+        }
+        /** Net invariance of six tables and the published SMTP source; not a claim of zero transient DML. */
+        void invalidUnchanged() throws Exception {
+            try {
+                require(!invalidFailed&&beforeInvalidGraph!=null&&!invalidChecked&&retained==null);
+                pendingValidToken();var first=observeMail();require(sameMail(beforeInvalidMail,first));
+                data.active();var graph=freeze(data.graph());data.active();require(beforeInvalidGraph.equals(graph));
+                var last=observeMail();require(sameMail(beforeInvalidMail,last));pendingValidToken();data.active();invalidChecked=true;
+            }catch(Exception failure){invalidFailed=true;throw new IllegalStateException("PRIVACY_PUBLIC_BRIDGE_REJECTED");}
+        }
         void confirmed() throws Exception {
-            state(true);data.active();var graph=data.graph();data.active();retained=freeze(graph);data.active();
+            require(!invalidAttempted||invalidChecked);state(true);data.active();var graph=data.graph();data.active();retained=freeze(graph);data.active();
         }
         void idempotent() throws Exception {
             require(retained!=null);state(true);data.active();var fresh=data.graph();data.active();
@@ -50,6 +89,7 @@ final class PrivacyPublicAuthMailBridge {
                 &&binding.operation().equals(owner.ids.operation().toString()));};
         active.check();require(f.privacyFrontendMatches(origin));active.check();var account=f.account();active.check();
         var data=new Data() {
+            private String assignedHash;
             public void active() throws Exception { active.check(); }
             public String userState() throws Exception {active();return f.scalar("SELECT CONCAT(role,':',CAST(enabled AS UNSIGNED),':',CAST(emailVerified AS UNSIGNED)) FROM usuarios WHERE email=?",account.email());}
             public String tokenCount(boolean consumed) throws Exception {
@@ -58,9 +98,15 @@ final class PrivacyPublicAuthMailBridge {
                 return consumed?f.scalar("SELECT COUNT(*) FROM email_verification_tokens t JOIN usuarios u ON u.id=t.user_id WHERE u.email=? AND t.consumedAt IS NOT NULL",account.email())
                         :f.scalar("SELECT COUNT(*) FROM email_verification_tokens t JOIN usuarios u ON u.id=t.user_id WHERE u.email=? AND t.consumedAt IS NULL",account.email());
             }
-            public String confirmation() throws Exception {active();return f.confirmation(account);}
+            public String confirmation() throws Exception {active();String token=f.confirmation(account);active();
+                assignedHash=java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));active();return token;}
             public Map<String,Map<String,List<String>>> graph() throws Exception {active();return f.graph();}
             public void noPendingMail() throws Exception {active();f.noPendingMail();}
+            public LoopbackSmtpFixture.Observation mailObservation() throws Exception {active();return f.privacyMailObservation();}
+            public void validTokenUnconsumed() throws Exception {active();require(assignedHash!=null);
+                require("1".equals(f.scalar("SELECT COUNT(*) FROM email_verification_tokens t JOIN usuarios u ON u.id=t.user_id WHERE u.email=? AND t.tokenHash=? AND t.consumedAt IS NULL",
+                        account.email(),assignedHash)));active();}
         };
         active.check();String apiOrigin=f.apiOrigin();active.check();
         return new PrivacyPublicAuthMailBridge(binding,owner.registry,f.registration(account),origin,apiOrigin,new Oracle(data),active,System::nanoTime,deadline);

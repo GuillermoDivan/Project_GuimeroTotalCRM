@@ -29,6 +29,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     final BusinessFixtureSession owner;
     private BusinessMysql mysql;
     private LoopbackSmtpFixture smtp;
+    private LoopbackSmtpFixture.Attempt privacyConfirmationAttempt;
     private final PrivacySmtpSlot<LoopbackSmtpFixture> privacySmtp = new PrivacySmtpSlot<>();
     private JavaMailSenderImpl sender;
     private ServletWebServerApplicationContext context;
@@ -341,6 +342,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         check(match.find()); String token = match.group(1); owner.registry.register(PrivacyCanaries.Kind.VERIFICATION, token);
         String hash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
         check(scalar("SELECT COUNT(*) FROM email_verification_tokens t JOIN usuarios u ON u.id=t.user_id WHERE u.email=? AND t.tokenHash=?", account.email(), hash).equals("1"));
+        if(privacyBrowser)privacyConfirmationAttempt=attempt; // Same accepted/To/hash-validated original, not another take or MIME copy.
         return token;
     }
     String scalar(String sql, String... args) throws Exception {
@@ -350,6 +352,10 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         }
     }
     void noPendingMail() { check(smtp.noPendingAttempts()); }
+    LoopbackSmtpFixture.Observation privacyMailObservation() throws Exception {
+        active();check(privacyBrowser&&smtp!=null&&privacyConfirmationAttempt!=null);
+        var observed=smtp.observation();active();check(observed.consumed()==privacyConfirmationAttempt);return observed;
+    }
     String apiOrigin() throws Exception { active();return "http://127.0.0.1:"+httpPort; }
     synchronized void registerBrowserBroker(AutoCloseable broker) throws Exception { active();check(browserBroker==null);browserBroker=Objects.requireNonNull(broker); }
     record ConcurrentCall(String method, String path, Object body, String access) { }

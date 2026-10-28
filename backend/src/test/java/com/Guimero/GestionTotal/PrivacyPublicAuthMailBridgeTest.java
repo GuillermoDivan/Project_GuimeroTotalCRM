@@ -21,15 +21,21 @@ class PrivacyPublicAuthMailBridgeTest {
     }
     static final class FakeData implements PrivacyPublicAuthMailBridge.Data {
         boolean alive=true,confirmed;int queries,graphs,mails,noMail;
+        long now;String stateOverride,tokenOverride;boolean assignedTokenPending=true;Runnable afterRead=()->{};
+        final LoopbackSmtpFixture.Attempt assigned=new LoopbackSmtpFixture.Attempt(LoopbackSmtpFixture.Status.ACCEPTED,"To: "+EMAIL+"\n\nprivate-normalized-MIME");
+        LoopbackSmtpFixture.Observation smtp;
+        int smtpReads;
         final Map<String,Map<String,List<String>>> graph=new LinkedHashMap<>();
         FakeData(){for(String table:List.of("usuarios","email_verification_tokens","empresas","clientes","tareas","mensajes_contacto"))graph.put(table,new LinkedHashMap<>());
             graph.get("usuarios").put("fixture-id",new ArrayList<>(Arrays.asList("fixture-value",null)));}
-        public void active(){need(alive);}
-        public String userState(){queries++;return confirmed?"USER:1:1":"USER:1:0";}
-        public String tokenCount(boolean consumed){queries++;return consumed==confirmed?"1":"0";}
-        public String confirmation(){mails++;return TOKEN;}
-        public Map<String,Map<String,List<String>>> graph(){graphs++;return graph;}
+        public void active(){if(!alive||now>=600_000_000_000L)throw new IllegalStateException("PRIVATE_FAKE_ACTIVITY");}
+        public String userState(){queries++;return stateOverride!=null?stateOverride:confirmed?"USER:1:1":"USER:1:0";}
+        public String tokenCount(boolean consumed){queries++;return tokenOverride!=null?tokenOverride:consumed==confirmed?"1":"0";}
+        public String confirmation(){mails++;smtp=new LoopbackSmtpFixture.Observation(1,assigned,assigned,0,false,false,false,false);return TOKEN;}
+        public Map<String,Map<String,List<String>>> graph(){graphs++;afterRead.run();return graph;}
         public void noPendingMail(){noMail++;}
+        public LoopbackSmtpFixture.Observation mailObservation(){smtpReads++;afterRead.run();return smtp;}
+        public void validTokenUnconsumed(){queries++;if(!assignedTokenPending||confirmed)throw new IllegalStateException("PRIVATE_FAKE_ASSIGNED_TOKEN_CHANGED");}
     }
     static final class Session {
         final FakeData data=new FakeData();long now;boolean active=true;
@@ -132,5 +138,141 @@ class PrivacyPublicAuthMailBridgeTest {
         var s=new Session();s.auth();reject(()->s.bridge.authenticate(JSON.valueToTree(base())));need(s.data.queries==0);
         var eof=new Session();var ack=eof.bridge.authenticate(JSON.valueToTree(base()));reject(()->eof.bridge.expectedEof(null));
         var output=new ByteArrayOutputStream();reject(()->eof.bridge.writeAck(output,ack));need(output.size()==0);
+    }
+
+    private static PrivacyPublicAuthMailBridge.Oracle oracle(FakeData data) throws Exception {
+        var oracle=new PrivacyPublicAuthMailBridge.Oracle(data);oracle.pending();oracle.mail();return oracle;
+    }
+    private static FakeData populated() {
+        var data=new FakeData();
+        for(var rows:data.graph.values())rows.put("private-id",new ArrayList<>(Arrays.asList("private-value",null,"00ff")));
+        return data;
+    }
+    @Test void invalidBaselineNominalRereadsSixTablesAndOriginalConsumedMailWithoutSecondTake() throws Exception {
+        var data=populated();var oracle=oracle(data);oracle.beforeInvalid();int graphs=data.graphs,reads=data.smtpReads;
+        oracle.invalidUnchanged();need(data.graphs==graphs+1&&data.smtpReads==reads+2&&data.mails==1);
+        need(data.smtp.consumed()==data.assigned&&data.smtp.last()==data.assigned);
+        need(data.graph.get("usuarios").get("private-id").get(1)==null&&data.graph.get("usuarios").get("private-id").get(2).equals("00ff"));
+    }
+    @Test void invalidBaselineDetectsEveryTableRowValueIdAddDeleteNullAndBinaryMutation() throws Exception {
+        for(String table:List.of("usuarios","email_verification_tokens","empresas","clientes","tareas","mensajes_contacto"))
+            for(String change:List.of("value","id","add","delete","null","binary")) {
+                var data=populated();var oracle=oracle(data);oracle.beforeInvalid();var rows=data.graph.get(table);
+                switch(change) {
+                    case "value" -> rows.get("private-id").set(0,"changed");
+                    case "id" -> rows.put("changed-id",rows.remove("private-id"));
+                    case "add" -> rows.put("extra-id",List.of("extra"));
+                    case "delete" -> rows.remove("private-id");
+                    case "null" -> rows.get("private-id").set(1,"not-null");
+                    case "binary" -> rows.get("private-id").set(2,"ff00");
+                }
+                reject(oracle::invalidUnchanged);
+            }
+    }
+    @Test void invalidBaselineDeepFreezeCannotBeRebasedByMutableAliasesOrAfterDrift() throws Exception {
+        var data=populated();var oracle=oracle(data);oracle.beforeInvalid();
+        var alias=data.graph.get("usuarios").get("private-id");alias.set(0,"mutated");reject(oracle::invalidUnchanged);
+        alias.set(0,"private-value");reject(oracle::invalidUnchanged);reject(oracle::beforeInvalid);reject(oracle::confirmed);
+    }
+    @Test void invalidBaselineRejectsRoleEnabledConfirmedAndTokenCountHashConsumedAtChanges() throws Exception {
+        for(String state:List.of("ADMIN:1:0","USER:0:0","USER:1:1")) {
+            var data=populated();var oracle=oracle(data);oracle.beforeInvalid();data.stateOverride=state;reject(oracle::invalidUnchanged);
+        }
+        for(String count:List.of("0","2")) {
+            var data=populated();var oracle=oracle(data);oracle.beforeInvalid();data.tokenOverride=count;reject(oracle::invalidUnchanged);
+        }
+        for(int column:List.of(0,1)) { // Fixed graph columns stand for tokenHash/consumedAt in this explicit SQL-data FAKE.
+            var data=populated();var oracle=oracle(data);oracle.beforeInvalid();
+            data.graph.get("email_verification_tokens").get("private-id").set(column,"changed-token-column");reject(oracle::invalidUnchanged);
+        }
+        for(boolean before:List.of(false,true)) {
+            var data=populated();var oracle=oracle(data);if(!before)oracle.beforeInvalid();data.assignedTokenPending=false;
+            reject(before?oracle::beforeInvalid:oracle::invalidUnchanged);
+        }
+    }
+    private static LoopbackSmtpFixture.Observation changedMail(FakeData data,String change) {
+        var original=data.smtp;var changed=new LoopbackSmtpFixture.Attempt(LoopbackSmtpFixture.Status.ACCEPTED,
+                change.equals("to")?"To: other@example.invalid\n\nprivate-normalized-MIME":"To: "+EMAIL+"\n\nchanged-MIME");
+        return new LoopbackSmtpFixture.Observation(change.equals("data")?2:1,
+                change.equals("status")?new LoopbackSmtpFixture.Attempt(LoopbackSmtpFixture.Status.REJECTED,data.assigned.payload())
+                        :Set.of("mime","to","last").contains(change)?changed:original.last(),
+                Set.of("mime","to","consumed").contains(change)?changed:original.consumed(),change.equals("queue")?1:0,
+                change.equals("failed"),change.equals("closed"),change.equals("pending"),change.equals("framing"));
+    }
+    @Test void invalidBaselineRejectsSmtpMimeToStatusNewDataEvenWhenQueueConsumedAndSourceHealthDrift() throws Exception {
+        for(String change:List.of("mime","to","status","data","queue","failed","closed","pending","framing","last","consumed")) {
+            var data=populated();var oracle=oracle(data);oracle.beforeInvalid();data.smtp=changedMail(data,change);reject(oracle::invalidUnchanged);
+        }
+    }
+    @Test void invalidBaselineRejectsIncompleteSourceBeforeBaselineAndCannotRecoverAfterIt() throws Exception {
+        for(String change:List.of("queue","failed","closed","pending","framing","status","data")) {
+            var data=populated();var oracle=oracle(data);var good=data.smtp;data.smtp=changedMail(data,change);reject(oracle::beforeInvalid);
+            data.smtp=good;reject(oracle::beforeInvalid);reject(oracle::invalidUnchanged);
+        }
+        for(int missing=0;missing<3;missing++) {
+            var data=populated();var oracle=oracle(data);
+            data.smtp=missing==0?null:new LoopbackSmtpFixture.Observation(1,missing==1?null:data.assigned,null,0,false,false,false,false);
+            reject(oracle::beforeInvalid);
+        }
+    }
+    @Test void invalidBaselineMissingRepeatedPreparationAndRepeatedComparisonAreStickyWithoutAnotherMail() throws Exception {
+        var noMail=new PrivacyPublicAuthMailBridge.Oracle(populated());reject(noMail::beforeInvalid);reject(noMail::mail);
+        var absent=oracle(populated());reject(absent::invalidUnchanged);reject(absent::beforeInvalid);
+        var data=populated();var repeated=oracle(data);repeated.beforeInvalid();reject(repeated::beforeInvalid);reject(repeated::invalidUnchanged);need(data.mails==1);
+        var once=oracle(populated());once.beforeInvalid();once.invalidUnchanged();reject(once::invalidUnchanged);
+        var skipped=populated();var noCheck=oracle(skipped);noCheck.beforeInvalid();skipped.confirmed=true;reject(noCheck::confirmed);
+        for(boolean comparison:List.of(false,true)) {
+            var partial=populated();var source=oracle(partial);if(comparison)source.beforeInvalid();partial.graph.remove("clientes");
+            reject(comparison?source::invalidUnchanged:source::beforeInvalid);
+        }
+    }
+    @Test void invalidBaselineStopAndExpiryBeforeOrAfterFreshReadsNeverRestoreNominal() throws Exception {
+        for(boolean expiry:List.of(false,true))for(boolean afterRead:List.of(false,true))for(boolean comparison:List.of(false,true)) {
+            var data=populated();var oracle=oracle(data);if(comparison)oracle.beforeInvalid();
+            Runnable stop=()->{if(expiry)data.now=600_000_000_000L;else data.alive=false;};
+            if(afterRead)data.afterRead=stop;else stop.run();
+            reject(comparison?oracle::invalidUnchanged:oracle::beforeInvalid);
+            data.alive=true;data.now=0;data.afterRead=()->{};reject(oracle::invalidUnchanged);reject(oracle::beforeInvalid);
+        }
+    }
+    @Test void invalidBaselineSmtpChangeDuringGraphReadIsDetectedByBracketedObservations() throws Exception {
+        for(boolean comparison:List.of(false,true)) {
+            var data=populated();var oracle=oracle(data);if(comparison)oracle.beforeInvalid();
+            int graphRead=data.graphs;data.afterRead=()->{if(data.graphs>graphRead)data.smtp=changedMail(data,"data");};
+            reject(comparison?oracle::invalidUnchanged:oracle::beforeInvalid);
+        }
+    }
+    @Test void invalidBaselineAndPostConfirmedSnapshotAreIndependentAndPositiveIdempotenceIsPreserved() throws Exception {
+        var data=populated();var oracle=oracle(data);oracle.beforeInvalid();oracle.invalidUnchanged();
+        data.confirmed=true;data.graph.get("usuarios").get("private-id").set(0,"confirmed");
+        data.graph.get("email_verification_tokens").get("private-id").set(1,"consumed");
+        oracle.confirmed();oracle.idempotent();need(data.mails==1&&data.noMail==1);
+        data.graph.get("usuarios").get("private-id").set(0,"later-drift");reject(oracle::idempotent);
+    }
+    @Test void invalidBaselineReadFailureIsSanitizedAndNeverRestoresTheBaseline() throws Exception {
+        var data=populated();var oracle=oracle(data);oracle.beforeInvalid();
+        data.afterRead=()->{throw new IllegalStateException(EMAIL+TOKEN);};reject(oracle::invalidUnchanged);
+        data.afterRead=()->{};reject(oracle::invalidUnchanged);reject(oracle::beforeInvalid);
+    }
+    /** Closed pure-only entry for this class; uses the existing fixed JUnit launcher and its safety listener. */
+    public static void main(String[] args) {
+        var output=System.out;var capture=new PrivacyCanaries.Capture(Set.of());
+        var outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);boolean safe=false;int expected=0;
+        try {
+            capture.installSystemStreams();need(args.length==0);
+            var methods=Arrays.stream(PrivacyPublicAuthMailBridgeTest.class.getDeclaredMethods())
+                    .filter(method->method.isAnnotationPresent(Test.class)).sorted(Comparator.comparing(java.lang.reflect.Method::getName)).toList();
+            expected=methods.size();need(expected>=11);
+            var selections=methods.stream().map(method->new PrivacyTestLauncher.Selection(method.getName(),
+                    PrivacyPublicAuthMailBridgeTest.class.getName(),method.getName())).toList();
+            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,
+                    org.junit.platform.launcher.LauncherSessionListener.class,boolean.class,Map.class);
+            execute.setAccessible(true);outcome=(PrivacyTestLauncher.Outcome)execute.invoke(null,selections,null,false,new LinkedHashMap<String,String>());
+        }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}
+        finally{try{capture.close();safe=capture.safeForPublication();}catch(Throwable failure){safe=false;}}
+        boolean passed=safe&&!outcome.rejected()&&!outcome.secondaryFailure()&&outcome.tests()==expected;
+        output.println("INVALID_ORACLE_PURE tests="+outcome.tests()+" expected="+expected+" failed="+outcome.failed()
+                +" skipped="+outcome.skipped()+" complete="+outcome.complete()+" captureSafe="+safe+" passed="+passed);
+        if(!passed)System.exit(1);
     }
 }
