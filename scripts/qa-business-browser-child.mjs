@@ -155,6 +155,37 @@ export function privacySetupBootstrap(value,expected){try{
   return privacyBootstrap(value,expected,'BOOTSTRAP_ONLY');
 }catch{throw new Error('PRIVACY_SETUP_MESSAGE');}}
 export function privacyBuildBootstrap(value,expected){return privacyBootstrap(value,expected,'BUILD_REGISTER_INPUTS');}
+/** PUBLIC-only contract. The parent supplies its retained deadline; a child cannot renew it.
+ * Parsing metadata does not grant FD/JVM/browser ownership or authorize a native launch. */
+export function privacyPublicBootstrap(value,expected){try{
+  const bound=setupData(expected,['run','operation','nodeResource','jvmResource','deadlineEpoch']);
+  const s=setupData(value,['schema','run','operation','nodeResource','jvmResource','caseId','stage','nonce','origin','deadlineEpoch']);
+  if(!Number.isSafeInteger(bound.deadlineEpoch)||bound.deadlineEpoch<1||s.deadlineEpoch!==bound.deadlineEpoch)throw new Error();
+  const {deadlineEpoch,...bootstrap}=s,{deadlineEpoch:ignored,...identities}=bound;
+  return Object.freeze({...privacyBootstrap(bootstrap,identities,'PUBLIC_AUTH_MAIL'),deadlineEpoch});
+}catch{throw new Error('PRIVACY_PUBLIC_MESSAGE');}}
+/** Closed projection only: three registered classes and a completed sequence are NOT C3/privacy PASS. */
+export function privacyPublicEnd(value){try{
+  const flags=['passed','controlPassed','privacyVerified','sequenceObserved','publicSequenceObserved','indexProbeObserved',
+    'appJoined','browserJoined','channelJoined','closed','appCreating','channelCreating','ownerCreating','channelEof','channelFinished',
+    'originalsVerified','fdClosed'];
+  const s=setupData(value,['schema','scope','caseId','stage','result','code','c3','standbyProbes','counts','helperJavaHttp',...flags]);
+  if(s.schema!==1||s.scope!=='OWNED_PUBLIC_AUTH_MAIL_PARTIAL'||s.caseId!=='AUTH_MAIL'||s.stage!=='PUBLIC_AUTH_MAIL'
+    ||s.c3!=='INCOMPLETE'||s.passed!==false||s.controlPassed!==false||s.privacyVerified!==false
+    ||!flags.every(key=>typeof s[key]==='boolean')||s.helperJavaHttp!==null
+    ||!Number.isInteger(s.standbyProbes)||s.standbyProbes<0||s.standbyProbes>1)throw new Error();
+  const codes=['OK','PRIVACY_PUBLIC_SETUP_STOPPED','PRIVACY_PUBLIC_SETUP_CLOSE','PRIVACY_PUBLIC_SETUP_BOOTSTRAP',
+    'PRIVACY_PUBLIC_SETUP_FAILED','PRIVACY_PUBLIC_ENTRY_ADMISSION','PRIVACY_PUBLIC_ENTRY_SOURCE','PRIVACY_PUBLIC_ENTRY_CLOSE'];
+  if(!codes.includes(s.code)||s.result!==(s.code==='OK'?'INCOMPLETE_PRIVACY':'INCOMPLETE'))throw new Error();
+  if(s.counts!==null){const counts=setupData(s.counts,['browser','options','responses','assertions','auxiliary']);
+    if(counts.auxiliary!==null||!['browser','options','responses','assertions'].every(key=>Number.isInteger(counts[key])&&counts[key]>=0&&counts[key]<=(key==='assertions'?3:100)))throw new Error();
+    s.counts=Object.freeze(counts);}
+  if(s.closed&&(s.appCreating||s.channelCreating||s.ownerCreating))throw new Error();
+  if(s.publicSequenceObserved&&!(s.code==='OK'&&s.sequenceObserved&&s.standbyProbes===1&&s.indexProbeObserved
+    &&s.appJoined&&s.browserJoined&&s.channelJoined&&s.closed&&s.channelEof&&s.channelFinished&&s.originalsVerified&&s.fdClosed
+    &&s.counts?.browser>=4&&s.counts.responses>=4&&s.counts.assertions===3))throw new Error();
+  return Object.freeze(s);
+}catch{throw new Error('PRIVACY_PUBLIC_MESSAGE');}}
 function privacyBootstrap(value,expected,stage){try{
   const bound=setupData(expected,['run','operation','nodeResource','jvmResource']);
   const s=setupData(value,['schema','run','operation','nodeResource','jvmResource','caseId','stage','nonce','origin']);
