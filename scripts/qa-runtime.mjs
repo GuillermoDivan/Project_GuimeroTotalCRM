@@ -376,7 +376,13 @@ export class Processes {
     return this.resources.stop(descriptor); // Private capability only; no ledger, PID discovery or caller-supplied native token.
   }
   nativeSafetySummary() { return this.#nativeResources.summary(); }
-  async disposeNativeSafety() { for (const capability of this.#nativeResources.capabilities()) await this.#nativeResources.dispose(capability); }
+  async disposeNativeSafety() {
+    const results = await Promise.allSettled(this.#nativeResources.capabilities().map(capability =>
+      Promise.resolve().then(() => this.#nativeResources.dispose(capability)))); // Start every sibling before joining uncertain disposal.
+    const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) throw new AggregateError(failures, 'Native safety disposal incomplete', { cause: failures[0] });
+  }
   async startSafetyDummy(kind, scenario, javaHome, onLine = () => {}) {
     // Explicit parent-authorized exception: CLOSED targets only. No free executable/main/classpath/args and no global unhold.
     if (!['node', 'java'].includes(kind) || !['normal', 'prebound', 'partial', 'invalid', 'exit', 'replacement', 'mismatch', 'startup-error', 'reader-error', 'hook-error', 'write-error', 'java-parent', 'java-parent-mismatch', 'java-parent-startup'].includes(scenario)) throw new Error('Unknown native safety dummy');
@@ -554,9 +560,8 @@ export class Processes {
     if (this.effects.paused()) return { verified: false, processAbsence: false, inventoryComplete: false,
       orderedPoolClose: 'NOT_CONFIRMED', forced: false, residue: [], detail: 'P0 cleanup suspended; no inspection or signal issued' };
     let stopWriteFailed = false;
-    for (const capability of this.resources.capabilities()) {
-      try { await this.cooperativeStop(capability); } catch { stopWriteFailed = true; }
-    }
+    const stopRequests = this.resources.capabilities().map(capability => Promise.resolve().then(() => this.cooperativeStop(capability))
+      .catch(() => { stopWriteFailed = true; })); // Initiate ALL siblings before joining any uncertain STOP.
     // No process signal: cooperative receivers close only resources they created.
     const deadline = Date.now() + 15000;
     while (this.children.size && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200));
@@ -566,9 +571,12 @@ export class Processes {
     const processAbsence = scoped.registeredResourcesClosed; // Registered scope ONLY, never a global polling assertion.
     const inventoryComplete = this.identityInventoryComplete;
     const pools = this.poolEvidence();
-    for (const capability of this.resources.capabilities()) {
-      try { await this.resources.dispose(capability); } catch { stopWriteFailed = true; }
-    }
+    const disposeRequests = this.resources.capabilities().map(capability => Promise.resolve().then(() => this.resources.dispose(capability))
+      .catch(() => { stopWriteFailed = true; })); // Eligible sibling disposal is independent of another resource's pending IO.
+    let cleanupTimer;
+    try { await Promise.race([Promise.all([...stopRequests, ...disposeRequests]), new Promise(resolve => {
+      cleanupTimer = setTimeout(() => { stopWriteFailed = true; resolve(); }, Math.max(0, deadline - Date.now()));
+    })]); } finally { clearTimeout(cleanupTimer); } // Observation only: retained operations/FDs remain UNKNOWN after expiry.
     let listenerCheck = 'NOT_APPLICABLE';
     if (this.listenerPorts?.length) {
       try { await (this.effects.listenerProbe ?? freePorts)(this.listenerPorts); listenerCheck = 'CLOSED'; } catch { listenerCheck = 'UNCONFIRMED'; }
