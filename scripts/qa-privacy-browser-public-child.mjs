@@ -238,7 +238,9 @@ function start(options, dep) {
     await done;
     if (creationUnknown()) await unknown;
     const row = bindingRow();
-    if (capability) need(row && (!attempted || row.verified === true && exited && closed && stdoutEof && stderrEof));
+    // Failed control/transport verification is not a live root. Keep every original physical barrier;
+    // the genuine shared owner still decides whether this exact capability/FD can be disposed.
+    if (capability) need(row && (!attempted || exited && closed && stdoutEof && stderrEof));
     // Known sibling observer closers are initiated together; neither disposes the parent's JVM capability.
     requestObserverCloses(); await Promise.all(observerSlots.map(slot => slot.closeWork));
     if (capability) await methods.dispose.call(controller, capability);

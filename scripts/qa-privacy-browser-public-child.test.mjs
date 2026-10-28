@@ -7,6 +7,8 @@ import { readFile } from 'node:fs/promises';
 import { DirectResources } from './qa-process-effects.mjs';
 import { root } from './qa-runtime.mjs';
 import { startPrivacyBrowserPublicChild, __startPrivacyBrowserPublicChild } from './qa-privacy-browser-public-child.mjs';
+import { __createPrivacySetupParent, __privacyPublicNodeObserved } from './qa-business-runtime.mjs';
+import { cancellationState } from './qa-finalizer.mjs';
 
 // Explicit FAKE spawn/FD/clock/receivers/receipt hash/actor UUID only. Genuine IPC, parsers and capture algorithms.
 // No real entry, app, Java, browser, SDK, SQL, SMTP, filesystem writes or process effects.
@@ -34,9 +36,9 @@ async function harness(settings = {}) {
   let now = 100, epoch = 1000000, spawned = 0, prepared = 0, observerClosed = 0, actorCalls = 0, scheduleWork;
   const files = new Map(), sent = [], observers = [], readerFds = [], launchArgs = [], hashFiles = [], ownedFiles = [];
   const controller = new DirectResources({ runId: run, paused: () => false, guard: async file => { await settings.prepareGate?.(file); }, openFile: async file => {
-    prepared++; const ino = BigInt(prepared), fd = { text: '', closed: false, stat: async () => ({ dev: 1n, ino, size: BigInt(Buffer.byteLength(fd.text)) }),
+    prepared++; const ino = BigInt(prepared), fd = { text: '', closed: false, closeCalls: 0, stat: async () => ({ dev: 1n, ino, size: BigInt(Buffer.byteLength(fd.text)) }),
       write: async (bytes, offset, length, position) => { fd.text = fd.text.slice(0, position) + bytes.subarray(offset, offset + length).toString(); return { bytesWritten: length }; },
-      sync: async () => {}, close: async () => { fd.closed = true; } }; files.set(file, fd); return fd;
+      sync: async () => {}, close: async () => { fd.closeCalls++; fd.closed = true; } }; files.set(file, fd); return fd;
   } });
   const directory = path.join(root, 'reports', 'privacy-browser', run);
   const jvmCapability = await controller.prepare(path.join(directory, 'public-jvm-control.ctl'));
@@ -48,6 +50,7 @@ async function harness(settings = {}) {
     sent.push(message);
     if (!init) {
       init = message;
+      if(settings.disconnectBeforeBound){callback();queueMicrotask(()=>original.disconnect());return;}
       const binding = controller.summary().resources.find(row => row.pid === original.pid);
       const fields = { CRM_QA_CONTROL_RESOURCE: binding.resourceId, CRM_QA_CONTROL_HASH: binding.controlHash };
       original.stdout.emit('data', Buffer.from(announcement(fields, settings.wrongPid ? 9999 : original.pid, 'BOUND') + '\n'));
@@ -89,7 +92,7 @@ async function harness(settings = {}) {
   const finish = (value = terminal(), flags = {}) => {
     if (!flags.noAck) original.stdout.emit('data', Buffer.from(announcement(nodeBinding(), original.pid, 'CLOSED') + '\n'));
     if (!flags.noTerminal) original.stdout.emit('data', Buffer.from('CRM_QA_PRIVACY_PUBLIC_END ' + JSON.stringify(value) + '\n'));
-    if (!flags.noEof) { original.stdout.emit('end'); original.stderr.emit('end'); }
+    if (!flags.noEof) { if(!flags.noStdoutEof)original.stdout.emit('end');if(!flags.noStderrEof)original.stderr.emit('end'); }
     if (!flags.noExit) original.emit('exit', flags.exitCode ?? 0, null);
     if (!flags.noClose) original.emit('close', flags.exitCode ?? 0, null);
   };
@@ -104,6 +107,31 @@ async function harness(settings = {}) {
 }
 const isRejected = value => assert.rejects(value, { message: 'PRIVACY_PUBLIC_CHILD_REJECTED' });
 async function admitted(settings) { const h = await harness(settings), cap = h.start(); await cap.ready; await h.bindJvm(); await cap.handoffPeer(h.peer(), h.jvmCapability); return { h, cap }; }
+
+test('PUBLIC failed pre-BOUND root disposes its physical Node control once without verifying transport or disposing borrowed JVM',async()=>{
+  const h=await harness({disconnectBeforeBound:true}),cap=h.start();await isRejected(cap.ready);
+  const nodeCap=h.controller.capabilities().find(value=>value!==h.jvmCapability),fd=h.files.get(h.controller.binding(nodeCap).CRM_QA_STOP_FILE);
+  let disposed=false;const disposing=cap.dispose().then(()=>{disposed=true;});void disposing.catch(()=>{});await tick();assert.equal(disposed,false);assert.equal(fd.closed,false);
+  h.finish(terminal(),{noAck:true,noTerminal:true,exitCode:1});const result=await cap.done;
+  assert.ok(!result.transportVerified&&!result.publicSequenceObserved&&!result.passed&&!result.controlPassed&&!result.privacyVerified);
+  const row=h.controller.summary().resources.find(value=>value.pid===h.original.pid);assert.ok(row.exited&&row.streamClosed&&!row.verified);
+  await disposing;await cap.dispose();assert.equal(fd.closed,true);assert.equal(fd.closeCalls,1);assert.equal(cap.summary().disposed,true);
+  assert.equal(h.counts().observerClosed,2);assert.equal(h.controller.summary().resources.find(value=>value.resourceId===h.controller.binding(h.jvmCapability).CRM_QA_CONTROL_RESOURCE).disposed,false);
+  assert.equal((await cap.done).publicSequenceObserved,false);await h.cleanupJvm();
+});
+test('PUBLIC parent rollback finishes and disarms only after failed Node original terminals and mandatory sibling dispositions',async()=>{
+  const h=await harness({disconnectBeforeBound:true}),signals=new EventEmitter(),state=cancellationState();let cap,argsClosed=0,disarmed=false,settled=false;
+  const parent=__createPrivacySetupParent({controller:h.controller,capability:h.jvmCapability,state,selector:'privacy-browser-public-auth-mail',
+    argumentFile:{close:async()=>{argsClosed++;}},startNode:deadlineEpoch=>(cap=h.start({deadlineEpoch})),nodeObservation:__privacyPublicNodeObserved,changed:()=>{},incident:()=>{}},
+    {signals,now:()=>1000000,monotonicNow:()=>100,setTimeout:()=>({fakeTimer:true}),clearTimeout:()=>{disarmed=true;}});
+  await assert.rejects(parent.prepareNode());const work=parent.rollback().then(()=>{settled=true;});await tick();
+  assert.equal(argsClosed,1);assert.equal(h.controller.summary().resources.find(value=>value.resourceId===h.controller.binding(h.jvmCapability).CRM_QA_CONTROL_RESOURCE).disposed,true);
+  assert.equal(settled,false);assert.equal(disarmed,false);assert.equal(signals.listenerCount('SIGINT'),1);
+  h.finish(terminal(),{noAck:true,noTerminal:true,exitCode:1});await work;
+  assert.equal(parent.failed,true);assert.equal(settled,true);assert.equal(disarmed,true);assert.equal(signals.listenerCount('SIGINT'),0);assert.equal(signals.listenerCount('SIGTERM'),0);
+  const nodeCap=h.controller.capabilities().find(value=>value!==h.jvmCapability),fd=h.files.get(h.controller.binding(nodeCap).CRM_QA_STOP_FILE);
+  assert.equal(fd.closed,true);assert.equal(fd.closeCalls,1);assert.equal((await cap.done).transportVerified,false);assert.equal((await cap.done).publicSequenceObserved,false);
+});
 
 test('PUBLIC adapter imports safely and exposes no CLI/runtime selector', async () => {
   assert.equal(typeof startPrivacyBrowserPublicChild, 'function');
@@ -239,7 +267,7 @@ test('PUBLIC bootstrap rejects profile/identity/deadline drift and wrong PID ori
     { bootstrap: { nonce: 'n'.repeat(32) } }, { bootstrap: { extra: true } }, { wrongPid: true }]) {
     const h = await harness(settings), cap = h.start(); await isRejected(cap.ready);
     h.finish(); const result = await cap.done; assert.equal(result.publicSequenceObserved, false);
-    if (settings.wrongPid) await isRejected(cap.dispose()); else await cap.dispose(); await h.cleanupJvm();
+    await cap.dispose();assert.equal((await cap.done).publicSequenceObserved,false);await h.cleanupJvm();
   }
 });
 test('PUBLIC exit0/C3 nominal alone never observes sequence; terminal required', async () => {
@@ -265,7 +293,7 @@ test('PUBLIC rejects nonce leaks, unknown output, malformed UTF8, stderr and dup
     assert.ok(!result.transportVerified && !result.publicSequenceObserved);
     const projected = JSON.stringify({ summary: cap.summary(), result });
     assert.ok(!projected.includes('PRIVATE') && !projected.includes('nnnn'));
-    if (variant === 'utf8') await isRejected(cap.dispose()); else await cap.dispose(); await h.cleanupJvm();
+    await cap.dispose();assert.equal((await cap.done).transportVerified,false);await h.cleanupJvm();
   }
 });
 test('PUBLIC UTF8 split is decoded by original capture; incomplete tail denies acceptance', async () => {
@@ -285,25 +313,27 @@ test('PUBLIC async process error cannot settle or dispose before actual physical
   let settled = false; void cap.done.then(() => { settled = true; }); await tick(); assert.equal(settled, false);
   assert.equal(h.counts().observerClosed, 2); h.finish();
   const result = await cap.done; assert.equal(result.transportVerified, false); assert.equal(result.publicSequenceObserved, false);
-  await isRejected(cap.dispose()); assert.equal(h.counts().observerClosed, 2); await h.cleanupJvm();
+  await cap.dispose(); assert.equal(h.counts().observerClosed, 2);assert.equal((await cap.done).transportVerified,false);await h.cleanupJvm();
 });
 test('PUBLIC exit+close+both EOF are independent physical barriers; FD stays held until each returns', async () => {
-  for (const missing of ['noExit', 'noClose', 'noEof']) {
+  for (const missing of ['noExit', 'noClose', 'noEof','noStdoutEof','noStderrEof']) {
     const { h, cap } = await admitted(); let settled = false;
-    void cap.done.then(() => { settled = true; }); h.finish(terminal(), { [missing]: true }); await tick();
+    void cap.done.then(() => { settled = true; });let disposed=false;const disposing=cap.dispose().then(()=>{disposed=true;});
+    h.finish(terminal(), { [missing]: true }); await tick();
     assert.equal(settled, false); assert.equal(h.counts().observerClosed, 0);
-    const row = h.controller.summary().resources.find(value => value.pid === h.original.pid); assert.equal(row.disposed, false);
+    const row = h.controller.summary().resources.find(value => value.pid === h.original.pid); assert.equal(row.disposed, false);assert.equal(disposed,false);
     if (missing === 'noExit') h.original.emit('exit', 0, null);
     if (missing === 'noClose') h.original.emit('close', 0, null);
     if (missing === 'noEof') { h.original.stdout.emit('end'); h.original.stderr.emit('end'); }
+    if (missing === 'noStdoutEof') h.original.stdout.emit('end');if(missing==='noStderrEof')h.original.stderr.emit('end');
     const result = await cap.done; assert.equal(result.publicSequenceObserved, missing === 'noExit' ? false : true);
-    await cap.dispose(); await h.cleanupJvm();
+    await disposing;await cap.dispose();await h.cleanupJvm();
   }
 });
-test('PUBLIC missing authentic CLOSED announcement retains FD and rejects disposal despite JSON fdClosed', async () => {
+test('PUBLIC missing authentic CLOSED announcement denies transport but permits owned physical disposal, never JSON acceptance', async () => {
   const { h, cap } = await admitted(); h.finish(terminal(), { noAck: true });
-  assert.equal((await cap.done).publicSequenceObserved, false); await isRejected(cap.dispose());
-  const row = h.controller.summary().resources.find(value => value.pid === h.original.pid); assert.equal(row.disposed, false);
+  assert.equal((await cap.done).publicSequenceObserved, false); await cap.dispose();
+  const row = h.controller.summary().resources.find(value => value.pid === h.original.pid); assert.equal(row.disposed, true);assert.equal(row.verified,false);
   assert.equal(h.counts().observerClosed, 2); await h.cleanupJvm();
 });
 test('PUBLIC disposal initiates both observer siblings despite one close rejection and retains control FD', async () => {
@@ -409,7 +439,9 @@ test('PUBLIC known root STOP and both observer closers start independently of pe
   const node = h.controller.summary().resources.find(row => row.pid === h.original.pid);
   assert.equal(node.phase, 'STOP_REQUESTED'); assert.equal(node.disposed, false);
   let doneSettled = false; void cap.done.then(() => { doneSettled = true; }); await tick(); assert.equal(doneSettled, false);
-  h.finish(); assert.equal((await cap.done).publicSequenceObserved, false); await isRejected(cap.dispose());
-  assert.equal(cap.summary().disposed, false); wait.resolve(); await tick();
+  h.finish(); assert.equal((await cap.done).publicSequenceObserved, false);
+  let disposed=false;const disposing=cap.dispose().then(()=>{disposed=true;});await tick();
+  assert.equal(disposed,false);assert.equal(cap.summary().disposed,false);wait.resolve();await disposing;
+  assert.equal(cap.summary().disposed,true);assert.equal((await cap.done).transportVerified,false);
   assert.equal(h.counts().observerClosed, 2); assert.ok(h.readerFds.every(fd => fd.closed)); await h.cleanupJvm();
 });

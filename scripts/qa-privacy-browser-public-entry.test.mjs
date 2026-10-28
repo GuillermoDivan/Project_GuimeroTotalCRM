@@ -5,7 +5,7 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { __runPrivacyBrowserPublicEntry } from './qa-privacy-browser-public-entry.mjs';
 import { createPrivacyBrowserOriginals, installPrivacyBrowserNativeGuard } from './qa-privacy-browser-child.mjs';
-import { privacyPublicEnd } from './qa-business-browser-child.mjs';
+import { privateMessages, privacyPublicEnd } from './qa-business-browser-child.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 
 // Explicit process/control/receipt/setup fakes. No FD, Chrome, JVM, SDK, HTTP, SQL or SMTP.
@@ -52,6 +52,127 @@ function fixture(){
 const terminal=f=>{const line=f.lines.find(value=>value.text.startsWith('CRM_QA_PRIVACY_PUBLIC_END '));
   return line?privacyPublicEnd(JSON.parse(line.text.slice('CRM_QA_PRIVACY_PUBLIC_END '.length))):null;};
 const start=f=>__runPrivacyBrowserPublicEntry(f.runtime,f.dep);
+
+// Genuine IPC queue/health algorithm; runtime, receipt, control reader and setup remain explicit fakes.
+function ipcFixture(delivery='validate',variant='valid'){
+  const f=fixture(),validate=f.dep.validate,receiver=f.dep.receiver,create=f.dep.createSetup;let wire,reads=0,initialReads=0,peerStage=false;
+  f.runtime.send=(_value,callback)=>callback();
+  const deliver=()=>{
+    if(variant==='disconnect'){f.runtime.disconnect();return;}
+    f.runtime.emit('message',variant==='malformed'?null:variant==='extra-field'?{...f.config,extra:true}:f.config);
+    if(variant==='duplicate')f.runtime.emit('message',f.config);
+  };
+  f.dep.messages=runtime=>{wire=privateMessages(runtime);const next=wire.next;
+    wire.next=(...args)=>{reads++;if(!peerStage){initialReads++;f.events.push('initArmed');assert.equal(args[0],5000);}return next(...args);};
+    if(delivery==='same-stack')deliver();return wire;};
+  f.dep.validate=async runtime=>{await validate(runtime);await Promise.resolve();if(delivery==='validate')deliver();};
+  f.dep.receiver=async runtime=>{await Promise.resolve();if(delivery==='receiver')deliver();
+    if(variant==='STOP')f.stop();if(variant==='expired')f.epoch(f.config.deadlineEpoch);return receiver(runtime);};
+  if(delivery==='BOUND'){const write=f.runtime.stdout.write;f.runtime.stdout.write=function(text,callback){
+    if(text.startsWith('CRM_QA_CONTROL ')&&text.includes('phase=BOUND'))queueMicrotask(deliver);return write.call(this,text,callback);};}
+  f.dep.createSetup=options=>{
+    // FAKE setup consumes its own second message on the SAME genuine wire; no browser/auth/peer oracle is claimed here.
+    peerStage=true;const peer=wire.next(5000),cap=create(options);cap.done=Promise.all([cap.done,peer]);return cap;
+  };
+  return {f,get wire(){return wire;},get reads(){return reads;},get initialReads(){return initialReads;}};
+}
+
+test('PUBLIC genuine IPC early INIT is received once before awaits but only admitted after original control gates',async()=>{
+  for(const delivery of ['same-stack','validate','receiver','BOUND']){
+    const h=ipcFixture(delivery),outcome=await start(h.f);
+    assert.ok(outcome?.code==='OK'&&outcome.publicSequenceObserved,'PUBLIC_EARLY_INIT_WAS_REJECTED');
+    assert.equal(h.f.options.wire,h.wire);assert.equal(h.reads,2);assert.equal(h.initialReads,1); // One INIT + the fake setup peer read, no retry.
+    assert.ok(h.f.events.indexOf('initArmed')<h.f.events.indexOf('validate'),'INIT_READ_ARMED_AFTER_VALIDATION');
+    assert.equal(h.f.events.filter(event=>event==='receipt').length,1);assert.equal(h.f.events.filter(event=>event==='setup').length,1);
+    assert.ok(h.f.events.indexOf('BOUND')<h.f.events.indexOf('receipt')&&h.f.events.indexOf('receipt')<h.f.events.indexOf('setup'));
+    assert.equal(h.wire.healthy(),true);assert.equal(h.f.runtime.exitCode,0);
+    assert.ok(!outcome.passed&&!outcome.controlPassed&&!outcome.privacyVerified&&outcome.c3==='INCOMPLETE');
+  }
+});
+test('PUBLIC genuine IPC duplicate malformed extra disconnect STOP and expired INIT deny receipt and setup without unhandled rejection',async()=>{
+  for(const variant of ['duplicate','malformed','extra-field','disconnect','STOP','expired']){
+    const h=ipcFixture('validate',variant);let unhandled=0;const observe=()=>{unhandled++;};process.on('unhandledRejection',observe);
+    try{const outcome=await start(h.f);await tick();
+      assert.ok(!h.f.events.includes('receipt')&&!h.f.events.includes('setup'),'INVALID_EARLY_INIT_CREATED_EFFECTS');
+      assert.equal(h.reads,1);assert.equal(h.initialReads,1);assert.equal(unhandled,0);
+      assert.ok(outcome.code!=='OK'&&!outcome.publicSequenceObserved&&h.f.runtime.exitCode===1);
+    }finally{process.off('unhandledRejection',observe);}
+  }
+});
+
+test('PUBLIC resolved INIT then disconnect during each admission await blocks every later factory despite healthy empty wire',async()=>{
+  for(const at of ['validate','receiver','bootstrapAllowed','stopped','receipt','receipt-gate-completion','setup-gate-completion']){
+    const h=ipcFixture('validate'),f=h.f,drop=()=>{f.runtime.disconnect();assert.equal(h.wire.healthy(),true);f.runtime.connected=true;};
+    if(at==='validate'){const validate=f.dep.validate;f.dep.validate=async runtime=>{await validate(runtime);drop();};}
+    if(at==='receiver'){const receiver=f.dep.receiver;f.dep.receiver=async runtime=>{const ref=await receiver(runtime);drop();return ref;};}
+    if(at==='bootstrapAllowed'){const allowed=f.receiver.bootstrapAllowed;f.receiver.bootstrapAllowed=async()=>{const value=await allowed();drop();return value;};}
+    if(at==='stopped'){const stopped=f.receiver.stopped;f.receiver.stopped=async()=>{const value=await stopped();drop();return value;};}
+    if(at==='receipt'){const browser=f.dep.browser;f.dep.browser=async value=>{const result=await browser(value);drop();return result;};}
+    if(at.endsWith('gate-completion')){const stopped=f.receiver.stopped;let gates=0;f.receiver.stopped=async()=>{
+      const value=await stopped();if(++gates===(at==='receipt-gate-completion'?3:5))queueMicrotask(()=>queueMicrotask(drop));return value;};}
+    const outcome=await start(f);
+    assert.ok(!f.events.includes('setup'),'IPC_LOSS_ADMITTED_SETUP');
+    assert.equal(f.events.filter(value=>value==='receipt').length,at==='receipt'||at==='setup-gate-completion'?1:0);
+    assert.ok(outcome.code!=='OK'&&!outcome.publicSequenceObserved&&!outcome.originalsVerified&&f.runtime.exitCode===1,'RESOLVED_INIT_RESTORED_LOST_IPC');
+    assert.equal(h.initialReads,1);assert.ok(!outcome.passed&&!outcome.controlPassed&&!outcome.privacyVerified&&outcome.c3==='INCOMPLETE');
+  }
+});
+test('PUBLIC IPC loss requests known setup closure immediately and keeps admission sticky through live work or physical join',async()=>{
+  for(const at of ['done','awaitClosed']){
+    const h=ipcFixture('validate'),f=h.f,create=f.dep.createSetup,created=deferred(),barrier=deferred(),joining=deferred();let closes=0;
+    f.dep.createSetup=options=>{const cap=create(options),close=cap.close,physical=cap.awaitClosed;
+      cap.close=()=>{closes++;return close();};
+      if(at==='done')cap.done=Promise.all([cap.done,barrier.promise]);
+      else cap.awaitClosed=async()=>{joining.resolve();await barrier.promise;await physical();};
+      created.resolve();return cap;};
+    const work=start(f);await created.promise;if(at==='awaitClosed')await joining.promise;
+    const before=closes;f.runtime.disconnect();assert.equal(h.wire.healthy(),true);f.runtime.connected=true;
+    try{assert.ok(closes>before,'IPC_LOSS_DID_NOT_REQUEST_ORIGINAL_CLOSE');assert.equal(f.options.admitEntry(),false);
+      assert.ok(!f.events.includes('FDclose')&&f.runtime.listenerCount('disconnect')>=2,'PHYSICAL_UNKNOWN_LOST_OWN_IPC_OBSERVER');
+      assert.equal(f.options.admitEntry(),false);
+    }finally{barrier.resolve();await work;}
+    const outcome=terminal(f);assert.ok(outcome.code!=='OK'&&!outcome.publicSequenceObserved&&!outcome.originalsVerified&&f.runtime.exitCode===1);
+    assert.equal(f.runtime.listenerCount('disconnect'),1); // Genuine wire remains; only the entry-owned listener is removed after barriers.
+  }
+});
+test('PUBLIC IPC loss synchronous inside setup creator is closed as soon as its original capability returns',async()=>{
+  const h=ipcFixture('validate'),f=h.f,create=f.dep.createSetup,barrier=deferred(),created=deferred();let closes=0;
+  f.dep.createSetup=options=>{const cap=create(options),close=cap.close;cap.done=Promise.all([cap.done,barrier.promise]);
+    cap.close=()=>{closes++;return close();};f.runtime.disconnect();f.runtime.connected=true;created.resolve();return cap;};
+  const work=start(f);await created.promise;await tick();
+  try{assert.ok(closes>0,'RETURNED_SETUP_NOT_CLOSED_AFTER_SYNCHRONOUS_IPC_LOSS');assert.equal(f.options.admitEntry(),false);}
+  finally{barrier.resolve();await work;}
+  assert.ok(terminal(f).code!=='OK'&&!terminal(f).publicSequenceObserved&&f.runtime.exitCode===1);
+});
+test('PUBLIC previously disconnected runtime is denied before validation FD and receipt even without a disconnect event',async()=>{
+  const h=ipcFixture('validate'),f=h.f;f.runtime.connected=false;
+  const outcome=await start(f);
+  assert.equal(h.reads,0);assert.ok(!f.events.includes('validate')&&!f.events.includes('bind')&&!f.events.includes('receipt')&&!f.events.includes('setup'));
+  assert.ok(outcome.code!=='OK'&&!outcome.publicSequenceObserved&&f.runtime.exitCode===1);
+});
+test('PUBLIC intentional final disconnect preserves nominal final checks and detaches own observer only after original barriers',async()=>{
+  const h=ipcFixture('validate'),f=h.f,disconnect=f.runtime.disconnect,close=f.receiver.close;let admissionAfterOwnDisconnect=false,listenerAtFd=0;
+  f.runtime.disconnect=function(){disconnect.call(this);admissionAfterOwnDisconnect=f.options.admitEntry();};
+  f.receiver.close=async()=>{listenerAtFd=f.runtime.listenerCount('disconnect');await close();};
+  const outcome=await start(f);
+  assert.equal(admissionAfterOwnDisconnect,true);assert.ok(listenerAtFd>=2);assert.equal(f.runtime.listenerCount('disconnect'),1);
+  assert.equal(f.runtime.connected,false);assert.equal(h.wire.healthy(),true);assert.equal(h.reads,2);assert.equal(h.initialReads,1);
+  assert.ok(outcome.code==='OK'&&outcome.originalsVerified&&outcome.fdClosed&&outcome.publicSequenceObserved&&f.runtime.exitCode===0);
+  assert.ok(f.runtime.stdout.write===f.stdout&&f.runtime.stderr.write===f.stderr);
+  assert.ok(!outcome.passed&&!outcome.controlPassed&&!outcome.privacyVerified&&outcome.c3==='INCOMPLETE');
+});
+test('PUBLIC IPC observer and durable admission remain retained with UNKNOWN receiver or setup prefix',async()=>{
+  for(const prefix of ['receiver','setup']){
+    const h=ipcFixture('validate'),f=h.f,entered=deferred();let options,settled=false;
+    if(prefix==='receiver')f.dep.receiver=async()=>{entered.resolve();throw new Error('PRIVATE_UNKNOWN_RECEIVER');};
+    else f.dep.createSetup=value=>{options=value;entered.resolve();throw new Error('PRIVATE_UNKNOWN_SETUP');};
+    void start(f).then(()=>{settled=true;});await entered.promise;await tick();
+    assert.ok(f.runtime.listenerCount('disconnect')>=2,'UNKNOWN_PREFIX_LOST_IPC_OBSERVER');
+    f.runtime.disconnect();f.runtime.connected=true;await tick();assert.equal(settled,false);
+    if(options)assert.equal(options.admitEntry(),false);
+    assert.ok(f.runtime.listenerCount('disconnect')>=2&&!f.events.includes('FDclose')&&!terminal(f)&&f.runtime.stdout.write!==f.stdout);
+  }
+});
 
 test('PUBLIC entry import is inert and its native entry is source-fixed without CLI selectors',async()=>{
   const stdout=process.stdout.write,stderr=process.stderr.write;
