@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyPublicAuthMailBroker, openPrivacyPublicAuthMailSession, claimPrivacyPublicAuthMailSession } from './qa-privacy-browser-auth-mail-broker.mjs';
+import { createPrivacyPublicAuthMailBroker, openPrivacyPublicAuthMailSession, claimPrivacyPublicAuthMailSession,
+  createPrivacyPublicAuthMailBrokerWithInvalid, claimPrivacyPublicAuthMailSessionWithInvalid } from './qa-privacy-browser-auth-mail-broker.mjs';
 
 // FAKE wire/auth peer/Oracle only. No TCP, browser, SQL or SMTP result is asserted here.
 const binding = () => ({ run: '20261024180000000-11111111-1111-4111-8111-111111111111', resource: '22222222-2222-4222-8222-222222222222',
@@ -11,10 +12,10 @@ const origin = 'http://127.0.0.1:14567', apiOrigin = 'http://127.0.0.1:14568', t
 const need = (value, label = 'BRIDGE_CONTROL_FAILED') => assert.ok(value, label);
 const rejected = work => assert.rejects(work, error => error instanceof Error && error.message === 'PRIVACY_PUBLIC_BRIDGE_REJECTED' && !error.cause);
 function fixture(transform = ack => ack) {
-  const capture = new PrivacyBrowserCapture(), state = { alive: true, frames: [], reads: 0, last: null, beforeReply: null };
+  const capture = new PrivacyBrowserCapture(), state = { alive: true, frames: [], reads: 0, last: null, beforeReply: null, afterSend: null };
   const counts = Object.fromEntries(['EMAIL','PASSWORD','BODY','ACCESS','REFRESH','VERIFICATION'].map(key => [key, 0]));
   const wire = {
-    async send(frame) { state.last = frame; state.frames.push(frame); },
+    async send(frame) { state.last = frame; state.frames.push(frame);if(state.afterSend)await state.afterSend(frame); },
     async next(timeout) {
       need(timeout === 5000); state.reads++; const frame = state.last; let ack;
       if (!frame.op) ack = { schema: 1, ok: true, caseId: 'AUTH_MAIL', source: 'PUBLIC', account, apiOrigin };
@@ -224,4 +225,152 @@ test('claim STOP before attachment is sticky and never creates registrations or 
   const f=fixture(),session=await f.session(),claim=claimPrivacyPublicAuthMailSession({session,wire:f.options.wire,binding:f.options.binding,origin,active:f.options.active});
   f.state.alive=false;await rejected(async()=>claim.attachCapture(f.capture));f.state.alive=true;
   await rejected(async()=>claim.attachCapture(f.capture));need(f.state.frames.length===1&&f.capture.secretSummary().values===0);
+});
+
+// New source-fixed profile. This negative value is supplied by the EXPLICIT FAKE Java fixture mail ACK, never minted by broker SUT.
+const negativeToken='x'.repeat(43);
+function invalidFixture(transform=ack=>ack){
+  const f=fixture((ack,frame)=>{
+    if(frame.action==='mail')ack={...ack,mail:{...ack.mail,invalidUrl:origin+'/verificar-email?token='+negativeToken}};
+    return transform(ack,frame);
+  });
+  f.open=()=>createPrivacyPublicAuthMailBrokerWithInvalid(f.options);
+  f.claim=session=>claimPrivacyPublicAuthMailSessionWithInvalid({session,wire:f.options.wire,binding:f.options.binding,origin,active:f.options.active});return f;
+}
+async function invalidRegistrations(cap){await pending(cap);const mail=await cap.broker.mail();await cap.remember.remember('verification',token);await cap.remember.remember('verification',negativeToken);return mail;}
+async function invalidConfirmed(cap){await invalidRegistrations(cap);need(await cap.broker.invalidUnchanged()===true);need(await cap.broker.confirmed()===true);}
+
+test('PUBLIC WithInvalid has one AUTH four genuine registrations and five separate action seqs, always incomplete privacy',async()=>{
+  const f=invalidFixture(),cap=await f.open();await invalidConfirmed(cap);need(await cap.broker.idempotent()===true);
+  const registrations=f.state.frames.filter(frame=>frame.op==='register-known'),actions=f.state.frames.filter(frame=>frame.op==='public-auth-mail');
+  need(f.state.frames.length===10&&f.state.reads===10&&f.state.frames.filter(frame=>!frame.op).length===1,'ONE_AUTH_NINE_DISPATCHES');
+  need(registrations.map(frame=>frame.seq).join()==='1,2,3,4'&&registrations.map(frame=>frame.phase).join()==='INPUTS,INPUTS,TOKENS,TOKENS');
+  need(registrations.every((frame,i)=>frame.kind===['EMAIL','PASSWORD','VERIFICATION','VERIFICATION'][i]
+    &&frame.value===[account.email,account.password,token,negativeToken][i]),'ASSIGNED_REGISTRATION_ORDER');
+  need(actions.map(frame=>frame.seq).join()==='1,2,3,4,5'&&actions.map(frame=>frame.action).join()==='pending,mail,invalid-unchanged,confirmed,idempotent');
+  need(actions.every(frame=>frame.source==='PUBLIC'&&frame.caseId==='AUTH_MAIL'&&Object.keys(frame).length===10&&Buffer.byteLength(JSON.stringify(frame))<=4096));
+  const secrets=f.capture.secretSummary();need(secrets.values===4&&secrets.counts.email===1&&secrets.counts.password===1&&secrets.counts.verification===2
+    &&secrets.counts.body===0&&secrets.counts.access===0&&secrets.counts.refresh===0&&!secrets.complete&&!secrets.sealed);
+  need(cap.status().actions===5&&cap.status().c3==='INCOMPLETE'&&Object.keys(cap.status()).sort().join()==='actions,c3,schema,state');
+  need([token,negativeToken].every(value=>f.capture.matchOriginal(value)==='INCOMPLETE'));
+  need(JSON.stringify(cap)==='{}'&&JSON.stringify(cap.broker)==='{}'&&JSON.stringify(cap.remember)==='{}');
+  need(![account.email,account.password,token,negativeToken,origin,apiOrigin].some(value=>JSON.stringify(cap.status()).includes(value)));
+});
+test('PUBLIC profiles do not cross-expand mail fields actions registrations or JSON selector options',async()=>{
+  const positive=fixture(),old=await positive.open();need(Object.getOwnPropertyNames(old.broker).sort().join()==='confirmed,idempotent,mail,pending');
+  await confirmed(old);await rejected(()=>old.remember.remember('verification',negativeToken));
+  const extra=invalidFixture();const legacy=await createPrivacyPublicAuthMailBroker(extra.options);await pending(legacy);await rejected(()=>legacy.broker.mail());
+  const missing=fixture(),newCap=await createPrivacyPublicAuthMailBrokerWithInvalid(missing.options);await pending(newCap);await rejected(()=>newCap.broker.mail());
+  for(const field of ['withInvalid','profile','invalidUrl','mode']){
+    const f=invalidFixture();await rejected(()=>createPrivacyPublicAuthMailBrokerWithInvalid({...f.options,[field]:true}));need(f.state.frames.length===0);
+  }
+});
+test('PUBLIC WithInvalid registers only assigned valid then negative values, denies wrong order value replay or extra registration before send',async()=>{
+  for(const mode of ['wrong-email','wrong-password','negative-first','foreign-valid','valid-twice','foreign-negative','fifth']){
+    const f=invalidFixture(),cap=await f.open();
+    if(mode==='wrong-email'){await rejected(()=>cap.remember.remember('email','foreign@example.invalid'));need(f.state.frames.length===1);continue;}
+    await cap.remember.remember('email',account.email);
+    if(mode==='wrong-password'){await rejected(()=>cap.remember.remember('password','foreign-password'));need(f.state.frames.length===2);continue;}
+    await cap.remember.remember('password',account.password);await cap.broker.pending();cap.remember.expectTokens();await cap.broker.mail();
+    if(mode==='negative-first'||mode==='foreign-valid'){
+      const count=f.state.frames.length;await rejected(()=>cap.remember.remember('verification',mode==='negative-first'?negativeToken:'z'.repeat(43)));need(f.state.frames.length===count);continue;
+    }
+    await cap.remember.remember('verification',token);
+    if(mode==='valid-twice'||mode==='foreign-negative'){
+      const count=f.state.frames.length;await rejected(()=>cap.remember.remember('verification',mode==='valid-twice'?token:'z'.repeat(43)));need(f.state.frames.length===count);continue;
+    }
+    await cap.remember.remember('verification',negativeToken);const count=f.state.frames.length;await rejected(()=>cap.remember.remember('verification','z'.repeat(43)));need(f.state.frames.length===count);
+  }
+});
+test('PUBLIC WithInvalid cannot confirm before both token ACKs and invalid invariance checkpoint, or replay an action',async()=>{
+  for(const mode of ['before-mail','one-token','confirm-before-checkpoint','idempotent-before-confirm','replay-checkpoint']){
+    const f=invalidFixture(),cap=await f.open();await pending(cap);
+    if(mode==='before-mail'){const count=f.state.frames.length;await rejected(()=>cap.broker.invalidUnchanged());need(f.state.frames.length===count);continue;}
+    await cap.broker.mail();await cap.remember.remember('verification',token);
+    if(mode==='one-token'){const count=f.state.frames.length;await rejected(()=>cap.broker.invalidUnchanged());need(f.state.frames.length===count);continue;}
+    await cap.remember.remember('verification',negativeToken);
+    if(mode==='confirm-before-checkpoint'){const count=f.state.frames.length;await rejected(()=>cap.broker.confirmed());need(f.state.frames.length===count);continue;}
+    await cap.broker.invalidUnchanged();const count=f.state.frames.length;
+    await rejected(()=>mode==='replay-checkpoint'?cap.broker.invalidUnchanged():cap.broker.idempotent());need(f.state.frames.length===count);
+  }
+});
+test('PUBLIC WithInvalid mail exact three fields require distinct canonical absolute same-origin path single-token links',async()=>{
+  const changes=[mail=>({to:mail.to,url:mail.url}),mail=>({...mail,extra:true}),mail=>({...mail,to:'foreign@example.invalid'}),
+    ...['/verificar-email?token='+negativeToken,apiOrigin+'/verificar-email?token='+negativeToken,origin+'/other?token='+negativeToken,
+      origin+'/verificar-email?token='+negativeToken+'&token='+token,origin+'/verificar-email?token='+negativeToken+'&extra=1',
+      origin+'/verificar-email?token='+negativeToken+'#fragment',origin+'/verificar-email?token='+token,origin+'/verificar-email?token=short',
+      origin+'/verificar-email?token='+negativeToken+'/',origin+'/verificar-email?token=%78'+negativeToken.slice(1)]
+      .map(invalidUrl=>mail=>({...mail,invalidUrl})),mail=>({...mail,invalidUrl:{toString(){throw new Error('PRIVATE_COERCION');}}})];
+  for(const change of changes){const f=invalidFixture((ack,frame)=>frame.action==='mail'?{...ack,mail:change(ack.mail)}:ack),cap=await f.open();await pending(cap);
+    await rejected(()=>cap.broker.mail());const count=f.state.frames.length;await rejected(()=>cap.broker.confirmed());need(f.state.frames.length===count&&cap.status().state==='INVALID');}
+});
+test('PUBLIC WithInvalid checkpoint ACK is exact and an invariant rejection stays failed after optimistic later replies',async()=>{
+  for(const change of [ack=>({...ack,ok:false}),ack=>({...ack,ok:1}),ack=>({...ack,seq:4}),ack=>({...ack,action:'confirmed'}),ack=>({...ack,action:'invalidUnchanged'}),ack=>({...ack,extra:true}),()=>({schema:1,ok:true}),()=>null]){
+    let altered=true;const f=invalidFixture((ack,frame)=>altered&&frame.action==='invalid-unchanged'?change(ack):ack),cap=await f.open();await invalidRegistrations(cap);
+    await rejected(()=>cap.broker.invalidUnchanged());altered=false;const count=f.state.frames.length;
+    await rejected(()=>cap.broker.confirmed());await rejected(()=>cap.broker.invalidUnchanged());need(f.state.frames.length===count&&cap.status().actions===2&&cap.status().state==='INVALID');
+  }
+});
+test('PUBLIC WithInvalid fourth registration requires genuine Remember exact ACK sequence kind and all counters including VERIFICATION2',async()=>{
+  for(const change of [ack=>({...ack,seq:3}),ack=>({...ack,kind:'BODY'}),ack=>({...ack,counts:{...ack.counts,VERIFICATION:1}}),
+    ack=>({...ack,counts:{...ack.counts,VERIFICATION:'2'}}),ack=>({...ack,counts:{...ack.counts,VERIFICATION:-1}}),
+    ack=>({...ack,counts:{...ack.counts,VERIFICATION:2.5}}),ack=>({...ack,counts:{...ack.counts,BODY:1}}),
+    ack=>{const counts={...ack.counts};delete counts.ACCESS;return {...ack,counts};},()=>({schema:1,ok:true})]){
+    const f=invalidFixture((ack,frame)=>frame.op==='register-known'&&frame.seq===4?change(ack):ack),cap=await f.open();await pending(cap);await cap.broker.mail();await cap.remember.remember('verification',token);
+    await rejected(()=>cap.remember.remember('verification',negativeToken));const count=f.state.frames.length;await rejected(()=>cap.broker.invalidUnchanged());need(f.state.frames.length===count&&cap.status().state==='INVALID');
+  }
+});
+test('PUBLIC WithInvalid common AUTH claim consumes atomically before capture then attaches one original Remember without reauth',async()=>{
+  const f=invalidFixture(),session=await f.session(),claim=f.claim(session);need(session.status().state==='CONSUMED'&&f.state.frames.length===1&&f.capture.secretSummary().values===0);
+  await rejected(async()=>f.claim(session));await rejected(async()=>claimPrivacyPublicAuthMailSession({session,wire:f.options.wire,binding:f.options.binding,origin,active:f.options.active}));
+  await rejected(()=>createPrivacyPublicAuthMailBrokerWithInvalid({...f.options,session}));
+  const laterCapture=new PrivacyBrowserCapture(),cap=await claim.attachCapture(laterCapture);need(cap.apiOrigin()===apiOrigin&&claim.apiOrigin()===apiOrigin);
+  await invalidConfirmed(cap);await cap.broker.idempotent();await rejected(async()=>claim.attachCapture(new PrivacyBrowserCapture()));
+  need(f.state.frames.filter(frame=>!frame.op).length===1&&f.capture.secretSummary().values===0&&laterCapture.secretSummary().values===4);
+});
+test('PUBLIC WithInvalid claim rejects clones copied binding/wire and foreign origin without burning an unrelated genuine proof',async()=>{
+  const f=invalidFixture(),session=await f.session();
+  const cfg={session,wire:f.options.wire,binding:f.options.binding,origin,active:f.options.active};
+  for(const delta of [{session:{}},{session:{...session}},{session:JSON.parse(JSON.stringify(session))},{session:Object.create(session)},
+    {session:new Proxy(session,{})},{wire:{...f.options.wire}},{binding:{...f.options.binding}},{origin:apiOrigin},{profile:'invalid'}])await rejected(async()=>claimPrivacyPublicAuthMailSessionWithInvalid({...cfg,...delta}));
+  need(session.status().state==='PREPARED'&&f.state.frames.length===1);const claim=f.claim(session),cap=await claim.attachCapture(f.capture);
+  await rejected(f.session);await invalidConfirmed(cap);need(f.state.frames.filter(frame=>!frame.op).length===1);
+});
+test('PUBLIC WithInvalid claim keeps original session activity and binding identity after consumption, even when caller activity is optimistic',async()=>{
+  for(const mode of ['stopped','binding','wire']){
+    const f=invalidFixture(),session=await f.session(),claim=claimPrivacyPublicAuthMailSessionWithInvalid({session,wire:f.options.wire,binding:f.options.binding,origin,active:()=>true});
+    if(mode==='stopped')f.state.alive=false;
+    const object=mode==='binding'?f.options.binding:f.options.wire,key=mode==='binding'?'nonce':'next',original=object[key];
+    if(mode!=='stopped')object[key]=mode==='binding'?'b'.repeat(43):async()=>({});
+    await rejected(async()=>claim.attachCapture(f.capture));f.state.alive=true;if(mode!=='stopped')object[key]=original;
+    await rejected(async()=>claim.attachCapture(f.capture));need(f.state.frames.length===1&&f.capture.secretSummary().values===0);
+  }
+});
+test('PUBLIC WithInvalid STOP or expiry after checkpoint send/read denies every future action; partial or EOF peer is not SQL proof',async()=>{
+  for(const at of ['send','read','eof']){
+    const f=invalidFixture(),cap=await f.open();await invalidRegistrations(cap);
+    const reads=f.state.reads;
+    if(at==='send')f.state.afterSend=()=>{f.state.alive=false;};
+    else f.state.beforeReply=()=>{if(at==='eof')throw new Error('PRIVATE_FAKE_EOF');f.state.alive=false;};
+    await rejected(()=>cap.broker.invalidUnchanged());need(f.state.reads===reads+(at==='send'?0:1));
+    f.state.alive=true;f.state.beforeReply=null;f.state.afterSend=null;const count=f.state.frames.length;
+    await rejected(()=>cap.broker.confirmed());need(f.state.frames.length===count&&cap.status().state==='INVALID');
+  }
+});
+test('PUBLIC WithInvalid overlapping fourth registration and checkpoint poison the late ACK without duplicate send or seq reset',async()=>{
+  const f=invalidFixture(),cap=await f.open();await pending(cap);await cap.broker.mail();await cap.remember.remember('verification',token);
+  let release;const hold=new Promise(resolve=>{release=resolve;});f.state.beforeReply=()=>hold;
+  const fourth=cap.remember.remember('verification',negativeToken),observe=rejected(()=>fourth);await rejected(()=>cap.broker.invalidUnchanged());release();await observe;
+  need(f.state.frames.filter(frame=>frame.op==='register-known').map(frame=>frame.seq).join()==='1,2,3,4');
+  need(f.state.frames.filter(frame=>frame.op==='public-auth-mail').length===2&&cap.status().state==='INVALID');
+});
+test('PUBLIC WithInvalid Unicode assigned account stays exact, mail object cannot alias ACK mutations and diagnostics expose no values',async()=>{
+  const assigned={...account,name:'Prueba ñ',password:'Bridge-contraseña-☕!'};let ackMail;
+  const f=invalidFixture((ack,frame)=>{if(!frame.op)return {...ack,account:assigned};if(frame.action==='mail')ackMail=ack.mail;return ack;});
+  const cap=await f.open();await cap.remember.remember('email',assigned.email);await cap.remember.remember('password',assigned.password);await cap.broker.pending();cap.remember.expectTokens();
+  const mail=await cap.broker.mail();need(Object.isFrozen(mail));ackMail.invalidUrl=origin+'/verificar-email?token='+'z'.repeat(43);
+  need(mail.invalidUrl===origin+'/verificar-email?token='+negativeToken);await cap.remember.remember('verification',token);await cap.remember.remember('verification',negativeToken);
+  await cap.broker.invalidUnchanged();await cap.broker.confirmed();await cap.broker.idempotent();
+  need(f.state.frames.every(frame=>Buffer.byteLength(JSON.stringify(frame))<=4096)&&cap.status().actions===5&&cap.status().c3==='INCOMPLETE');
+  need(![assigned.email,assigned.password,token,negativeToken].some(value=>JSON.stringify(cap.status()).includes(value)));
 });
