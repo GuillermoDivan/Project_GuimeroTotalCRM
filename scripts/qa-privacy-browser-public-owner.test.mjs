@@ -7,6 +7,7 @@ import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 import { __privacyPublicApplicationReference } from './qa-privacy-browser-e2b-worker.mjs';
 import { openPrivacyBrowserPublicOwner, __openPrivacyBrowserPublicOwner, __openPreparedPrivacyBrowserPublicOwner } from './qa-privacy-browser-public-owner.mjs';
 import { openPrivacyPublicAuthMailSession } from './qa-privacy-browser-auth-mail-broker.mjs';
+import { createPrivacyBrowserOriginals } from './qa-privacy-browser-child.mjs';
 
 // Explicit FAKE application admission, files, browser/page and authenticated peer. The real bridge,
 // UI runner and RAM capture run unchanged. No genuine application/Chromium/SQL/SMTP proof is claimed.
@@ -60,7 +61,7 @@ function fixture(config={}){
       if(config.artifactError)throw new Error(token);return capture.checkPrivacyArtifacts(files.enumerate);},
     summary:()=>({code:state.browserCode,closeSettled:state.closed,environmentRestored:state.restored})};
   const application=Object.freeze({borrowed:true,close:()=>{throw new Error('BORROWED_APPLICATION_MUST_NOT_CLOSE');}}),output=Object.freeze({borrowed:true});
-  const originals={healthy:()=>true,browserCapture:()=>{mark('output');return output;}};
+  const originals=config.genuineOriginals?createPrivacyBrowserOriginals():{healthy:()=>true,browserCapture:()=>{mark('output');return output;}};
   const actorParent=path.join(root,'reports','privacy-browser',binding().run);
   const options={application,originals,binding:binding(),actorDir:path.join(actorParent,'actor-55555555-5555-4555-8555-555555555555'),browserConfig:{executable:'FAKE_EXECUTABLE',executableSha256:'a'.repeat(64),env:{}},
     stopGate:()=>state.alive,channel:{ready:Promise.resolve(),wire:()=>{mark('wire');return wire;},close:()=>{throw new Error('BORROWED_CHANNEL_MUST_NOT_CLOSE');}}};
@@ -70,10 +71,10 @@ function fixture(config={}){
         check:async()=>!config.checkFalse,origins:()=>({origin,apiOrigin}),actorParent:()=>actorParent};},
     async prepareFiles(actorDir,active){mark('files');need(actorDir===options.actorDir&&active()===true,'FILES_GATE');
       if(config.filesWait)await config.filesWait.promise;if(config.filesError)throw new Error(account.password);return files;},
-    openBrowser(cfg){mark('browser');need(cfg.files===files&&cfg.outputCapture===output&&cfg.origin===origin&&cfg.stopGate()===true,'SAME_FILES_OUTPUT_ORIGIN_GATE');
+    openBrowser(cfg){mark('browser');need(cfg.files===files&&cfg.outputCapture===(config.genuineOriginals?originals.browserCapture():output)&&cfg.origin===origin&&cfg.stopGate()===true,'SAME_FILES_OUTPUT_ORIGIN_GATE');
       if(config.browserError)throw new Error(account.password);if(config.browserWait)return config.browserWait.promise.then(()=>browser);return browser;}};
   void browser.ready.catch(()=>{});
-  return {events,state,reached,capture,files,browser,options,adapters,pageEvents,stop:()=>{state.alive=false;},
+  return {events,state,reached,capture,context,files,browser,options,adapters,pageEvents,stop:()=>{state.alive=false;},
     open:()=>__openPrivacyBrowserPublicOwner(options,adapters)};
 }
 
@@ -283,4 +284,29 @@ test('prepared proof clone/foreign binding and replay deny new browser/files cre
     await rejected(cap.ready);await cap.awaitClosed();need(f.events.filter(event=>['files','browser'].includes(event)).length===before);
     need(f.state.frames.filter(frame=>!frame.op).length===1);
   }
+});
+
+test('PUBLIC owner checks SAME genuine capture and originals only after physical source artifacts and wrapper EOF without seal',{timeout:3000},async()=>{
+  const f=fixture({genuineOriginals:true});f.options.originals.writeWrapper('stdout','ordinary-wrapper');
+  const cap=f.open();await cap.ready;await cap.awaitClosed();
+  f.options.originals.endWrapper('stdout');f.options.originals.endWrapper('stderr');
+  need(cap.checkPublicOriginals()===true&&cap.checkPublicOriginals()===true,'GENUINE_PARTIAL_ORIGINALS_NOT_VERIFIED');
+  need(f.capture.inspectPublicCapture().state==='NOMATCH'&&f.capture.matchOriginal('ordinary')==='INCOMPLETE'
+    &&!f.capture.secretSummary().sealed&&!f.capture.secretSummary().complete&&cap.summary().c3==='INCOMPLETE'&&!cap.summary().passed,'PUBLIC_SEALED_OR_PROMOTED');
+});
+test('PUBLIC owner rejects retrospective wrapper and captured sink leaks even when nominal sequence and closures completed',{timeout:3000},async()=>{
+  for(const sink of ['wrapper','capture']){const f=fixture({genuineOriginals:true});
+    if(sink==='wrapper')f.options.originals.writeWrapper('stderr',account.password);
+    else f.context.emit('requestfailed',{failure:()=>({errorText:account.email}),url:()=>origin+'/ordinary'});
+    const cap=f.open();await cap.ready;await cap.awaitClosed();f.options.originals.endWrapper('stdout');f.options.originals.endWrapper('stderr');
+    need(cap.checkPublicOriginals()===false&&cap.summary().code==='PRIVACY_PUBLIC_OWNER_SOURCE'&&!cap.checkPublicOriginals(),'RETROSPECTIVE_PUBLIC_LEAK_ACCEPTED');
+    need(!f.capture.secretSummary().sealed&&!cap.summary().passed);safe(cap.summary());}
+});
+test('PUBLIC owner rejects premature checks, capture clones/overrides and missing genuine originals checker',{timeout:3000},async()=>{
+  const early=fixture({genuineOriginals:true}),cap=early.open();need(cap.checkPublicOriginals()===false);await rejected(cap.ready);await cap.awaitClosed();
+  for(const mode of ['OVERRIDE','MISSING','EXTRA_KIND']){const f=fixture({genuineOriginals:mode!=='MISSING'}),owner=f.open();await owner.ready;await owner.awaitClosed();
+    if(mode==='OVERRIDE')Object.defineProperty(f.capture,'inspectPublicCapture',{value:()=>({state:'NOMATCH'})});
+    if(mode==='EXTRA_KIND')f.capture.registerSecret('body','not-a-public-kind');
+    if(mode!=='MISSING'){f.options.originals.endWrapper('stdout');f.options.originals.endWrapper('stderr');}
+    need(owner.checkPublicOriginals()===false&&owner.summary().code==='PRIVACY_PUBLIC_OWNER_SOURCE','PUBLIC_CHECKER_OVERRIDE_OR_MISSING_SOURCE');}
 });

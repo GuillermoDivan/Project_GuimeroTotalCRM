@@ -256,6 +256,46 @@ export class PrivacyBrowserCapture {
       return matched ? 'MATCH' : 'NOMATCH';
     } catch { return 'INCOMPLETE'; } // Includes missing/private-field brand, proxies and unsupported inputs; never coerce/call hooks.
   }
+  /** PUBLIC-only read of the SAME private registry; NOT the sealed six-kind/C3 matcher.
+   * Source must already be frozen, with exactly email/password/verification kinds registered.
+   * Same <=8MiB UTF8 input bound as matchOriginal; no raw copies, variant creation or retained cache.
+   */
+  matchPublicOriginal(text) {
+    try {
+      if (this.#code !== 'OK' || this.#captureCode !== 'OK' || this.#sealed
+          || this.#counts[0] < 1 || this.#counts[1] < 1 || this.#counts[5] < 1
+          || this.#counts[2] !== 0 || this.#counts[3] !== 0 || this.#counts[4] !== 0
+          || this.#sourceState !== 'FROZEN' || this.#pending.size !== 0 || typeof text !== 'string'
+          || text.length > 8 * 1024 * 1024 || !text.isWellFormed() || Buffer.byteLength(text, 'utf8') > 8 * 1024 * 1024) return 'INCOMPLETE';
+      let matched = false;
+      for (const secret of this.#secrets.values()) for (const variant of secret.variants) {
+        if (variant.length <= text.length && text.includes(variant)) matched = true;
+      }
+      return matched ? 'MATCH' : 'NOMATCH';
+    } catch { return 'INCOMPLETE'; } // Private brand and primitive-only validation; no caller hooks/coercion.
+  }
+  /** Retrospective, read-only inspection of this capture's three private original sinks.
+   * NOMATCH means only no registered PUBLIC value found, including when originals are empty.
+   * Ephemeral closed metadata only: no seal/evaluate, ledger mutation or retained verdict/raw cache.
+   */
+  inspectPublicCapture() {
+    let state = 'INCOMPLETE', sourceComplete = false, kindsObserved = 0;
+    try {
+      sourceComplete = this.#sourceState === 'FROZEN' && this.#captureCode === 'OK' && this.#code === 'OK' && this.#pending.size === 0;
+      kindsObserved = Number(this.#counts[0] > 0) + Number(this.#counts[1] > 0) + Number(this.#counts[5] > 0);
+      if (sourceComplete && !this.#sealed && kindsObserved === 3
+          && this.#counts[2] === 0 && this.#counts[3] === 0 && this.#counts[4] === 0) {
+        state = 'NOMATCH';
+        for (const name of SINK_NAMES) for (const original of this.#sinks[name].originals) for (const part of original) {
+          for (const secret of this.#secrets.values()) for (const variant of secret.variants) {
+            if (variant.length <= part.length && part.includes(variant)) state = 'LEAK';
+          }
+        }
+      }
+    } catch { state = 'INCOMPLETE'; sourceComplete = false; kindsObserved = 0; }
+    return Object.freeze({ schema: 1, scope: 'PUBLIC_THREE_KINDS_ONLY', state, sourceComplete, kindsObserved,
+      complete: false, c3: 'INCOMPLETE' });
+  }
   evaluate() {
     if (!this.#evaluationMetadata) {
       // Fixed three-sink projection allowance in the SAME ledger, once; no retained verdict cache.

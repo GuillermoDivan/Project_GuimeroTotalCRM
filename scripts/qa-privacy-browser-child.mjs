@@ -13,6 +13,7 @@ import { requireProcessEffectsActive } from './qa-process-effects.mjs';
 import { PrivacyBrowserCapture, assertPrivacyArtifactOptions } from './qa-privacy-browser-capture.mjs';
 import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { fileURLToPath } from 'node:url';
+import { types } from 'node:util';
 import { openControlReceiver } from './qa-process-effects.mjs';
 import { privateMessages } from './qa-business-browser-child.mjs';
 import { projectPrivacyBrowserBootstrap, projectPrivacyBrowserControlEnd, privacyBrowserCanaries, privacyBrowserControlScope, privacyBrowserSourceBinding, readPrivacyBrowserControlReceipt, privacyBrowserFailureMatches } from './qa-privacy-browser.mjs';
@@ -21,11 +22,12 @@ const activeGuards = new WeakSet();
 const fileCapabilities = new WeakSet(), browserFileClaims = new WeakSet();
 const browserOriginalWriters = new WeakMap(); // Private reference binding, never JSON/CLI/env authority.
 const matchRegistryOriginal = PrivacyBrowserCapture.prototype.matchOriginal; // Capture the class intrinsic, not a caller override/callback.
+const matchPublicRegistryOriginal = PrivacyBrowserCapture.prototype.matchPublicOriginal;
 
 /** Up to six physical streams, fixed wrapper/browser/builder producers, ONE raw-byte admission limit. */
 export function createPrivacyBrowserOriginals() {
   const limit = 8 * 1024 * 1024, wrapper = new OriginalOutputCapture(limit), browser = new OriginalOutputCapture(limit);
-  let bytes = 0, failed = false, browserAttempted = false, nativePhase = false, builder;
+  let bytes = 0, failed = false, browserAttempted = false, nativePhase = false, builder, publicRegistry;
   const invalidate = () => { failed = true; wrapper.failed = true; browser.failed = true; if (builder) builder.capture.failed = true; };
   const write = (capture, channel, value, encoding = 'utf8') => {
     try {
@@ -117,6 +119,22 @@ export function createPrivacyBrowserOriginals() {
         for (const source of sources) for (const channel of ['stdout', 'stderr']) {
           // One existing physical original at a time. No second catalogue, material array or cached clean verdict.
           if (matchRegistryOriginal.call(registry, source.text(channel)) !== 'NOMATCH') unsafe = true;
+        }
+        if (unsafe) throw new Error(); return true;
+      } catch { invalidate(); return false; }
+    },
+    checkPublicRegistry: registry => {
+      try {
+        const sources = captures();
+        if (failed || builder && !builderComplete() || sources.some(source => !source.verified())
+            || !registry || types.isProxy(registry) || Object.getPrototypeOf(registry) !== PrivacyBrowserCapture.prototype
+            || typeof matchPublicRegistryOriginal !== 'function'
+            || Object.getOwnPropertyDescriptor(PrivacyBrowserCapture.prototype, 'matchPublicOriginal')?.value !== matchPublicRegistryOriginal
+            || Object.hasOwn(registry, 'matchPublicOriginal') || publicRegistry && publicRegistry !== registry) throw new Error();
+        publicRegistry = registry; // Retain the SAME private owner registry, never a cloned catalogue or a subsequent replacement.
+        let unsafe = false;
+        for (const source of sources) for (const channel of ['stdout', 'stderr']) {
+          if (Reflect.apply(matchPublicRegistryOriginal, registry, [source.text(channel)]) !== 'NOMATCH') unsafe = true;
         }
         if (unsafe) throw new Error(); return true;
       } catch { invalidate(); return false; }

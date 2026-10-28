@@ -8,7 +8,8 @@ import { businessApiEntries, validateBusinessManifest, parseBusinessManifest, re
 import { options, main, businessControlJavaMethods, preservePureJavaReports } from './qa.mjs';
 import { root } from './qa-runtime.mjs';
 import { requireRunnerPhase } from './qa-process-ownership.mjs';
-import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __privacyBuildInfrastructureEligible, __reconcilePrivacyBuildInfrastructure, __privacyBuildResult } from './qa-business-runtime.mjs';
+import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __privacyBuildInfrastructureEligible, __reconcilePrivacyBuildInfrastructure, __privacyBuildResult,
+  runPrivacyBrowserPublicAuthMail, __privacyPublicNodeObserved, __privacyPublicSequenceCandidate, __privacyPublicSequenceEligible, __reconcilePrivacyPublicSequence, __privacyPublicResult } from './qa-business-runtime.mjs';
 import { DirectResources } from './qa-process-effects.mjs';
 import { cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
@@ -134,7 +135,7 @@ test('Java literal bindings equal Node and JSON; technical selector is separate 
   assert.equal(rows.some(row => row.className.endsWith('BusinessApiContractTest')), false);
 });
 test('native case inventories and deadlines are closed and cancellation is not business success', () => {
-  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control','privacy-browser-ready-control','privacy-browser-auth-mail','privacy-browser-build-register-control']);
+  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control','privacy-browser-ready-control','privacy-browser-auth-mail','privacy-browser-build-register-control','privacy-browser-public-auth-mail']);
   assert.deepEqual(businessNativeSelections['fixture-controls'].ids, ['BC01', 'BC02', 'BC03', 'BC05','BC07','BC08']);
   assert.deepEqual(businessNativeSelections['fixture-restart-stop-control'].ids, ['BC06']);
   assert.deepEqual(businessNativeSelections['business-api'].ids, ['BA01', 'BA02', 'BA03']);
@@ -151,7 +152,8 @@ test('native case inventories and deadlines are closed and cancellation is not b
       ...(selector==='privacy-browser-auth-mail'?{scope:'INFRA_TRANSPORT_NOT_AUTH_MAIL_FULL',stage:'FLOW_NOT_IMPLEMENTED',bootstrapStage:'ASSERTION',passed:false,controlPassed:true,expectedIncomplete:true,
         privacySetup:{functionalRegistrations:0,setupObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}}:{}),
       ...(selector==='privacy-browser-build-register-control'?{scope:'BUILD_REGISTER_INFRA_NOT_AUTH_MAIL',stage:'FLOW_NOT_IMPLEMENTED',bootstrapStage:'ASSERTION',passed:false,controlPassed:false,
-        result:'INCOMPLETE_PRIVACY',c3:'INCOMPLETE',javaInfrastructureObserved:true,privacyBuild:{inputs:3,tokenRegistrations:0,functionalRegistrations:0,phaseObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}}:{}) };
+         result:'INCOMPLETE_PRIVACY',c3:'INCOMPLETE',javaInfrastructureObserved:true,privacyBuild:{inputs:3,tokenRegistrations:0,functionalRegistrations:0,phaseObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}}:{}),
+       ...(selector==='privacy-browser-public-auth-mail'?publicJavaSummary():{}) };
     assert.equal(summaryShape(summary, selector), true);
     for (const ids of [[], [...selection.ids, 'FOREIGN'], selection.ids.slice(1), ['BA99'], [...selection.ids].reverse()]) {
       if (ids.join() === selection.ids.join()) continue;
@@ -214,7 +216,7 @@ const parentKeepers = () => process.getActiveResourcesInfo().filter(value=>value
 async function privacyParentFixture(nodeObservation,selector='privacy-browser-auth-mail') {
   const counts={nodeStop:0,jvmStop:0,nodeDispose:0,jvmDispose:0,argsClose:0,launch:0,stdin:0,handoff:0,docker:0,release:0,remove:0};
   const ready=parentDeferred(),nodeTerminal=parentDeferred(),signals=new EventEmitter(),timers=new Map(),changes=[],incidents=[];
-  let now=1000,nodeClosed=false;
+  let now=1000,monotonic=0,nodeClosed=false;const startArguments=[];
   const fd={stat:async()=>({dev:1n,ino:2n}),sync:async()=>{},
     write:async(bytes,offset,length)=>{if(bytes.subarray(offset,offset+length).toString().includes('STOP_RESOURCE'))counts.jvmStop++;return {bytesWritten:length};},
     close:async()=>{counts.jvmDispose++;}};
@@ -225,11 +227,11 @@ async function privacyParentFixture(nodeObservation,selector='privacy-browser-au
   const fakeNode={ready:ready.promise,done:nodeTerminal.promise,close:()=>{counts.nodeStop++;return nodeTerminal.promise;},
     dispose:async()=>{assert.ok(nodeClosed,'FAKE_NODE_DISPOSE_BEFORE_TERMINAL');counts.nodeDispose++;}};
   const state=cancellationState();
-  const parent=__createPrivacySetupParent({controller,capability,state,nodeObservation,selector,startNode:()=>{
+  const parent=__createPrivacySetupParent({controller,capability,state,nodeObservation,selector,startNode:(...args)=>{startArguments.push(args);
     assert.equal(signals.listenerCount('SIGINT'),1,'HANDLER_AFTER_NODE');assert.equal(signals.listenerCount('SIGTERM'),1,'HANDLER_AFTER_NODE');
     assert.equal(timers.size,1,'DEADLINE_AFTER_NODE');return fakeNode;
   },argumentFile:{close:async()=>{counts.argsClose++;}},changed:kind=>changes.push(kind),incident:phase=>incidents.push(phase)},
-  {signals,now:()=>now,setTimeout:(callback,ms)=>{assert.equal(ms,selector==='privacy-browser-build-register-control'?600000:240000,'DEADLINE_CHANGED');timers.set(1,callback);return 1;},clearTimeout:id=>timers.delete(id)});
+  {signals,now:()=>now,monotonicNow:()=>monotonic,setTimeout:(callback,ms)=>{assert.equal(ms,['privacy-browser-build-register-control','privacy-browser-public-auth-mail'].includes(selector)?600000:240000,'DEADLINE_CHANGED');timers.set(1,callback);return 1;},clearTimeout:id=>timers.delete(id)});
   const rootAdapter=Object.assign(new EventEmitter(),{pid:424242}); // NOT ChildProcess; PID/events are explicitly FAKE.
   const launch=()=>parent.launchJvm(()=>{counts.launch++;return rootAdapter;},()=>{});
   const manifest={passed:false,controlPassed:false,expectedIncomplete:false,result:'PASS'};
@@ -238,8 +240,8 @@ async function privacyParentFixture(nodeObservation,selector='privacy-browser-au
     dockerCleanup:async()=>{counts.docker++;return {verified:true};},privacy:async()=>({verified:true}),
     release:async()=>{counts.release++;await owner.release(!parent.failed&&controller.summary().registeredResourcesClosed,async handle=>{counts.remove++;await handle.close();});},
     persist:async()=>{},incident:phase=>incidents.push(phase)});
-  return {counts,parent,ready,signals,timers,changes,incidents,controller,capability,rootAdapter,state,owner,manifest,launch,finalize,
-    advance:(elapsed=240000)=>{now=1000+elapsed;},finishNode:(outcome={controlPassed:true})=>{nodeClosed=true;nodeTerminal.resolve(outcome);}};
+  return {counts,parent,ready,signals,timers,changes,incidents,controller,capability,rootAdapter,state,owner,manifest,launch,finalize,startArguments,
+    advance:(elapsed=240000)=>{now=1000+elapsed;monotonic=elapsed;},regressEpoch:()=>{now=1;},finishNode:(outcome={controlPassed:true})=>{nodeClosed=true;nodeTerminal.resolve(outcome);}};
 }
 
 test('PF01 parent seals retained Node preparation on cancel timeout overdue-ready or rejection, retaining lifetime/reservation until settlement',async()=>{
@@ -315,6 +317,7 @@ test('PF01 parent async root error is not exit/close: STOP both, retain JVM FD a
 
 test('PF01 parent physical terminal barrier also permits normal owned cleanup without inventing a failure',async()=>{
   const f=await privacyParentFixture();f.ready.resolve({schema:1});await f.parent.prepareNode();await f.launch();
+  assert.deepEqual(f.startArguments,[[]],'LEGACY_NODE_SIGNATURE_CHANGED');
   f.parent.admit(()=>{f.counts.stdin++;});f.parent.admit(()=>{f.counts.handoff++;});
   const binding=f.controller.binding(f.capability);
   for(const phase of ['BOUND','CLOSED'])assert.ok(f.controller.acknowledge(f.capability,
@@ -423,4 +426,159 @@ test('QA90-F2 PF02 persisted and final states agree for nominal cancellation and
     else assert.ok(value.reportFailures.some(failure=>failure.phase==='report-write'),'FAILED_FILE_TREATED_AS_CORROBORATED');
     if(mode==='source-error')assert.ok(value.reportFailures.some(failure=>failure.phase==='privacy'&&failure.code==='EIO'),'REAL_SOURCE_FAILURE_ABSORBED_AS_C3');
   }
+});
+
+// PF03 root/Node/Java summaries below are EXPLICIT FAKES. No adapter import, native actor, source verification or browser proof.
+function publicJavaSummary() {
+  const state={schema:1,scope:'OWNED_PUBLIC_AUTH_MAIL_PARTIAL',caseId:'AUTH_MAIL',stage:'PUBLIC_AUTH_MAIL',result:'INCOMPLETE_PRIVACY',c3:'INCOMPLETE',
+    passed:false,controlPassed:false,publicSequenceObserved:true};
+  return {...state,selector:'privacy-browser-public-auth-mail',tests:1,failed:0,skipped:0,complete:true,resourcesClosed:true,captureSafe:true,cancelled:false,
+    expectedStatus:0,observedStatus:0,failureCode:'NONE',failureLine:0,failureCategory:0,failureType:'NONE',failureBean:'NONE',cases:{PF03:'PASS'},
+    privacyPublic:{...state,peerEof:true,brokerClosed:true,backendClosed:true,helperHttp:0}};
+}
+function publicNodeOutcome() {
+  return {passed:false,controlPassed:false,privacyVerified:false,transportVerified:true,publicSequenceObserved:true,exit:{code:0,signal:null},summary:{
+    schema:1,scope:'OWNED_PUBLIC_AUTH_MAIL_PARTIAL',caseId:'AUTH_MAIL',stage:'PUBLIC_AUTH_MAIL',result:'INCOMPLETE_PRIVACY',code:'OK',c3:'INCOMPLETE',
+    passed:false,controlPassed:false,privacyVerified:false,sequenceObserved:true,publicSequenceObserved:true,indexProbeObserved:true,
+    appJoined:true,browserJoined:true,channelJoined:true,closed:true,appCreating:false,channelCreating:false,ownerCreating:false,
+    channelEof:true,channelFinished:true,originalsVerified:true,fdClosed:true,standbyProbes:1,
+    counts:{browser:6,options:2,responses:7,assertions:3,auxiliary:null},helperJavaHttp:null}};
+}
+test('PF03 literal selector and exact Java summary remain separate from PF01/PF02 and CLI, without importing preparing adapters',async()=>{
+  const base=publicJavaSummary(),selector=base.selector;assert.equal(typeof runPrivacyBrowserPublicAuthMail,'function');
+  assert.deepEqual(businessNativeSelections[selector],{ids:['PF03'],deadlineMs:600000,cancellation:false});assert.throws(()=>options([selector]));
+  assert.ok(summaryShape(base,selector));
+  for(const delta of [{passed:true},{controlPassed:true},{scope:'BUILD_REGISTER_INFRA_NOT_AUTH_MAIL'},{caseId:'OTHER'},
+    {stage:'FLOW_NOT_IMPLEMENTED'},{bootstrapStage:'ASSERTION'},{javaInfrastructureObserved:true},{c3:'CLEAN'},{result:'PASS'},
+    {publicSequenceObserved:1},{cases:{PF02:'PASS'}},{privacyPublic:{...base.privacyPublic,helperHttp:-1}},
+    {privacyPublic:{...base.privacyPublic,helperHttp:1.5}},{privacyPublic:{...base.privacyPublic,helperHttp:2147483648}},
+    {privacyPublic:{...base.privacyPublic,publicSequenceObserved:false}},{privacyPublic:{...base.privacyPublic,peerEof:1}},
+    {privacyPublic:{...base.privacyPublic,bootstrapStage:'ASSERTION'}}])assert.ok(!summaryShape({...base,...delta},selector));
+  for(const legacy of ['privacy-browser-auth-mail','privacy-browser-build-register-control'])assert.ok(!summaryShape(base,legacy));
+  assert.ok(summaryShape({...base,privacyPublic:{...base.privacyPublic,helperHttp:5}},selector),'REAL_HELPER_COUNT_NOT_BROWSER_TOTAL');
+  const java=await readFile(path.join(root,'backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java'),'utf8');
+  assert.ok(java.includes('new Selection("PF03",PrivacyBrowserFixtureIT.class.getName(),"publicAuthMailEndsPartialAfterOwnedCleanup")'));
+});
+test('PF03 candidate needs both exact sequences and original Node summary closures, never PF02 infrastructure or exit0 alone',()=>{
+  const make=()=>({summary:publicJavaSummary(),setupOutcome:publicNodeOutcome(),exit:{code:0,signal:null},brokerReady:true,stdinFinished:true,stdinClosed:true});
+  assert.equal(__privacyPublicSequenceCandidate(make()),true);
+  for(const field of ['brokerReady','stdinFinished','stdinClosed']){const f=make();f[field]=false;assert.equal(__privacyPublicSequenceCandidate(f),false);}
+  for(const field of ['publicSequenceObserved','complete','captureSafe','resourcesClosed']){const f=make();f.summary[field]=false;assert.equal(__privacyPublicSequenceCandidate(f),false);}
+  for(const delta of [{tests:0},{failed:1},{skipped:1},{cancelled:true},{cases:{PF03:'FAIL'}},{failureCode:'BUSINESS_ASSERTION_FAILED'}]){
+    const f=make();Object.assign(f.summary,delta);assert.equal(__privacyPublicSequenceCandidate(f),false);}
+  for(const field of ['peerEof','brokerClosed','backendClosed']){const f=make();f.summary.privacyPublic[field]=false;assert.equal(__privacyPublicSequenceCandidate(f),false);}
+  for(const field of ['publicSequenceObserved','originalsVerified','fdClosed','browserJoined','channelEof']){
+    const f=make();f.setupOutcome.summary[field]=false;assert.equal(__privacyPublicSequenceCandidate(f),false);}
+  for(const delta of [{publicSequenceObserved:false,infrastructureObserved:true},{passed:true},{controlPassed:true},{privacyVerified:true},
+    {exit:{code:1,signal:null}},{summary:null}]){const f=make();Object.assign(f.setupOutcome,delta);assert.equal(__privacyPublicSequenceCandidate(f),false);}
+  for(const transport of [false,undefined,null,1,'true',true]){
+    const f=make();if(transport===undefined)delete f.setupOutcome.transportVerified;else f.setupOutcome.transportVerified=transport;
+    if(transport===true)f.setupOutcome.publicSequenceObserved=false;
+    assert.equal(__privacyPublicNodeObserved(f.setupOutcome),false);const candidate=__privacyPublicSequenceCandidate(f);assert.equal(candidate,false);
+    const observations={candidate,state:cancellationState(),setupParent:{failed:false}};
+    const value={publicSequenceObserved:true,publicSourcesVerified:true,stable:true,cancelled:false,nativeFailure:false,timedOut:false,unknownOutput:false,
+      cleanup:{verified:true},direct:{registeredResourcesClosed:true},dockerCleanup:{verified:true},reservation:{removalVerified:true,fdClosed:true},reportFailures:[],exitCode:1,
+      passed:false,controlPassed:false,c3:'INCOMPLETE',privacy:{verified:false}}; // Optimistic FAKE source/cleanup metadata cannot bypass candidate.
+    assert.equal(__privacyPublicSequenceEligible(value,observations),false);assert.equal(__reconcilePrivacyPublicSequence(value,observations,1),false);
+    assert.equal(__privacyPublicResult(value,observations),'INCOMPLETO');assert.equal(value.privacy.verified,false);
+  }
+  const noSequence=make();noSequence.setupOutcome.publicSequenceObserved=false;
+  assert.equal(__privacyPublicNodeObserved(noSequence.setupOutcome),false);assert.equal(__privacyPublicSequenceCandidate(noSequence),false);
+});
+test('PF03 parent transports one deadline BEFORE first Node, retains monotonic expiry across epoch regression and rejects late actions',async()=>{
+  const f=await privacyParentFixture(__privacyPublicNodeObserved,'privacy-browser-public-auth-mail');
+  const deadline=f.parent.deadlineAt;assert.equal(deadline,601000);const work=f.parent.prepareNode();
+  assert.deepEqual(f.startArguments,[[deadline]]);f.advance(300000);f.ready.resolve({deadlineEpoch:deadline});await work;await f.launch();
+  f.parent.admit(()=>{f.counts.handoff++;});assert.equal(f.parent.deadlineAt,deadline);
+  f.advance(600000);f.regressEpoch();assert.throws(()=>f.parent.admit(()=>{f.counts.stdin++;}),/ADMISSION_SEALED/);await parentTurn();
+  assert.equal(f.state.cancelled,true);assert.equal(f.counts.nodeStop,1);assert.equal(f.counts.jvmStop,1);assert.equal(f.counts.stdin,0);
+  const final=f.finalize();f.finishNode(publicNodeOutcome());f.rootAdapter.emit('exit',130,null);await parentTurn();assert.equal(f.counts.jvmDispose,0);
+  f.rootAdapter.emit('close',130,null);assert.equal(await final,130);assert.equal(f.parent.failed,true);assert.equal(f.counts.remove,0);await f.owner.close();
+});
+test('PF03 parent accepts observed partial sequence without control PASS, but rejection remains sticky through late terminals',async()=>{
+  for(const rejected of [false,true]){
+    const f=await privacyParentFixture(__privacyPublicNodeObserved,'privacy-browser-public-auth-mail');
+    f.ready.resolve({schema:1});await f.parent.prepareNode();await f.launch();const binding=f.controller.binding(f.capability);
+    for(const phase of ['BOUND','CLOSED'])assert.ok(f.controller.acknowledge(f.capability,
+      `CRM_QA_CONTROL run=pf01-parent-fake resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424242 phase=${phase}`));
+    if(rejected)f.parent.reject();f.finishNode(publicNodeOutcome());await parentTurn();assert.equal(f.parent.failed,rejected);
+    f.rootAdapter.emit('exit',0,null);f.rootAdapter.emit('close',0,null);await f.parent.settleJvm();await f.finalize();
+    assert.equal(f.parent.failed,rejected);assert.equal(f.manifest.passed,false);assert.equal(f.manifest.controlPassed,false);
+    assert.equal(f.counts.remove,rejected?0:1);await f.owner.close();
+  }
+});
+test('PF03 parent requires transport and sequence jointly, retaining sticky failure through late success and terminals',async()=>{
+  for(const transport of [false,undefined,null,1,'true',true]){
+    const f=await privacyParentFixture(__privacyPublicNodeObserved,'privacy-browser-public-auth-mail');
+    f.ready.resolve({schema:1});await f.parent.prepareNode();await f.launch();f.rootAdapter.emit('spawn');
+    const binding=f.controller.binding(f.capability);
+    assert.ok(f.controller.acknowledge(f.capability,
+      `CRM_QA_CONTROL run=pf01-parent-fake resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424242 phase=BOUND`));
+    const outcome=publicNodeOutcome();if(transport===undefined)delete outcome.transportVerified;else outcome.transportVerified=transport;
+    if(transport===true)outcome.publicSequenceObserved=false;
+    f.finishNode(outcome);await parentTurn();assert.equal(f.parent.failed,true);assert.equal(f.counts.nodeStop,1);assert.equal(f.counts.jvmStop,1);
+    assert.throws(()=>f.parent.admit(()=>{f.counts.handoff++;}),/ADMISSION_SEALED/);
+    let settled=false;const work=f.finalize().then(code=>{settled=true;return code;});await parentTurn();
+    assert.equal(f.counts.nodeDispose,1,'SAFE_NODE_CLOSURE_BLOCKED');assert.equal(f.counts.argsClose,1);
+    assert.equal(f.counts.jvmDispose,0);assert.equal(f.counts.docker,0);assert.equal(f.counts.release,0);assert.equal(settled,false);
+    // Deliberately mutable FAKE metadata: a later optimistic success is not restored supervision authority.
+    outcome.transportVerified=true;outcome.publicSequenceObserved=true;assert.equal(__privacyPublicNodeObserved(outcome),true);assert.equal(f.parent.failed,true);
+    assert.ok(f.controller.acknowledge(f.capability,
+      `CRM_QA_CONTROL run=pf01-parent-fake resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424242 phase=CLOSED`));
+    f.rootAdapter.emit('exit',0,null);await parentTurn();assert.equal(settled,false);assert.equal(f.counts.jvmDispose,0);
+    f.rootAdapter.emit('close',0,null);assert.notEqual(await work,0);assert.equal(f.parent.failed,true);assert.equal(f.counts.remove,0);
+    assert.equal(f.counts.jvmDispose,1);assert.equal(f.counts.docker,1);assert.equal(f.counts.release,1);assert.equal(f.counts.handoff,0);
+    assert.equal(f.manifest.result,'INCOMPLETO');assert.equal(f.manifest.passed,false);assert.equal(f.manifest.controlPassed,false);
+    const observations={candidate:true,state:f.state,setupParent:f.parent}; // Even an optimistic late candidate cannot undo the sticky parent.
+    f.manifest.publicSequenceObserved=true;
+    assert.equal(__reconcilePrivacyPublicSequence(f.manifest,observations,1),false);assert.equal(f.manifest.privacy.verified,false);
+    assert.equal(f.manifest.c3,'INCOMPLETE');assert.equal(__privacyPublicResult(f.manifest,observations),'INCOMPLETO');await f.owner.close();
+  }
+});
+test('PF03 finalizer result and post-write revocation keep known failures distinct from nominal C3 and never retry reports',async()=>{
+  for(const mode of ['nominal','deadline','source-error','failed-owner','unstable','docker-failed','reservation-failed','unknown','write-error','stat-error']){
+    const state=cancellationState(),setupParent={failed:mode==='failed-owner'},observations={candidate:true,state,setupParent};
+    const value={passed:false,controlPassed:false,c3:'INCOMPLETE',publicSequenceObserved:false,publicSourcesVerified:false,result:'INCOMPLETO',
+      stable:mode!=='unstable',cancelled:false,timedOut:mode==='deadline',nativeFailure:false,unknownOutput:mode==='unknown',direct:{registeredResourcesClosed:true}};
+    if(mode==='deadline')admitCancellation(state);let writes=0,stats=0,serialized;
+    const code=await finalizeRun({manifest:value,state,originalExitCode:1,cleanup:async()=>({verified:true}),dockerCleanup:async()=>({verified:mode!=='docker-failed'}),
+      privacy:async()=>{if(mode==='source-error')throw Object.assign(new Error('FAKE_SOURCE'),{code:'EIO'});value.publicSourcesVerified=true;return {verified:false,state:'INCOMPLETE'};},
+      release:async()=>{value.reservation={removalVerified:mode!=='reservation-failed',fdClosed:true};},
+      persist:async()=>{value.cancelled=state.cancelled;value.publicSequenceObserved=__privacyPublicSequenceEligible(value,observations);value.result=__privacyPublicResult(value,observations);
+        writes++;if(mode==='write-error')throw Object.assign(new Error('FAKE_WRITE'),{code:'EIO'});serialized=value.result;
+        stats++;if(mode==='stat-error')throw Object.assign(new Error('FAKE_STAT'),{code:'ENOENT'});},dispose:()=>{},incident:()=>{}});
+    __reconcilePrivacyPublicSequence(value,observations,code);value.result=__privacyPublicResult(value,observations);
+    assert.equal(value.result,mode==='nominal'?'INCOMPLETE_PRIVACY':mode==='deadline'?'CANCELLED':'INCOMPLETO');
+    assert.equal(value.publicSequenceObserved,mode==='nominal');assert.equal(value.passed,false);assert.equal(value.controlPassed,false);
+    assert.equal(value.privacy.verified,false);assert.equal(value.c3,'INCOMPLETE');assert.equal(code,mode==='deadline'?130:1);
+    assert.equal(writes,1);assert.equal(stats,mode==='write-error'?0:1);
+    if(!['write-error','stat-error'].includes(mode))assert.equal(serialized,value.result);else assert.equal(value.reportFailures[0].phase,'report-write');
+    if(mode==='source-error')assert.equal(value.reportFailures[0].phase,'privacy');
+    if(mode==='nominal'){
+      setupParent.failed=true;assert.equal(__reconcilePrivacyPublicSequence(value,observations,1),false);
+      setupParent.failed=false;assert.equal(__reconcilePrivacyPublicSequence(value,observations,1),false,'POSTFINALIZER_PROMOTED_FALSE');
+    }
+  }
+});
+test('PF03 eligibility gates are conjunctive and post-finalizer projection can only revoke, never promote from exit1',()=>{
+  const make=()=>({value:{publicSequenceObserved:true,publicSourcesVerified:true,stable:true,cancelled:false,nativeFailure:false,timedOut:false,unknownOutput:false,
+    cleanup:{verified:true},direct:{registeredResourcesClosed:true},dockerCleanup:{verified:true},reservation:{removalVerified:true,fdClosed:true},reportFailures:[],exitCode:1,
+    passed:false,controlPassed:false,privacy:{verified:false}},observations:{candidate:true,state:cancellationState(),setupParent:{failed:false}}});
+  const paths=['publicSourcesVerified','stable','cleanup.verified','direct.registeredResourcesClosed','dockerCleanup.verified','reservation.removalVerified','reservation.fdClosed'];
+  for(const key of paths){const {value,observations}=make(),parts=key.split('.');if(parts.length===1)value[key]=false;else value[parts[0]][parts[1]]=false;
+    assert.equal(__privacyPublicSequenceEligible(value,observations),false,key);assert.equal(__reconcilePrivacyPublicSequence(value,observations,1),false,key);}
+  for(const key of ['cancelled','nativeFailure','timedOut','unknownOutput']){const {value,observations}=make();value[key]=true;assert.equal(__reconcilePrivacyPublicSequence(value,observations,1),false,key);}
+  for(const code of [0,2,130,null]){const {value,observations}=make();assert.equal(__reconcilePrivacyPublicSequence(value,observations,code),false);}
+  for(const mutate of [f=>{f.observations.candidate=false;},f=>{f.observations.state.cancelled=true;},f=>{f.observations.setupParent.failed=true;},
+    f=>{f.value.reportFailures=[{phase:'report-write',code:'EIO'}];},f=>{f.value.reportFailures=null;},f=>{f.value.exitCode=0;},f=>{f.value.publicSequenceObserved=false;}]){
+    const f=make();mutate(f);assert.equal(__reconcilePrivacyPublicSequence(f.value,f.observations,1),false);}
+  const {value,observations}=make();assert.equal(__reconcilePrivacyPublicSequence(value,observations,1),true);
+});
+test('PF03 epoch regression during timer installation cannot extend retained monotonic 600s',async()=>{
+  const signals=new EventEmitter(),timers=[];let reads=0,disposed=0,argsClosed=0;
+  const parent=__createPrivacySetupParent({selector:'privacy-browser-public-auth-mail',controller:{dispose:async()=>{disposed++;}},capability:{},
+    argumentFile:{close:async()=>{argsClosed++;}},state:cancellationState(),startNode:()=>{throw new Error('FAKE_NODE_MUST_NOT_START');},changed:()=>{},incident:()=>{}},
+    {signals,now:()=>reads++===0?1000:1,monotonicNow:()=>0,setTimeout:(fn,ms)=>{timers.push(ms);return 1;},clearTimeout:()=>{}});
+  assert.equal(parent.deadlineAt,601000);assert.deepEqual(timers,[600000]);await parent.rollback();
+  assert.equal(disposed,1);assert.equal(argsClosed,1);assert.equal(signals.listenerCount('SIGINT'),0);
 });

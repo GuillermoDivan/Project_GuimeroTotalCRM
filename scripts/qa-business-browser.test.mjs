@@ -81,10 +81,12 @@ test('AR74-F1 genuine DirectResources FD disposed or CLOSED-before-exit rejects 
       const launched=await controller.launch(cap,()=>child);fakeRoots.push({child,done:launched.done});child.emit('spawn');
       const binding=controller.binding(cap),ack=phase=>controller.acknowledge(cap,`CRM_QA_CONTROL run=${run} resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=${child.pid} phase=${phase}`);
       assert.ok(ack('BOUND'),'SETUP_FAKE_BOUND');privacySetupJvmBinding(controller,cap,'BOUND');
-      if(fault==='disposed')await controller.dispose(cap);else{assert.ok(ack('CLOSED')&&ack('BOUND'),'SETUP_FAKE_CLOSED_OBSERVATION');}
+      if(fault==='disposed'){await assert.rejects(controller.dispose(cap),/LIFETIME_PENDING/);privacySetupJvmBinding(controller,cap,'BOUND');
+        child.emit('exit',0,null);child.emit('close',0,null);await launched.done;await controller.dispose(cap);
+      }else{assert.ok(ack('CLOSED')&&ack('BOUND'),'SETUP_FAKE_CLOSED_OBSERVATION');}
       const row=controller.summary().resources.find(value=>value.resourceId===binding.CRM_QA_CONTROL_RESOURCE);let writes=0;
       rejected(()=>{privacySetupJvmBinding(controller,cap,'BOUND');writes++;}); // EXACT helper used immediately before the real handoff's IPC write.
-      assert.ok(!row.exited&&row.phase==='BOUND'&&row.pid===child.pid&&writes===0&&(fault==='disposed'?row.disposed:row.closures===1),'SETUP_CLOSED_CONTROL_REGAINED_AUTHORITY');
+      assert.ok(row.pid===child.pid&&writes===0&&(fault==='disposed'?row.disposed&&row.exited&&row.streamClosed:!row.exited&&row.phase==='BOUND'&&row.closures===1),'SETUP_CLOSED_CONTROL_REGAINED_AUTHORITY');
     }
   }finally{
     for(const value of fakeRoots){value.child.emit('exit',0,null);value.child.emit('close',0,null);await value.done;}

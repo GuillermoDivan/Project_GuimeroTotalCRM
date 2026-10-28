@@ -51,7 +51,8 @@ export class DirectResources {
   async prepare(file, controlled = true) {
     const capability = Object.freeze({});
     const record = { capability, resource: randomUUID(), phase: 'PREPARED', controlled, child: null, exited: false,
-      streamClosed: false, bound: new Set(), closed: new Set(), failed: false, fd: null, io: Promise.resolve(), stopSent: false };
+      streamClosed: false, bound: new Set(), closed: new Set(), failed: false, fd: null, io: Promise.resolve(), ioPending: 0, stopSent: false,
+      preparing: true, creatorInvoked: false, launching: false, disposing: false, disposed: false, closePromise: null };
     this.#bindings.set(capability, record); this.#records.add(record); // Before any create/start/await.
     try {
       if (controlled) {
@@ -64,8 +65,8 @@ export class DirectResources {
         record.controlHash = digest(record.header); record.position = Buffer.byteLength(record.header);
         await writeAll(record.fd, Buffer.from(record.header), 0);
       }
-      return capability;
-    } catch (error) { record.failed = true; record.phase = 'FAILED'; await this.dispose(capability).catch(() => {}); throw error; }
+      record.preparing = false; return capability;
+    } catch (error) { record.preparing = false; record.failed = true; record.phase = 'FAILED'; await this.dispose(capability).catch(() => {}); throw error; }
   }
   binding(capability) {
     const record = this.#bindings.get(capability);
@@ -76,39 +77,58 @@ export class DirectResources {
   owns(capability) { return this.#bindings.has(capability); }
   async prime(capability, variant) {
     const record = this.#bindings.get(capability);
-    if (!record || record.phase !== 'PREPARED' || !record.fd || !['stop', 'partial', 'wrong'].includes(variant)) throw new Error('Invalid prepared control test');
+    if (!record || record.phase !== 'PREPARED' || record.preparing || record.disposing || record.disposed || !record.fd || !['stop', 'partial', 'wrong'].includes(variant)) throw new Error('Invalid prepared control test');
     const [, , run, resource, nonce] = record.header.trim().split(' ');
     const frame = `CRMCTRL1 STOP_RESOURCE ${run} ${resource} ${variant === 'wrong' ? 'wrong-binding' : nonce}${variant === 'partial' ? '' : '\n'}`;
-    await writeAll(record.fd, Buffer.from(frame), record.position);
-    if (variant === 'stop') record.stopSent = true; // A queued request is consumed before bootstrap.
+    record.ioPending++;
+    const request = record.io.then(async () => { await writeAll(record.fd, Buffer.from(frame), record.position);
+      if (variant === 'stop') record.stopSent = true; }); // A queued request is consumed before bootstrap.
+    record.io = request.then(() => { record.ioPending--; }, () => { record.ioPending--; record.failed = true; record.ioFailed = true; record.phase = 'UNCONFIRMED'; });
+    await request;
     // Partial data is overwritten, not interpreted as a STOP, by a later complete request.
   }
   async launch(capability, create, install = () => {}) {
     const record = this.#bindings.get(capability);
-    if (!record || record.phase !== 'PREPARED') throw new Error('Invalid launch capability');
-    record.phase = 'SPAWNING';
+    if (!record || record.phase !== 'PREPARED' || record.preparing || record.launching || record.creatorInvoked
+        || record.disposing || record.disposed || record.ioPending || record.controlled && !record.fd) throw new Error('Invalid launch capability');
+    record.launching = true;
     try {
       requireProcessEffectsActive(this.paused());
-      const child = create(this.binding(capability));
-      record.child = child; // FIRST statement after spawn returns; never rediscover by PID.
-      record.done = new Promise((resolve, reject) => {
-        child.once('error', () => { record.failed = true; record.phase = 'FAILED'; reject(new Error('Direct root startup failed')); });
-        child.once('exit', (code, signal) => { record.exited = true; record.code = code; record.signal = signal; });
-        child.once('close', (code, signal) => { record.exited = true; record.streamClosed = true; record.code = code; record.signal = signal;
-          record.phase = record.failed ? 'FAILED' : 'CLOSED'; resolve({ code, signal }); });
-        child.once('spawn', () => { if (!record.stopSent && !record.exited) record.phase = 'RUNNING'; });
-      });
+      const binding = this.binding(capability);
+      if (record.disposing || record.disposed || record.ioPending) throw new Error('Invalid launch capability');
+      record.phase = 'SPAWNING'; record.creatorInvoked = true; // UNKNOWN immediately BEFORE invoking the creator.
+      record.child = create(binding); // FIRST statement on return retains the original, never metadata/PID discovery.
+      const child = record.child; let resolveDone, rejectDone, observerFailure;
+      record.done = new Promise((resolve, reject) => { resolveDone = resolve; rejectDone = reject; });
       record.done.catch(() => {}); // Observed even if reader/hook installation fails.
+      const notify = () => { if (record.exited && record.streamClosed) {
+        record.phase = record.failed ? 'FAILED' : 'CLOSED'; resolveDone({ code: record.code, signal: record.signal });
+      } };
+      const observe = (event, callback, once = true) => {
+        try { child[once ? 'once' : 'on'](event, callback); }
+        catch (error) { observerFailure ??= error; record.failed = true; rejectDone(error); }
+      };
+      observe('error', () => { record.failed = true; record.phase = 'FAILED'; rejectDone(new Error('Direct root startup failed')); }, false);
+      observe('exit', (code, signal) => { if (!record.exited) { record.exited = true; record.code = code; record.signal = signal; } notify(); });
+      observe('close', () => { record.streamClosed = true; notify(); }); // close NEVER manufactures exit.
+      observe('spawn', () => { if (!record.stopSent && !record.exited && !record.streamClosed && !record.failed) record.phase = 'RUNNING'; });
+      if (observerFailure) throw observerFailure;
       install(child, line => this.acknowledge(capability, line));
       return { child, capability, done: record.done };
     } catch (error) {
       record.failed = true; record.phase = 'UNCONFIRMED';
-      // Rollback uses the capability captured before start. No PID lookup or signal fallback.
-      try { if (record.child && !record.exited && record.controlled) await this.stop(capability); }
-      catch (secondary) { error.cleanupFailure = secondary; }
-      try { await this.dispose(capability); } catch (secondary) { error.cleanupFailure ??= secondary; }
+      const secondary = failure => { record.cleanupFailure ??= failure;
+        if (failure !== error) try { error.cleanupFailure ??= failure; } catch { /* Preserve even primitive/frozen primaries. */ } };
+      // Start cooperative cleanup, observe rejection, but never wait for uncertain IO before returning the primary.
+      if (record.child && !record.exited && !record.streamClosed && record.controlled) {
+        try { void Promise.resolve(this.stop(capability)).catch(secondary); } catch (failure) { secondary(failure); }
+      }
+      if (!record.creatorInvoked) { // A genuine pre-creator hold may release only the preparation prefix.
+        record.launching = false;
+        try { void Promise.resolve(this.dispose(capability)).catch(secondary); } catch (failure) { secondary(failure); }
+      }
       throw error;
-    }
+    } finally { record.launching = false; }
   }
   acknowledge(capability, line) {
     const record = this.#bindings.get(capability);
@@ -122,27 +142,37 @@ export class DirectResources {
   async stop(capability) {
     if (this.paused()) return { accepted: false, reason: 'HOLD' };
     const record = this.#bindings.get(capability);
-    if (!record || !record.child || record.exited || !record.controlled || !record.fd || record.ioFailed) return { accepted: false, reason: 'UNREGISTERED_OR_EXITED' };
+    if (!record || !record.child || record.exited || record.streamClosed || record.disposing || record.disposed || !record.controlled || !record.fd || record.ioFailed) return { accepted: false, reason: 'UNREGISTERED_OR_EXITED' };
+    record.ioPending++;
     const request = record.io.then(async () => {
-      if (record.exited || !record.fd || record.ioFailed) return { accepted: false, reason: 'EXITED_OR_DISPOSED' };
+      if (record.exited || record.streamClosed || !record.fd || record.ioFailed) return { accepted: false, reason: 'EXITED_OR_DISPOSED' };
       if (record.stopSent) return { accepted: true, reason: 'ALREADY_REQUESTED' };
       const current = await record.fd.stat({ bigint: true });
       if (current.dev !== record.origin.dev || current.ino !== record.origin.ino) throw new Error('Control FD identity changed');
-      if (record.exited) return { accepted: false, reason: 'EXITED' };
+      if (record.exited || record.streamClosed) return { accepted: false, reason: 'EXITED' };
       const [, , run, resource, nonce] = record.header.trim().split(' ');
       const frame = Buffer.from(`CRMCTRL1 STOP_RESOURCE ${run} ${resource} ${nonce}\n`);
       await writeAll(record.fd, frame, record.position);
       record.position += frame.length; record.stopSent = true; record.phase = 'STOP_REQUESTED';
       return { accepted: true, reason: 'OWNED_FD_REQUEST_COMPLETE' };
     });
-    record.io = request.catch(() => { record.failed = true; record.ioFailed = true; record.phase = 'UNCONFIRMED'; });
+    record.io = request.then(() => { record.ioPending--; }, () => { record.ioPending--; record.failed = true; record.ioFailed = true; record.phase = 'UNCONFIRMED'; });
     return request;
   }
   async dispose(capability) {
     const record = this.#bindings.get(capability); if (!record) return;
-    await record.io;
-    const fd = record.fd; record.fd = null;
-    if (fd) await fd.close(); // Never unlink by pathname; retain internal control artifact, including replacements.
+    if (record.closePromise) return record.closePromise;
+    const eligible = () => !record.preparing && !record.launching && (!record.creatorInvoked || !!record.child && record.exited && record.streamClosed);
+    if (!eligible()) throw new Error('DIRECT_RESOURCE_LIFETIME_PENDING'); // Prompt denial; no cached rejection prevents a later genuine terminal.
+    record.disposing = true; // Synchronous exclusion of future launch/STOP before waiting for admitted IO.
+    record.closePromise = (async () => {
+      await record.io;
+      if (!eligible()) throw new Error('DIRECT_RESOURCE_LIFETIME_PENDING');
+      const fd = record.fd;
+      if (fd) await fd.close(); // One invocation only; a rejection keeps the original reference and promise.
+      record.fd = null; record.disposed = true;
+    })().catch(error => { record.failed = true; record.phase = 'UNCONFIRMED'; throw error; });
+    return record.closePromise;
   }
   capabilities() { return [...this.#records].map(record => record.capability); }
   summary() {
@@ -150,7 +180,7 @@ export class DirectResources {
       controlHash: record.controlHash ?? null, exited: record.exited, streamClosed: record.streamClosed,
       pid: record.child?.pid ?? null,
       exitCode: record.code ?? null, signal: record.signal ?? null,
-      disposed: record.fd === null,
+      disposed: record.disposed,
       bindings: record.bound.size, closures: record.closed.size, failed: record.failed,
       verified: !!record.child && record.exited && record.streamClosed && !record.failed
         && (!record.controlled || record.bound.size > 0 && record.bound.size === record.closed.size) }));
