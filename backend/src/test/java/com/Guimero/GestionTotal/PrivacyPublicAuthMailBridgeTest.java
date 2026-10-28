@@ -24,7 +24,8 @@ class PrivacyPublicAuthMailBridgeTest {
         long now;String stateOverride,tokenOverride;boolean assignedTokenPending=true;Runnable afterRead=()->{};
         final LoopbackSmtpFixture.Attempt assigned=new LoopbackSmtpFixture.Attempt(LoopbackSmtpFixture.Status.ACCEPTED,"To: "+EMAIL+"\n\nprivate-normalized-MIME");
         LoopbackSmtpFixture.Observation smtp;
-        int smtpReads;
+        int smtpReads,negativeMints,negativeChecks;String negativeToken="negative-"+UUID.randomUUID().toString();boolean negativeHashPresent;
+        Runnable afterMint=()->{},afterNegativeCheck=()->{};
         final Map<String,Map<String,List<String>>> graph=new LinkedHashMap<>();
         FakeData(){for(String table:List.of("usuarios","email_verification_tokens","empresas","clientes","tareas","mensajes_contacto"))graph.put(table,new LinkedHashMap<>());
             graph.get("usuarios").put("fixture-id",new ArrayList<>(Arrays.asList("fixture-value",null)));}
@@ -36,12 +37,23 @@ class PrivacyPublicAuthMailBridgeTest {
         public void noPendingMail(){noMail++;}
         public LoopbackSmtpFixture.Observation mailObservation(){smtpReads++;afterRead.run();return smtp;}
         public void validTokenUnconsumed(){queries++;if(!assignedTokenPending||confirmed)throw new IllegalStateException("PRIVATE_FAKE_ASSIGNED_TOKEN_CHANGED");}
+        public String mintNegativeVerification(){negativeMints++;afterMint.run();return negativeToken;}
+        public void requireNegativeAbsent(String token){negativeChecks++;need(token.equals(negativeToken));afterNegativeCheck.run();
+            if(negativeHashPresent)throw new IllegalStateException("PRIVATE_FAKE_NEGATIVE_HASH_PRESENT");}
     }
     static final class Session {
         final FakeData data=new FakeData();long now;boolean active=true;
-        final PrivacyPublicAuthMailBridge bridge=new PrivacyPublicAuthMailBridge(binding(),new PrivacyCanaries(),ACCOUNT,"http://127.0.0.1:14567",
-                "http://127.0.0.1:14568",
-                new PrivacyPublicAuthMailBridge.Oracle(data),()->{if(!active)throw new IllegalStateException("SYNTHETIC_STOP");},()->now,600_000_000_000L);
+        final PrivacyCanaries registry=new PrivacyCanaries();
+        final PrivacyPublicAuthMailBridge bridge;
+        Session(){this(false);}
+        Session(boolean withInvalid){
+            var oracle=new PrivacyPublicAuthMailBridge.Oracle(data);
+            PrivacyPublicAuthMailBridge.Activity activity=()->{if(!active)throw new IllegalStateException("SYNTHETIC_STOP");};
+            bridge=withInvalid?PrivacyPublicAuthMailBridge.forControlWithInvalid(binding(),registry,ACCOUNT,"http://127.0.0.1:14567",
+                    "http://127.0.0.1:14568",oracle,activity,()->now,600_000_000_000L)
+                    :new PrivacyPublicAuthMailBridge(binding(),registry,ACCOUNT,"http://127.0.0.1:14567",
+                    "http://127.0.0.1:14568",oracle,activity,()->now,600_000_000_000L);
+        }
         Map<String,Object> auth(){var ack=bridge.authenticate(JSON.valueToTree(base()));flush(ack);return ack;}
         void flush(Map<String,Object> ack){bridge.writeAck(new ByteArrayOutputStream(),ack);}
         Map<String,Object> send(Map<String,Object> frame){var ack=bridge.dispatch(JSON.valueToTree(frame));flush(ack);return ack;}
@@ -49,6 +61,9 @@ class PrivacyPublicAuthMailBridgeTest {
         void pending(){inputs();send(action(1,"pending"));}
         void mail(){pending();send(action(2,"mail"));}
         void confirmed(){mail();send(register(3,"VERIFICATION",TOKEN,"TOKENS"));data.confirmed=true;send(action(3,"confirmed"));}
+        void bothTokens(){mail();send(register(3,"VERIFICATION",TOKEN,"TOKENS"));send(register(4,"VERIFICATION",data.negativeToken,"TOKENS"));}
+        void unchanged(){bothTokens();send(action(3,"invalid-unchanged"));}
+        void completeInvalid(){unchanged();data.confirmed=true;send(action(4,"confirmed"));send(action(5,"idempotent"));}
     }
     @Test void finiteActionsExactMailAndSequencesLeavePrivacyIncomplete() {
         var s=new Session();s.pending();var mail=s.send(action(2,"mail"));
@@ -253,6 +268,150 @@ class PrivacyPublicAuthMailBridgeTest {
         var data=populated();var oracle=oracle(data);oracle.beforeInvalid();
         data.afterRead=()->{throw new IllegalStateException(EMAIL+TOKEN);};reject(oracle::invalidUnchanged);
         data.afterRead=()->{};reject(oracle::invalidUnchanged);reject(oracle::beforeInvalid);
+    }
+    @Test void invalidProtocolNineDispatchAndOneAuthHaveExactAssignedMailAndRegistrationCounters() throws Exception {
+        var s=new Session(true);s.pending();need(!PrivacyCanaries.operationLeak(s.data.negativeToken));
+        var ack=s.bridge.dispatch(JSON.valueToTree(action(2,"mail")));
+        need(ack.keySet().equals(Set.of("schema","ok","seq","action","mail"))&&ack.get("seq").equals(2)&&ack.get("action").equals("mail"));
+        need(ack.get("mail") instanceof Map);var mail=(Map<?,?>)ack.get("mail");
+        need(mail.keySet().equals(Set.of("to","url","invalidUrl"))&&mail.get("to").equals(EMAIL));
+        need(mail.get("url").equals("http://127.0.0.1:14567/verificar-email?token="+TOKEN)
+                &&mail.get("invalidUrl").equals("http://127.0.0.1:14567/verificar-email?token="+s.data.negativeToken));
+        need(!s.data.negativeToken.equals(TOKEN)&&s.data.negativeToken.matches("[A-Za-z0-9_-]{32,256}")
+                &&s.data.negativeMints==1&&s.data.negativeChecks==1&&s.data.mails==1&&s.data.graphs==1);
+        need(PrivacyCanaries.operationLeak(s.data.negativeToken)); // Genuine registry knowledge BEFORE mail ACK flush, not a channel counter.
+        s.flush(ack);var first=s.send(register(3,"VERIFICATION",TOKEN,"TOKENS"));var second=s.send(register(4,"VERIFICATION",s.data.negativeToken,"TOKENS"));
+        need(first.get("seq").equals(3)&&second.get("seq").equals(4)&&first.get("counts") instanceof Map&&second.get("counts") instanceof Map);
+        need(((Map<?,?>)first.get("counts")).get("VERIFICATION").equals(1));
+        var counts=(Map<?,?>)second.get("counts");need(counts.keySet().equals(Set.of("EMAIL","PASSWORD","BODY","ACCESS","REFRESH","VERIFICATION")));
+        need(counts.get("EMAIL").equals(1)&&counts.get("PASSWORD").equals(1)&&counts.get("VERIFICATION").equals(2)
+                &&counts.get("BODY").equals(0)&&counts.get("ACCESS").equals(0)&&counts.get("REFRESH").equals(0));
+        s.send(action(3,"invalid-unchanged"));need(s.data.graphs==2&&!s.data.confirmed);
+        s.data.confirmed=true;s.data.graph.get("usuarios").get("fixture-id").set(0,"confirmed");
+        s.send(action(4,"confirmed"));s.send(action(5,"idempotent"));s.bridge.expectedEof(null);
+        need(s.data.graphs==4&&s.data.mails==1&&s.data.negativeMints==1&&s.data.noMail==1);
+    }
+    @Test void invalidProtocolRejectsEqualMalformedOrPresentNegativeWithoutRetryOrRebase() throws Exception {
+        for(String value:List.of(TOKEN,"short","x".repeat(42)+"\n","x".repeat(257))) {
+            var s=new Session(true);s.pending();s.data.negativeToken=value;
+            reject(()->s.send(action(2,"mail")));need(s.data.negativeMints==1&&s.data.negativeChecks==0&&s.data.graphs==0);
+            reject(()->s.send(action(2,"mail")));need(s.data.negativeMints==1);
+        }
+        var present=new Session(true);present.pending();present.data.negativeHashPresent=true;
+        reject(()->present.send(action(2,"mail")));need(present.data.negativeMints==1&&present.data.negativeChecks==1&&present.data.graphs==0);
+        present.data.negativeHashPresent=false;reject(()->present.send(action(2,"mail")));need(present.data.negativeMints==1);
+    }
+    @Test void invalidProtocolAdmitsOnlyTheTwoAssignedValuesInClosedRegistrationOrderAndPhase() throws Exception {
+        for(String error:List.of("negative-first","foreign","replay-valid","wrong-phase","wrong-seq","extra","wrong-kind")) {
+            var s=new Session(true);s.mail();Map<String,Object> frame;
+            if(error.equals("negative-first"))frame=register(3,"VERIFICATION",s.data.negativeToken,"TOKENS");
+            else if(error.equals("foreign"))frame=register(3,"VERIFICATION","foreign-"+UUID.randomUUID(),"TOKENS");
+            else if(error.equals("wrong-phase"))frame=register(3,"VERIFICATION",TOKEN,"INPUTS");
+            else if(error.equals("wrong-seq"))frame=register(4,"VERIFICATION",TOKEN,"TOKENS");
+            else if(error.equals("wrong-kind"))frame=register(3,"BODY",TOKEN,"TOKENS");
+            else if(error.equals("extra")){frame=register(3,"VERIFICATION",TOKEN,"TOKENS");frame.put("withInvalid",true);}
+            else{s.send(register(3,"VERIFICATION",TOKEN,"TOKENS"));frame=register(4,"VERIFICATION",TOKEN,"TOKENS");}
+            reject(()->s.send(frame));int queries=s.data.queries;reject(()->s.send(action(3,"invalid-unchanged")));need(s.data.queries==queries);
+        }
+        var early=new Session(true);early.pending();reject(()->early.send(register(3,"VERIFICATION",TOKEN,"TOKENS")));need(early.data.negativeMints==0);
+    }
+    @Test void invalidProtocolRequiresBothRegistrationAcksFlushedBeforeItsSingleCheckpoint() throws Exception {
+        for(int registers:List.of(0,1)) {
+            var s=new Session(true);s.mail();if(registers==1)s.send(register(3,"VERIFICATION",TOKEN,"TOKENS"));
+            int graphs=s.data.graphs;reject(()->s.send(action(3,"invalid-unchanged")));need(s.data.graphs==graphs);
+        }
+        var unflushed=new Session(true);unflushed.mail();unflushed.send(register(3,"VERIFICATION",TOKEN,"TOKENS"));
+        var ack=unflushed.bridge.dispatch(JSON.valueToTree(register(4,"VERIFICATION",unflushed.data.negativeToken,"TOKENS")));
+        need(ack!=null);int graphs=unflushed.data.graphs;reject(()->unflushed.bridge.dispatch(JSON.valueToTree(action(3,"invalid-unchanged"))));need(unflushed.data.graphs==graphs);
+        var mailUnflushed=new Session(true);mailUnflushed.pending();mailUnflushed.bridge.dispatch(JSON.valueToTree(action(2,"mail")));
+        reject(()->mailUnflushed.send(register(3,"VERIFICATION",TOKEN,"TOKENS")));
+        need(mailUnflushed.data.mails==1&&mailUnflushed.data.negativeMints==1&&mailUnflushed.data.graphs==1);
+        var copied=new Session(true);copied.pending();var retained=copied.bridge.dispatch(JSON.valueToTree(action(2,"mail")));var output=new ByteArrayOutputStream();
+        reject(()->copied.bridge.writeAck(output,new LinkedHashMap<>(retained)));need(output.size()==0);
+    }
+    @Test void invalidProtocolCannotSkipCheckpointReplayActionsOrCrossThePositiveSourceContract() throws Exception {
+        var skip=new Session(true);skip.bothTokens();skip.data.confirmed=true;
+        reject(()->skip.send(action(3,"confirmed")));need(skip.data.graphs==1);
+        var replay=new Session(true);replay.unchanged();int graphs=replay.data.graphs;
+        reject(()->replay.send(action(3,"invalid-unchanged")));need(replay.data.graphs==graphs);
+        var positive=new Session();positive.mail();positive.send(register(3,"VERIFICATION",TOKEN,"TOKENS"));
+        reject(()->positive.send(register(4,"VERIFICATION","negative-"+UUID.randomUUID(),"TOKENS")));need(positive.data.negativeMints==0);
+        var crossed=new Session();crossed.mail();crossed.send(register(3,"VERIFICATION",TOKEN,"TOKENS"));
+        reject(()->crossed.send(action(3,"invalid-unchanged")));need(crossed.data.negativeMints==0);
+        var injected=new Session(true);var auth=base();auth.put("withInvalid",false);reject(()->injected.bridge.authenticate(JSON.valueToTree(auth)));
+    }
+    @Test void invalidProtocolEofIsExactlyAfterNineDispatchAndRejectsExtraFrames() throws Exception {
+        for(int stage=0;stage<7;stage++) {
+            var s=new Session(true);
+            switch(stage){case 1->s.auth();case 2->s.inputs();case 3->s.pending();case 4->s.mail();case 5->s.bothTokens();case 6->s.unchanged();default->{}}
+            reject(()->s.bridge.expectedEof(null));
+        }
+        var beforeRepeat=new Session(true);beforeRepeat.unchanged();beforeRepeat.data.confirmed=true;beforeRepeat.send(action(4,"confirmed"));
+        reject(()->beforeRepeat.bridge.expectedEof(null));
+        var extra=new Session(true);extra.completeInvalid();int graphs=extra.data.graphs;reject(()->extra.send(action(6,"idempotent")));need(extra.data.graphs==graphs);
+        var eof=new Session(true);eof.completeInvalid();reject(()->eof.bridge.expectedEof(JSON.valueToTree(action(6,"idempotent"))));
+        var ended=new Session(true);ended.completeInvalid();ended.bridge.expectedEof(null);reject(()->ended.send(action(6,"idempotent")));
+    }
+    @Test void invalidProtocolCheckpointUsesFreshSqlAndSmtpAndCannotRecoverAfterDrift() throws Exception {
+        for(String table:List.of("usuarios","email_verification_tokens","empresas","clientes","tareas","mensajes_contacto")) {
+            var s=new Session(true);s.bothTokens();s.data.graph.get(table).put("drift-id",List.of("changed"));
+            reject(()->s.send(action(3,"invalid-unchanged")));int graphs=s.data.graphs;s.data.graph.get(table).remove("drift-id");
+            reject(()->s.send(action(3,"invalid-unchanged")));need(s.data.graphs==graphs);
+        }
+        for(String drift:List.of("data","pending","framing","failed","mime","to")) {
+            var s=new Session(true);s.bothTokens();var old=s.data.smtp;s.data.smtp=changedMail(s.data,drift);
+            reject(()->s.send(action(3,"invalid-unchanged")));s.data.smtp=old;reject(()->s.send(action(4,"confirmed")));
+        }
+    }
+    @Test void invalidProtocolStopExpiryAtAssignmentAbsenceAndSnapshotForbidAckAndLaterEffects() throws Exception {
+        for(boolean expiry:List.of(false,true))for(String phase:List.of("mint","absence","snapshot")) {
+            var s=new Session(true);s.pending();Runnable stop=()->{if(expiry){s.now=600_000_000_000L;s.data.now=s.now;}else{s.active=false;s.data.alive=false;}};
+            if(phase.equals("mint"))s.data.afterMint=stop;else if(phase.equals("absence"))s.data.afterNegativeCheck=stop;else s.data.afterRead=stop;
+            reject(()->s.send(action(2,"mail")));need(s.data.negativeMints==1);
+            if(phase.equals("mint"))need(s.data.negativeChecks==0&&s.data.graphs==0);
+            if(phase.equals("absence"))need(s.data.graphs==0);
+            s.active=true;s.now=0;s.data.alive=true;s.data.now=0;
+            int queries=s.data.queries;reject(()->s.send(action(2,"mail")));need(s.data.queries==queries&&s.data.negativeMints==1);
+        }
+        for(boolean expiry:List.of(false,true)) {
+            var s=new Session(true);s.mail();s.send(register(3,"VERIFICATION",TOKEN,"TOKENS"));
+            var ack=s.bridge.dispatch(JSON.valueToTree(register(4,"VERIFICATION",s.data.negativeToken,"TOKENS")));
+            if(expiry)s.now=600_000_000_000L;else s.active=false;var output=new ByteArrayOutputStream();
+            reject(()->s.bridge.writeAck(output,ack));need(output.size()==0);s.active=true;s.now=0;
+            reject(()->s.send(action(3,"invalid-unchanged")));
+        }
+    }
+    @Test void invalidProtocolBindingSourceUnknownFieldsAndForeignAssignedValueRemainSticky() throws Exception {
+        for(String field:List.of("run","resource","operation","session","nonce","caseId","source","op","action")) {
+            var s=new Session(true);s.bothTokens();var frame=action(3,"invalid-unchanged");frame.put(field,"foreign");int graphs=s.data.graphs;
+            reject(()->s.send(frame));need(s.data.graphs==graphs);reject(()->s.send(action(3,"invalid-unchanged")));
+        }
+        var extra=new Session(true);extra.bothTokens();var frame=action(3,"invalid-unchanged");frame.put("sql","not-admitted");reject(()->extra.send(frame));
+    }
+    @Test void invalidProtocolNewDataMethodsDefaultToClosedRejectionNotAFalseNegativeAssignmentProof() throws Exception {
+        for(boolean explicitMint:List.of(false,true)) {
+            var fake=new FakeData();
+            var data=new PrivacyPublicAuthMailBridge.Data(){
+                public void active(){fake.active();}
+                public String userState(){return fake.userState();}
+                public String tokenCount(boolean consumed){return fake.tokenCount(consumed);}
+                public String confirmation(){return fake.confirmation();}
+                public Map<String,Map<String,List<String>>> graph(){return fake.graph();}
+                public void noPendingMail(){fake.noPendingMail();}
+                public String mintNegativeVerification() throws Exception {
+                    return explicitMint?fake.mintNegativeVerification():PrivacyPublicAuthMailBridge.Data.super.mintNegativeVerification();
+                }
+                // No requireNegativeAbsent override: a mint alone cannot prove absence in SQL.
+            };
+            var bridge=PrivacyPublicAuthMailBridge.forControlWithInvalid(binding(),new PrivacyCanaries(),ACCOUNT,
+                    "http://127.0.0.1:14567","http://127.0.0.1:14568",new PrivacyPublicAuthMailBridge.Oracle(data),()->{},()->0,600_000_000_000L);
+            var auth=bridge.authenticate(JSON.valueToTree(base()));bridge.writeAck(new ByteArrayOutputStream(),auth);
+            for(var frame:List.of(register(1,"EMAIL",EMAIL,"INPUTS"),register(2,"PASSWORD",PASSWORD,"INPUTS"),action(1,"pending"))) {
+                var ack=bridge.dispatch(JSON.valueToTree(frame));bridge.writeAck(new ByteArrayOutputStream(),ack);
+            }
+            reject(()->bridge.dispatch(JSON.valueToTree(action(2,"mail"))));need(fake.mails==1&&fake.graphs==0&&fake.negativeMints==(explicitMint?1:0));
+            reject(()->bridge.dispatch(JSON.valueToTree(action(2,"mail"))));need(fake.mails==1);
+        }
     }
     /** Closed pure-only entry for this class; uses the existing fixed JUnit launcher and its safety listener. */
     public static void main(String[] args) {
