@@ -2,10 +2,10 @@
 import { types } from 'node:util';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
-import { createPrivacyBrowserApplication, openPrivacyPublicChannel, __privacyPublicApplicationReference,
+import { createPrivacyBrowserApplication, openPrivacyPublicChannel, openPrivacyPublicChannelWithInvalid, __privacyPublicApplicationReference,
   __probePrivacyPublicStandby, watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
 import { openPrivacyPublicAuthMailSession } from './qa-privacy-browser-auth-mail-broker.mjs';
-import { openPreparedPrivacyBrowserPublicOwner } from './qa-privacy-browser-public-owner.mjs';
+import { openPreparedPrivacyBrowserPublicOwner, openPreparedPrivacyBrowserPublicOwnerWithInvalid } from './qa-privacy-browser-public-owner.mjs';
 
 const failure=()=>new Error('PRIVACY_PUBLIC_SETUP_REJECTED');
 const need=value=>{if(!value)throw failure();};
@@ -16,10 +16,13 @@ function exact(value,keys){need(value&&typeof value==='object'&&!types.isProxy(v
 const native=Object.freeze({createApplication:createPrivacyBrowserApplication,createChannel:openPrivacyPublicChannel,
   openOwner:openPreparedPrivacyBrowserPublicOwner,applicationReference:__privacyPublicApplicationReference,
   probe:__probePrivacyPublicStandby,watch:watchPrivacySetupControl,now:()=>performance.now(),epoch:()=>Date.now()});
+const nativeWithInvalid=Object.freeze({...native,createChannel:openPrivacyPublicChannelWithInvalid,openOwner:openPreparedPrivacyBrowserPublicOwnerWithInvalid});
 export function createPrivacyBrowserPublicSetup(options){return open(options,native);}
+export function createPrivacyBrowserPublicSetupWithInvalid(options){return open(options,nativeWithInvalid,true);}
 /** Explicit FAKE dependencies only; never selected through CLI/env/IPC/config. */
 export function __createPrivacyBrowserPublicSetup(options,dependencies){return open(options,exact(dependencies,Object.keys(native)));}
-function open(options,dep){
+export function __createPrivacyBrowserPublicSetupWithInvalid(options,dependencies){return open(options,exact(dependencies,Object.keys(native)),true);}
+function open(options,dep,withInvalid=false){
   const cfg=exact(options,['runId','operation','nodeResource','jvmResource','receiver','wire','originals','browserConfig','actorId','deadlineEpoch','admitEntry']);
   need(typeof cfg.runId==='string'&&/^\d{17}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(cfg.runId)
     &&[cfg.operation,cfg.nodeResource,cfg.jvmResource,cfg.actorId].every(uuid)&&cfg.nodeResource!==cfg.jvmResource);
@@ -33,7 +36,7 @@ function open(options,dep){
   let signalStop;const stopSignal=new Promise(resolve=>{signalStop=resolve;});
   let app,channel,owner,session,appFns,channelFns,ownerFns,watcher,apiOrigin,binding,incomingPeer;
   let appCreating=false,channelCreating=false,ownerCreating=false,stopping=false,closed=false,protocolEnded=false,workFinished=false;
-  let appJoined=false,browserJoined=false,channelJoined=false,indexProbeObserved=false,code='OK',closeWork,standby=0;
+  let appJoined=false,browserJoined=false,channelJoined=false,indexProbeObserved=false,code='OK',closeWork,standby=0,originalsVerified=false;
   let settleWork;const workSettlement=new Promise(resolve=>{settleWork=resolve;});
   const fail=value=>{if(code==='OK')code=value;};
   const admitted=()=>{try{if(cfg.admitEntry()===true&&dep.now()<deadline)return true;}catch{}
@@ -46,11 +49,21 @@ function open(options,dep){
     const value=await Promise.race([work,stopSignal.then(()=>{throw failure();})]);await gate();return value;};
   const retain=(value,keys)=>{const result=Object.create(null);for(const key of keys){need(typeof value?.[key]==='function');result[key]=value[key];}return Object.freeze(result);};
   const call=(value,methods,key,...args)=>Reflect.apply(methods[key],value,args);
+  const invalidOwnerClosed=o=>o?.scope==='OWN_PUBLIC_BROWSER_ONLY'&&o.state==='CLOSED_PARTIAL'&&o.code==='OK'&&o.cleanupCode===null
+    &&o.closed===true&&o.browserJoined===true&&o.filesJoined===true&&o.captureSourceComplete===true&&o.artifactsObserved===true&&o.artifactSafe===true
+    &&o.counts?.assertions===4&&o.c3==='INCOMPLETE'&&o.passed===false&&o.controlPassed===false;
+  const incompleteChannelClosed=c=>c?.code==='CLOSED_EARLY'&&c.socketClosed===true&&c.peerEnded===true&&c.writeFinished===true&&!c.hadError
+    &&c.source?.ended===true&&c.source.failed===false&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead
+    &&c.terminalAck===false&&c.complete===false;
   const summary=()=>{const o=ownerFns?call(owner,ownerFns,'summary'):null,c=channelFns?call(channel,channelFns,'summary'):null;
+    const invalidObserved=withInvalid&&code==='OK'&&originalsVerified&&closed&&protocolEnded&&appJoined&&browserJoined&&channelJoined
+      &&invalidOwnerClosed(o)&&o.sequenceObserved===true&&incompleteChannelClosed(c);
     return Object.freeze({schema:1,scope:'OWNED_PUBLIC_AUTH_MAIL_PARTIAL',caseId:'AUTH_MAIL',stage:'PUBLIC_AUTH_MAIL',
       result:code==='OK'?'INCOMPLETE_PRIVACY':'INCOMPLETE',code,c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false,
-      sequenceObserved:o?.sequenceObserved===true,publicSequenceObserved:code==='OK'&&closed&&protocolEnded&&o?.code==='OK'
-        &&o.sequenceObserved===true&&o.captureSourceComplete===true&&o.artifactSafe===true,
+      sequenceObserved:withInvalid?invalidObserved:o?.sequenceObserved===true,
+      publicSequenceObserved:code==='OK'&&closed&&protocolEnded&&o?.code==='OK'
+        &&o.sequenceObserved===true&&o.captureSourceComplete===true&&o.artifactSafe===true
+        &&(!withInvalid||invalidObserved),
       standbyProbes:standby,indexProbeObserved,counts:o?.counts??null,helperJavaHttp:null,appJoined,browserJoined,channelJoined,closed,
       appCreating,channelCreating,ownerCreating,channelEof:c?.peerEnded===true,channelFinished:c?.writeFinished===true});};
   const requestKnown=()=>{try{session?.stop();}catch{fail('PRIVACY_PUBLIC_SETUP_CLOSE');}
@@ -95,17 +108,24 @@ function open(options,dep){
     if(types.isPromise(owner)){const pending=owner;owner=undefined;owner=await pending;}
     ownerFns=retain(owner,['close','awaitClosed','summary','checkPublicOriginals']);ownerCreating=false;await step(()=>owner.ready);
     await step(()=>call(owner,ownerFns,'awaitClosed'));browserJoined=true;const observed=call(owner,ownerFns,'summary');
-    need(observed.closed===true&&observed.code==='OK'&&observed.sequenceObserved===true&&observed.captureSourceComplete===true&&observed.artifactSafe===true);
+     need(withInvalid?invalidOwnerClosed(observed)&&observed.sequenceObserved===false
+       :observed.closed===true&&observed.code==='OK'&&observed.sequenceObserved===true&&observed.captureSourceComplete===true&&observed.artifactSafe===true);
     await gate();await call(app,appFns,'close');await call(app,appFns,'awaitClosed');appJoined=true;const a=call(app,appFns,'summary');need(a.closed===true&&a.code==='OK');
     await step(()=>call(channel,channelFns,'endIncomplete'));const c=call(channel,channelFns,'summary');
     need(c.code==='CLOSED_EARLY'&&c.socketClosed&&c.peerEnded&&c.writeFinished&&!c.hadError&&c.source?.ended===true
-      &&c.source.failed===false&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead);protocolEnded=true;
+       &&c.source.failed===false&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead);protocolEnded=true;
+     if(withInvalid)need(incompleteChannelClosed(c));
   }catch{fail('PRIVACY_PUBLIC_SETUP_FAILED');}finally{workFinished=true;settleWork();await close();}return summary();})();
-  const checkPublicOriginals=()=>{try{need(code==='OK'&&admitted()&&closed&&protocolEnded&&appJoined&&browserJoined&&channelJoined&&ownerFns);
+  const checkPublicOriginals=()=>{if(withInvalid)originalsVerified=false;
+    try{need(code==='OK'&&admitted()&&closed&&protocolEnded&&appJoined&&browserJoined&&channelJoined&&ownerFns);
       const c=channelFns?call(channel,channelFns,'summary'):null;
       need(c?.socketClosed===true&&c.peerEnded===true&&c.writeFinished===true&&!c.hadError&&c.source?.ended===true&&c.source.failed===false
         &&c.source.queuedCount===0&&c.source.bufferedBytes===0&&!c.source.pendingRead&&cfg.originals.healthy()===true);
-      need(call(owner,ownerFns,'checkPublicOriginals')===true);need(admitted());return true;
+      need(call(owner,ownerFns,'checkPublicOriginals')===true);need(admitted());
+      if(withInvalid){const observed=call(owner,ownerFns,'summary'),currentChannel=call(channel,channelFns,'summary');
+        need(invalidOwnerClosed(observed)&&observed.sequenceObserved===true&&incompleteChannelClosed(currentChannel)&&cfg.originals.healthy()===true);
+        need(admitted());originalsVerified=true;}
+      return true;
     }catch{fail('PRIVACY_PUBLIC_SETUP_FAILED');return false;}};
   void done.catch(()=>{});const capability={};Object.defineProperties(capability,{ready:{value:ready},done:{value:done},close:{value:close},
     awaitClosed:{value:close},summary:{value:summary},nonceRef:{value:()=>nonce},checkPublicOriginals:{value:checkPublicOriginals}});return Object.freeze(capability);

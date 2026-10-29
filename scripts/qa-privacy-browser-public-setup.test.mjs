@@ -4,8 +4,9 @@ import path from 'node:path';
 import { EventEmitter } from 'node:events';
 import { root } from './qa-runtime.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
-import { claimPrivacyPublicAuthMailSession } from './qa-privacy-browser-auth-mail-broker.mjs';
-import { __createPrivacyBrowserPublicSetup } from './qa-privacy-browser-public-setup.mjs';
+import { claimPrivacyPublicAuthMailSession, claimPrivacyPublicAuthMailSessionWithInvalid } from './qa-privacy-browser-auth-mail-broker.mjs';
+import { createPrivacyBrowserPublicSetupWithInvalid, __createPrivacyBrowserPublicSetup, __createPrivacyBrowserPublicSetupWithInvalid } from './qa-privacy-browser-public-setup.mjs';
+import { readFile } from 'node:fs/promises';
 import { createPrivacyBrowserOriginals } from './qa-privacy-browser-child.mjs';
 import { __runPrivacyBrowserPublicEntry } from './qa-privacy-browser-public-entry.mjs';
 
@@ -13,7 +14,7 @@ import { __runPrivacyBrowserPublicEntry } from './qa-privacy-browser-public-entr
 // No Angular/SDK/native process, SQL, SMTP, filesystem or genuine browser observation is asserted.
 const need=(value,label='PUBLIC_SETUP_CONTROL')=>assert.ok(value,label),tick=()=>new Promise(resolve=>setImmediate(resolve));
 function deferred(){let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};}
-function fixture(extra={}){
+function fixture(extra={},withInvalid=false){
   const events=[],state={now:0,epoch:1000000,stop:false,appClosed:false,channelClosed:false,last:null,frames:[],ownerClosed:false,reads:0};
   const ids={runId:'20261027110300000-11111111-1111-4111-8111-111111111111',operation:'22222222-2222-4222-8222-222222222222',
     nodeResource:'33333333-3333-4333-8333-333333333333',jvmResource:'44444444-4444-4444-8444-444444444444',actorId:'55555555-5555-4555-8555-555555555555'};
@@ -24,7 +25,8 @@ function fixture(extra={}){
     if(extra.authWait)await extra.authWait.promise;if(extra.expireAuth)state.now=600000;const frame=state.last;
     if(!frame.op)return {schema:1,ok:true,caseId:'AUTH_MAIL',source:'PUBLIC',account,apiOrigin};
     if(frame.op==='register-known'){counts[frame.kind]++;return {schema:1,ok:true,seq:frame.seq,kind:frame.kind,counts:{...counts}};}
-    return {schema:1,ok:true,seq:frame.seq,action:frame.action,...(frame.action==='mail'?{mail:{to:account.email,url:origin+'/verificar-email?token='+'v'.repeat(43)}}:{})};
+    return {schema:1,ok:true,seq:frame.seq,action:frame.action,...(frame.action==='mail'?{mail:{to:account.email,url:origin+'/verificar-email?token='+'v'.repeat(43),
+      ...(withInvalid?{invalidUrl:origin+'/verificar-email?token='+'x'.repeat(43)}:{})}}:{})};
   },healthy:()=>!state.channelClosed};
   const originals=createPrivacyBrowserOriginals();
   const cfg={...ids,originals,browserConfig:{executable:'FAKE',executableSha256:'a'.repeat(64),env:{}},deadlineEpoch:1600000,admitEntry:()=>true,
@@ -36,7 +38,7 @@ function fixture(extra={}){
   const channel={ready:Promise.resolve(),wire:()=>javaWire,async endIncomplete(){events.push('FIN');need(state.appClosed&&state.ownerClosed,'BARRIERS_BEFORE_FIN');state.channelClosed=true;},
     close(){events.push('channelClose');state.channelClosed=true;return Promise.resolve();},awaitClosed:async()=>{channel.close();},
     summary:()=>({code:state.channelClosed?'CLOSED_EARLY':'OK',attempted:true,socketClosed:state.channelClosed,peerEnded:state.channelClosed,writeFinished:state.channelClosed,hadError:false,
-      source:{ended:state.channelClosed,failed:false,queuedCount:0,bufferedBytes:0,pendingRead:false}})};
+      ...(withInvalid?{terminalAck:false,complete:false}:{}),source:{ended:state.channelClosed,failed:false,queuedCount:0,bufferedBytes:0,pendingRead:false,...state.channelSource},...state.channelProjection})};
   const dep={now:()=>state.now,epoch:()=>state.epoch,watch:()=>({close:async()=>{events.push('watchClose');}}),
     createApplication(options){events.push('appCreate');need(options.originals===originals);admitApi=options.admitApi;return extra.appWait?extra.appWait.promise.then(()=>app):app;},
     async probe(){events.push('standby');},createChannel(options){events.push('channelCreate');bindingRef=options.binding;wireRef=javaWire;return channel;},
@@ -47,16 +49,25 @@ function fixture(extra={}){
       const capture=new PrivacyBrowserCapture(),context=new EventEmitter();context.pages=()=>[];context.close=async()=>context.emit('close');const attachment=capture.attach(context);
       state.capture=capture;
       if(extra.sinkLeak)context.emit('requestfailed',{failure:()=>({errorText:account.email}),url:()=>origin+'/ordinary'});
-      const claim=claimPrivacyPublicAuthMailSession({session:options.session,wire:wireRef,binding:bindingRef,origin,active:options.stopGate});
+      state.ownerOptions=options;let checked=false,ownerCode='OK';
+      const claim=(withInvalid?claimPrivacyPublicAuthMailSessionWithInvalid:claimPrivacyPublicAuthMailSession)({session:options.session,wire:wireRef,binding:bindingRef,origin,active:options.stopGate});
+      state.sessionConsumedBeforeClose=options.session.status().state==='CONSUMED';
       ownerWork=(async()=>{const cap=await claim.attachCapture(capture);events.push('UI');await cap.remember.remember('email',account.email);await cap.remember.remember('password',account.password);
-        await cap.broker.pending();cap.remember.expectTokens();await cap.broker.mail();await cap.remember.remember('verification','v'.repeat(43));await cap.broker.confirmed();await cap.broker.idempotent();
-        await attachment.close();need(capture.secretSummary().values===3&&!capture.secretSummary().sealed,'SAME_CAPTURE_NO_SEAL');state.ownerClosed=true;events.push('browserBarrier');})();
-      void ownerWork.catch(()=>{});return {ready:ownerWork,close:()=>ownerWork,awaitClosed:()=>ownerWork,
-        checkPublicOriginals:()=>{events.push('checkOriginals');return state.ownerClosed&&capture.inspectPublicCapture().state==='NOMATCH'&&originals.checkPublicRegistry(capture);},
-        summary:()=>({code:'OK',closed:state.ownerClosed,sequenceObserved:state.ownerClosed,
-        captureSourceComplete:capture.captureSummary().sourceComplete,artifactSafe:!extra.artifactUnsafe,counts:{browser:4,options:2,responses:4,assertions:3,auxiliary:null}})};
+        await cap.broker.pending();cap.remember.expectTokens();await cap.broker.mail();await cap.remember.remember('verification','v'.repeat(43));
+        if(withInvalid){await cap.remember.remember('verification','x'.repeat(43));await cap.broker.invalidUnchanged();}
+        await cap.broker.confirmed();await cap.broker.idempotent();
+        await attachment.close();need(capture.secretSummary().values===(withInvalid?4:3)&&!capture.secretSummary().sealed,'SAME_CAPTURE_NO_SEAL');state.ownerClosed=true;events.push('browserBarrier');})();
+      void ownerWork.catch(()=>{});const capability={ready:ownerWork,close:()=>ownerWork,awaitClosed:async()=>{if(extra.ownerBarrier)await extra.ownerBarrier.promise;await ownerWork;},
+        checkPublicOriginals:()=>{events.push('checkOriginals');if(withInvalid)checked=false;
+          const ok=state.ownerClosed&&capture.inspectPublicCapture().state==='NOMATCH'&&originals.checkPublicRegistry(capture);
+          if(withInvalid){checked=ok;if(!ok)ownerCode='PRIVACY_PUBLIC_OWNER_SOURCE';}return ok;},
+        summary:()=>({code:withInvalid?ownerCode:'OK',closed:state.ownerClosed,sequenceObserved:withInvalid?checked&&ownerCode==='OK'&&state.ownerClosed:state.ownerClosed,
+          ...(withInvalid?{scope:'OWN_PUBLIC_BROWSER_ONLY',state:'CLOSED_PARTIAL',cleanupCode:null,browserJoined:state.ownerClosed,filesJoined:state.ownerClosed,artifactsObserved:true,
+            c3:'INCOMPLETE',passed:false,controlPassed:false}:{}),
+        captureSourceComplete:capture.captureSummary().sourceComplete,artifactSafe:!extra.artifactUnsafe,counts:{browser:withInvalid?5:4,options:2,responses:withInvalid?5:4,assertions:withInvalid?4:3,auxiliary:null},...state.ownerProjection})};
+      state.owner=capability;return capability;
     }};
-  return {cfg,dep,events,state,bootstrap:()=>bootstrap,open:()=>__createPrivacyBrowserPublicSetup(cfg,dep)};
+  return {cfg,dep,events,state,bootstrap:()=>bootstrap,open:()=>(withInvalid?__createPrivacyBrowserPublicSetupWithInvalid:__createPrivacyBrowserPublicSetup)(cfg,dep)};
 }
 test('PUBLIC setup authenticates once, builds assigned API before UI, joins browser/app before genuine FIN contract',{timeout:3000},async()=>{
   const f=fixture(),cap=f.open();need(JSON.stringify(cap)==='{}');const result=await cap.done;
@@ -140,4 +151,113 @@ test('PUBLIC setup private admission denial is sticky even if caller gate later 
   const cap=f.open();while(!f.events.includes('java:auth'))await tick();allowed=false;wait.resolve();const result=await cap.done;
   allowed=true;need(result.code==='PRIVACY_PUBLIC_SETUP_STOPPED'&&!result.publicSequenceObserved&&result.closed
     &&f.events.includes('appClose')&&f.events.includes('channelClose')&&!f.events.includes('build')&&!cap.checkPublicOriginals(),'SETUP_ADMISSION_RECOVERED_AFTER_STOP');
+});
+
+// Negative owner/app/channel are EXPLICIT FAKES. Owner model defers observation exactly as §125;
+// session/claim/Remember/Capture/originals are genuine algorithms, no UI/SQL/SMTP/browser result.
+const invalidFixture=extra=>fixture(extra,true);
+function endExternal(f){f.cfg.originals.endWrapper('stdout');f.cfg.originals.endWrapper('stderr');}
+test('PUBLIC WithInvalid setup is a source-fixed import-safe export and rejects profile options without effects',async()=>{
+  need(typeof createPrivacyBrowserPublicSetupWithInvalid==='function');
+  const source=await readFile(new URL('./qa-privacy-browser-public-setup.mjs',import.meta.url),'utf8');
+  need(source.includes('createChannel:openPrivacyPublicChannelWithInvalid,openOwner:openPreparedPrivacyBrowserPublicOwnerWithInvalid')
+    &&source.includes('return open(options,nativeWithInvalid,true)'),'SOURCE_SELECTED_NEGATIVE_FACTORIES_MISSING');
+  for(const extra of [{withInvalid:true},{profile:'negative'},{stage:'PUBLIC_INVALID'},{deadlineEpoch:'1600000'}]){
+    const f=invalidFixture();Object.assign(f.cfg,extra);assert.throws(()=>f.open());need(f.events.length===0);
+  }
+});
+test('PUBLIC WithInvalid setup preliminary closure stays unobserved until external EOF then the same retained checker, without an EOF cycle',{timeout:3000},async()=>{
+  const f=invalidFixture(),cap=f.open();need(JSON.stringify(cap)==='{}');const preliminary=await cap.done;
+  need(preliminary.code==='OK'&&preliminary.closed&&preliminary.appJoined&&preliminary.browserJoined&&preliminary.channelJoined
+    &&preliminary.channelEof&&preliminary.channelFinished&&!preliminary.sequenceObserved&&!preliminary.publicSequenceObserved,'NEGATIVE_PRELIMINARY_MISTAKEN_FOR_OBSERVATION');
+  need(!f.events.includes('checkOriginals')&&f.cfg.originals.healthy()&&f.state.owner.summary().sequenceObserved===false);
+  need(f.state.frames.length===10&&f.state.frames.filter(frame=>!frame.op).length===1);
+  need(f.state.frames.filter(frame=>frame.op==='register-known').map(frame=>frame.seq).join()==='1,2,3,4');
+  need(f.state.frames.filter(frame=>frame.op==='public-auth-mail').map(frame=>frame.action).join()==='pending,mail,invalid-unchanged,confirmed,idempotent');
+  need(f.state.ownerOptions.originals===f.cfg.originals&&f.state.ownerOptions.binding.nonce===cap.nonceRef()
+    &&f.state.sessionConsumedBeforeClose&&f.state.ownerOptions.session.status().state==='STOPPED');
+  need(f.events.indexOf('java:auth')<f.events.indexOf('build')&&f.events.indexOf('build')<f.events.indexOf('UI')
+    &&f.events.indexOf('browserBarrier')<f.events.indexOf('appClose')&&f.events.indexOf('appClose')<f.events.indexOf('FIN'));
+  endExternal(f);need(!cap.summary().sequenceObserved&&!cap.summary().publicSequenceObserved&&f.cfg.originals.healthy());
+  need(cap.checkPublicOriginals()===true,'NEGATIVE_FINAL_ORIGINALS_FAILED');const result=cap.summary();
+  need(result.sequenceObserved&&result.publicSequenceObserved&&result.counts.assertions===4&&result.helperJavaHttp===null
+    &&!result.passed&&!result.controlPassed&&!result.privacyVerified&&result.c3==='INCOMPLETE');
+  need(f.events.indexOf('checkOriginals')>f.events.indexOf('FIN')&&f.state.capture.secretSummary().values===4
+    &&f.state.capture.secretSummary().counts.verification===2&&!f.state.capture.secretSummary().sealed);
+  need(Object.keys(f.bootstrap()).length===10&&f.bootstrap().deadlineEpoch===1600000&&f.bootstrap().nonce===cap.nonceRef());
+});
+test('PUBLIC WithInvalid setup denies wrong owner code profile state or incomplete closure metadata before FIN, never calls checker early',{timeout:3000},async()=>{
+  for(const projection of [{code:'PRIVACY_PUBLIC_OWNER_FAILED'},{scope:'OTHER'},{state:'OPENING_OR_RUNNING'},
+    {sequenceObserved:true},{counts:{browser:4,options:2,responses:4,assertions:3,auxiliary:null}},
+    {browserJoined:false},{filesJoined:false},{artifactsObserved:false},{artifactSafe:false},{passed:true}]){
+    const f=invalidFixture();f.state.ownerProjection=projection;const cap=f.open(),result=await cap.done;
+    need(result.code!=='OK'&&result.closed&&!result.sequenceObserved&&!result.publicSequenceObserved&&!f.events.includes('FIN')&&!f.events.includes('checkOriginals'));
+  }
+});
+test('PUBLIC WithInvalid setup missing external EOF or genuine wrapper/capture LEAK never becomes an expected incomplete success',{timeout:3000},async()=>{
+  for(const target of ['stdout-only','wrapper','capture']){
+    const f=invalidFixture({sinkLeak:target==='capture'});
+    if(target==='wrapper')f.cfg.originals.writeWrapper('stdout','Setup-password!');
+    const cap=f.open();await cap.done;if(target==='stdout-only')f.cfg.originals.endWrapper('stdout');else endExternal(f);
+    need(cap.checkPublicOriginals()===false&&cap.summary().code!=='OK'&&!cap.summary().sequenceObserved&&!cap.summary().publicSequenceObserved);
+    need(cap.checkPublicOriginals()===false&&!f.state.capture.secretSummary().sealed);
+  }
+});
+test('PUBLIC WithInvalid setup requires exact true and current owner observation after checker false throw Promise or optimistic boolean',{timeout:3000},async()=>{
+  for(const mode of ['false','throw','promise','optimistic']){
+    const f=invalidFixture(),open=f.dep.openOwner;
+    f.dep.openOwner=options=>{const owner=open(options),check=owner.checkPublicOriginals;owner.checkPublicOriginals=()=>{
+      if(mode==='throw')throw new Error('PRIVATE_CHECKER_FAILURE');if(mode==='false')return false;
+      if(mode==='promise'){check();return Promise.resolve(true);}return true; // No genuine owner observation in optimistic mode.
+    };return owner;};
+    const cap=f.open();await cap.done;endExternal(f);need(cap.checkPublicOriginals()===false);
+    need(cap.summary().code!=='OK'&&!cap.summary().sequenceObserved&&!cap.summary().publicSequenceObserved&&cap.checkPublicOriginals()===false);
+  }
+});
+test('PUBLIC WithInvalid setup rechecks same owner and originals, revokes prior observation after drift and ignores replaced methods',{timeout:3000},async()=>{
+  for(const drift of ['capture','wrapper']){
+    const f=invalidFixture(),cap=f.open();await cap.done;endExternal(f);need(cap.checkPublicOriginals()===true&&cap.summary().publicSequenceObserved);
+    let replacements=0;f.state.owner.checkPublicOriginals=()=>{replacements++;return true;};
+    if(drift==='capture')f.state.capture.registerSecret('body','unexpected-public-kind');
+    else assert.throws(()=>f.cfg.originals.writeWrapper('stdout','late'),{message:'PRIVACY_BROWSER_ORIGINALS_INCOMPLETE'});
+    need(cap.checkPublicOriginals()===false&&replacements===0&&!cap.summary().sequenceObserved&&!cap.summary().publicSequenceObserved);
+    need(cap.checkPublicOriginals()===false);
+  }
+});
+test('PUBLIC WithInvalid setup final checker post-gates and channel source status cannot reuse an optimistic owner result',{timeout:3000},async()=>{
+  for(const drift of ['admission','channel']){
+    const f=invalidFixture(),open=f.dep.openOwner;let allowed=true;f.cfg.admitEntry=()=>allowed;
+    f.dep.openOwner=options=>{const owner=open(options),check=owner.checkPublicOriginals;owner.checkPublicOriginals=()=>{
+      const ok=check();if(drift==='admission')allowed=false;else f.state.channelSource={bufferedBytes:2};return ok;};return owner;};
+    const cap=f.open();await cap.done;endExternal(f);need(cap.checkPublicOriginals()===false&&!cap.summary().publicSequenceObserved);
+    allowed=true;f.state.channelSource={bufferedBytes:0};need(cap.checkPublicOriginals()===false&&!cap.summary().sequenceObserved);
+  }
+});
+test('PUBLIC WithInvalid setup STOP inherited deadline and control rejection deny later build/owner and retain known independent closures',{timeout:3000},async()=>{
+  for(const mode of ['control','expiry','entry']){
+    const wait=deferred(),f=invalidFixture({authWait:wait});let admitted=true;f.cfg.admitEntry=()=>admitted;
+    const cap=f.open();while(!f.events.includes('java:auth'))await tick();
+    if(mode==='control')f.state.stop=true;if(mode==='expiry')f.state.now=600000;if(mode==='entry')admitted=false;
+    wait.resolve();const result=await cap.done;f.state.stop=false;f.state.now=0;admitted=true;
+    need(result.code!=='OK'&&result.closed&&!result.publicSequenceObserved&&!result.sequenceObserved&&!f.events.includes('build')&&!f.events.includes('ownerCreate'));
+    need(f.events.includes('appClose')&&f.events.includes('channelClose')&&cap.checkPublicOriginals()===false);
+  }
+});
+test('PUBLIC WithInvalid setup does not use early checker to break an original owner barrier, and missing method/creator remains UNKNOWN',{timeout:3000},async()=>{
+  const barrier=deferred(),f=invalidFixture({ownerBarrier:barrier}),cap=f.open();while(!f.events.includes('browserBarrier'))await tick();
+  need(!cap.summary().closed&&!cap.summary().publicSequenceObserved&&cap.checkPublicOriginals()===false&&!f.events.includes('checkOriginals'));
+  barrier.resolve();await cap.done;need(!cap.summary().publicSequenceObserved);
+  for(const mode of ['creator','missing-checker']){
+    const g=invalidFixture({ownerError:mode==='creator'});if(mode==='missing-checker'){const open=g.dep.openOwner;g.dep.openOwner=options=>{const owner=open(options);delete owner.checkPublicOriginals;return owner;};}
+    const pending=g.open();while(!g.events.includes('ownerCreate'))await tick();await tick();await tick();
+    need(!pending.summary().closed&&!pending.summary().sequenceObserved&&!pending.summary().publicSequenceObserved
+      &&g.events.includes('appClose')&&g.events.includes('channelClose'));
+  }
+});
+test('PUBLIC WithInvalid setup preserved public shape carries four assertions without parser hacks and final EOF/checker nominal closure is not STOP',{timeout:3000},async()=>{
+  const positive=fixture(),old=positive.open();await old.done;
+  const f=invalidFixture(),cap=f.open();await cap.done;endExternal(f);need(cap.checkPublicOriginals()===true);
+  need(Object.keys(cap.summary()).sort().join()===Object.keys(old.summary()).sort().join(),'SETUP_PUBLIC_SHAPE_CHANGED');
+  need(cap.summary().counts.assertions===4&&old.summary().counts.assertions===3&&cap.summary().code==='OK'&&cap.summary().result==='INCOMPLETE_PRIVACY');
+  need(cap.checkPublicOriginals()===true&&cap.summary().publicSequenceObserved&&!cap.summary().privacyVerified);
 });
