@@ -124,8 +124,8 @@ test('PUBLIC setup rejects missing private admission and deadline coercion befor
   const f=fixture();let coerced=0;f.cfg.deadlineEpoch={valueOf(){coerced++;return 1600000;}};
   assert.throws(()=>f.open());need(coerced===0&&f.events.length===0,'SETUP_DEADLINE_OBJECT_COERCED');
 });
-test('PUBLIC real entry and setup keep pre-receipt monotonic end through epoch regression with dormant timers',{timeout:3000},async()=>{
-  for(const expires of [false,true]){const f=fixture({expireAuth:expires}),runtime=new EventEmitter(),lines=[];let reads=0,setup;
+test('PUBLIC real entry and negative setup keep pre-receipt monotonic end through epoch regression with dormant timers',{timeout:3000},async()=>{
+  for(const expires of [false,true]){const f=fixture({expireAuth:expires},true),runtime=new EventEmitter(),lines=[];let reads=0,setup;
     runtime.argv=['node','fixed'];runtime.pid=100;runtime.connected=true;
     runtime.env={CRM_QA_RUN_ID:f.cfg.runId,CRM_QA_BUSINESS_OPERATION:f.cfg.operation,CRM_QA_CONTROL_RESOURCE:f.cfg.nodeResource,CRM_QA_CONTROL_HASH:'a'.repeat(64)};
     runtime.stdout={write(text,callback){lines.push(text);callback?.();return true;}};runtime.stderr={write(_text,callback){callback?.();return true;}};
@@ -138,12 +138,12 @@ test('PUBLIC real entry and setup keep pre-receipt monotonic end through epoch r
       watch:()=>({close:async()=>{},summary:()=>({readFailed:false})}),now:f.dep.now,epoch:f.dep.epoch,schedule:()=>1,cancel:()=>{},
       browser:async()=>{f.state.now+=100000;f.state.epoch+=100000;f.state.epoch-=100000; // 100s work + 100s wall-clock regression.
         return {executable:path.resolve('fake-pinned-browser.exe'),executableSha256:'a'.repeat(64)};},
-      createSetup:options=>{setup=__createPrivacyBrowserPublicSetup(options,f.dep);return setup;}};
+      createSetup:options=>{setup=__createPrivacyBrowserPublicSetupWithInvalid(options,f.dep);return setup;}};
     const result=await __runPrivacyBrowserPublicEntry(runtime,dependencies);
     need(result.fdClosed&&result.closed&&setup.summary().closed,'EXPIRY_PREVENTED_PHYSICAL_CLOSERS');
     if(expires)need(result.code==='PRIVACY_PUBLIC_SETUP_STOPPED'&&!result.publicSequenceObserved&&!result.originalsVerified&&runtime.exitCode===1
       &&!f.events.includes('build')&&!f.events.includes('ownerCreate'),'SETUP_REPROJECTED_ENTRY_DEADLINE');
-    else need(result.code==='OK'&&result.publicSequenceObserved&&result.originalsVerified&&runtime.exitCode===0,'NOMINAL_WITH_TIME_REJECTED');
+    else need(result.code==='OK'&&result.publicSequenceObserved&&result.originalsVerified&&result.counts.assertions===4&&runtime.exitCode===0,'NOMINAL_WITH_TIME_REJECTED');
     need(lines.filter(line=>line.startsWith('CRM_QA_PRIVACY_PUBLIC_END ')).length===1&&!result.passed&&!result.privacyVerified&&result.c3==='INCOMPLETE');}
 });
 test('PUBLIC setup private admission denial is sticky even if caller gate later flips and still closes known siblings',{timeout:3000},async()=>{

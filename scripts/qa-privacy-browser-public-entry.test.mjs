@@ -5,7 +5,7 @@ import path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import { __runPrivacyBrowserPublicEntry } from './qa-privacy-browser-public-entry.mjs';
 import { createPrivacyBrowserOriginals, installPrivacyBrowserNativeGuard } from './qa-privacy-browser-child.mjs';
-import { privateMessages, privacyPublicEnd } from './qa-business-browser-child.mjs';
+import { privateMessages, privacyPublicEndWithInvalid } from './qa-business-browser-child.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 
 // Explicit process/control/receipt/setup fakes. No FD, Chrome, JVM, SDK, HTTP, SQL or SMTP.
@@ -18,8 +18,8 @@ function fixture(){
   const events=[],lines=[],runtime=new EventEmitter();let config,setupOptions,originals,clock=100,epoch=1000000,stop=false;
   const summary={schema:1,scope:'OWNED_PUBLIC_AUTH_MAIL_PARTIAL',caseId:'AUTH_MAIL',stage:'PUBLIC_AUTH_MAIL',
     result:'INCOMPLETE_PRIVACY',code:'OK',c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false,
-    sequenceObserved:true,publicSequenceObserved:true,standbyProbes:1,indexProbeObserved:true,
-    counts:{browser:4,options:2,responses:6,assertions:3,auxiliary:null},helperJavaHttp:null,
+    sequenceObserved:false,publicSequenceObserved:false,standbyProbes:1,indexProbeObserved:true,
+    counts:{browser:5,options:2,responses:7,assertions:4,auxiliary:null},helperJavaHttp:null,
     appJoined:true,browserJoined:true,channelJoined:true,closed:true,appCreating:false,channelCreating:false,ownerCreating:false,
     channelEof:true,channelFinished:true};
   Object.assign(runtime,{argv:['node','fixed-entry.mjs'],versions:{node:'24.14.1'},pid:100,connected:true,
@@ -34,9 +34,11 @@ function fixture(){
   const wire={healthy:()=>true,send:async()=>{},next:async()=>{events.push('config');runtime.emit('message',config);return config;}};
   const capture=new PrivacyBrowserCapture(),context=new EventEmitter();context.pages=()=>[];context.close=async()=>context.emit('close');
   const attachment=capture.attach(context);for(const [kind,value]of Object.entries(publicValues))capture.registerSecret(kind,value);
+  capture.registerSecret('verification','x'.repeat(43)); // Assigned negative value in this explicit FAKE setup model.
   const setup={done:Promise.resolve(),close:async()=>{events.push('setupClose');},awaitClosed:async()=>{await attachment.close();events.push('physicalSettlement');},
     summary:()=>summary,nonceRef:()=>nonce,checkPublicOriginals:()=>{events.push('checkOriginals');
-      return capture.inspectPublicCapture().state==='NOMATCH'&&originals.checkPublicRegistry(capture);}};
+       const ok=capture.inspectPublicCapture().state==='NOMATCH'&&originals.checkPublicRegistry(capture);
+       summary.sequenceObserved=summary.publicSequenceObserved=ok;return ok;}};
   let stopCallback,timerCallback;
   const dep={originals:()=>{events.push('originals');originals=createPrivacyBrowserOriginals();return originals;},
     messages:()=>wire,validate:async()=>{events.push('validate');assert.ok(runtime.stdout.write!==stdout&&runtime.stderr.write!==stderr,'CAPTURE_NOT_INSTALLED');},
@@ -50,7 +52,7 @@ function fixture(){
     clock:value=>{clock=value;},epoch:value=>{epoch=value;},stop:()=>{stop=true;stopCallback?.();},expire:()=>timerCallback?.()};
 }
 const terminal=f=>{const line=f.lines.find(value=>value.text.startsWith('CRM_QA_PRIVACY_PUBLIC_END '));
-  return line?privacyPublicEnd(JSON.parse(line.text.slice('CRM_QA_PRIVACY_PUBLIC_END '.length))):null;};
+  return line?privacyPublicEndWithInvalid(JSON.parse(line.text.slice('CRM_QA_PRIVACY_PUBLIC_END '.length))):null;};
 const start=f=>__runPrivacyBrowserPublicEntry(f.runtime,f.dep);
 
 // Genuine IPC queue/health algorithm; runtime, receipt, control reader and setup remain explicit fakes.
@@ -180,7 +182,13 @@ test('PUBLIC entry import is inert and its native entry is source-fixed without 
   const source=await readFile(new URL('./qa-privacy-browser-public-entry.mjs',import.meta.url),'utf8');
   assert.ok(source.includes("runtime.argv.length===2")&&source.includes("runtime.versions.node==='24.14.1'")
     &&source.includes('readPrivacyBrowserControlReceipt(receiptSha256)')&&source.includes('browserReceipt(frontend,cache,binding.receipt)')
-    &&source.includes('retainPrivacyBrowserLifetime(run(process,native))'),'FIXED_ENTRY_OR_PIN_GUARD_MISSING');
+    &&source.includes('retainPrivacyBrowserLifetime(run(process,native))')
+    &&source.includes('createSetup:createPrivacyBrowserPublicSetupWithInvalid')
+    &&source.includes('const project=()=>privacyPublicEndWithInvalid('),'FIXED_ENTRY_OR_PIN_GUARD_MISSING');
+});
+test('PUBLIC active entry refuses legacy observed3/min4 terminal rather than falling back to positive projection',async()=>{
+  const f=fixture();f.summary.counts={browser:4,options:2,responses:4,assertions:3,auxiliary:null};
+  const result=await start(f);assert.ok(result===undefined&&terminal(f)===null&&f.runtime.exitCode===1,'LEGACY_PUBLIC_TERMINAL_ACCEPTED');
 });
 test('PUBLIC entry binds control and receipt before setup and passes exact original references',async()=>{
   const f=fixture(),outcome=await start(f),keys=['runId','operation','nodeResource','jvmResource','receiver','wire','originals','browserConfig','actorId','deadlineEpoch','admitEntry'];

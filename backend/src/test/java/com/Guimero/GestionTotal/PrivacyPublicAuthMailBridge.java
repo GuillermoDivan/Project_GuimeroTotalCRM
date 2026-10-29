@@ -92,7 +92,7 @@ final class PrivacyPublicAuthMailBridge {
     static PrivacyPublicAuthMailBridge forFixture(BusinessAcceptanceFixture f,Binding binding,String origin,long deadline) throws Exception {
         return forFixture(f,binding,origin,deadline,false);
     }
-    /** Prepared B1 variant only. No existing FixtureIT/selector calls this factory yet. */
+    /** Source-fixed B1 variant selected by the PUBLIC PF03 fixture. */
     static PrivacyPublicAuthMailBridge forFixtureWithInvalid(BusinessAcceptanceFixture f,Binding binding,String origin,long deadline) throws Exception {
         return forFixture(f,binding,origin,deadline,true);
     }

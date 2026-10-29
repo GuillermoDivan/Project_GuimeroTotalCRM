@@ -119,7 +119,7 @@ class PrivacyBrowserFixtureIT {
         PublicExchange(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
             this(bridge,deadline,clock,activity,false);
         }
-        /** Prepared source-fixed variant; the active PF03 broker still uses the legacy constructor and seven dispatches. */
+        /** Source-fixed negative exchange; the legacy seven-dispatch constructor remains for positive controls. */
         static PublicExchange withInvalid(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
             return new PublicExchange(bridge,deadline,clock,activity,true);
         }
@@ -303,10 +303,10 @@ class PrivacyBrowserFixtureIT {
             var peer=listener.accept();synchronized(this){accepted=peer;if(closing)peer.close();check(!closing);}
             listener.close();f.active();accepted.setSoTimeout(timeout());
             var input=accepted.getInputStream();var output=accepted.getOutputStream();
-            var bridge=PrivacyPublicAuthMailBridge.forFixture(f,binding,setup.origin(),deadline);
-            var exchange=new PublicExchange(bridge,deadline,System::nanoTime,f::active);
+            var bridge=PrivacyPublicAuthMailBridge.forFixtureWithInvalid(f,binding,setup.origin(),deadline);
+            var exchange=PublicExchange.withInvalid(bridge,deadline,System::nanoTime,f::active);
             var auth=exchange.readAuth(input,accepted);f.active();exchange.authenticateAndWrite(auth,output);
-            for(int i=0;i<7;i++){var node=exchange.readNext(input,accepted);f.active();exchange.dispatchAndWrite(node,output);}
+            for(int i=0;i<9;i++){var node=exchange.readNext(input,accepted);f.active();exchange.dispatchAndWrite(node,output);}
             exchange.expectedEof(exchange.readNext(input,accepted));f.active();eof=true;
             accepted.shutdownOutput();accepted.close();check(accepted.isClosed());observed=true;
         }

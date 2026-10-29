@@ -23,7 +23,7 @@ function terminal(delta = {}) {
   return { schema: 1, scope: 'OWNED_PUBLIC_AUTH_MAIL_PARTIAL', caseId: 'AUTH_MAIL', stage: 'PUBLIC_AUTH_MAIL',
     result: 'INCOMPLETE_PRIVACY', code: 'OK', c3: 'INCOMPLETE', passed: false, controlPassed: false, privacyVerified: false,
     sequenceObserved: true, publicSequenceObserved: true, standbyProbes: 1, indexProbeObserved: true,
-    counts: { browser: 4, options: 2, responses: 4, assertions: 3, auxiliary: null }, helperJavaHttp: null,
+    counts: { browser: 5, options: 2, responses: 7, assertions: 4, auxiliary: null }, helperJavaHttp: null,
     appJoined: true, browserJoined: true, channelJoined: true, closed: true, appCreating: false, channelCreating: false,
     ownerCreating: false, channelEof: true, channelFinished: true, originalsVerified: true, fdClosed: true, ...delta };
 }
@@ -107,6 +107,11 @@ async function harness(settings = {}) {
 }
 const isRejected = value => assert.rejects(value, { message: 'PRIVACY_PUBLIC_CHILD_REJECTED' });
 async function admitted(settings) { const h = await harness(settings), cap = h.start(); await cap.ready; await h.bindJvm(); await cap.handoffPeer(h.peer(), h.jvmCapability); return { h, cap }; }
+test('PUBLIC active adapter rejects observed legacy3/min4 END even with authentic original control and physical terminals',async()=>{
+  const {h,cap}=await admitted();h.finish(terminal({counts:{browser:4,options:2,responses:4,assertions:3,auxiliary:null}}));
+  const result=await cap.done;assert.ok(!result.transportVerified&&!result.publicSequenceObserved&&result.summary===null);
+  await cap.dispose();assert.equal(cap.summary().disposed,true);await h.cleanupJvm();
+});
 
 test('PUBLIC failed pre-BOUND root disposes its physical Node control once without verifying transport or disposing borrowed JVM',async()=>{
   const h=await harness({disconnectBeforeBound:true}),cap=h.start();await isRejected(cap.ready);

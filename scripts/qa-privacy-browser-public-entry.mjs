@@ -5,12 +5,12 @@ import { types } from 'node:util';
 import { realpath } from 'node:fs/promises';
 import { root, owned, frontend, cache } from './qa-runtime.mjs';
 import { openControlReceiver, requireProcessEffectsActive } from './qa-process-effects.mjs';
-import { privateMessages, privacyPublicEnd } from './qa-business-browser-child.mjs';
+import { privateMessages, privacyPublicEndWithInvalid } from './qa-business-browser-child.mjs';
 import { createPrivacyBrowserOriginals, retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 import { readPrivacyBrowserControlReceipt } from './qa-privacy-browser.mjs';
 import { browserReceipt } from './qa-frontend.mjs';
 import { watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
-import { createPrivacyBrowserPublicSetup } from './qa-privacy-browser-public-setup.mjs';
+import { createPrivacyBrowserPublicSetupWithInvalid } from './qa-privacy-browser-public-setup.mjs';
 
 const rejected=()=>new Error('PRIVACY_PUBLIC_ENTRY_REJECTED');
 const need=value=>{if(!value)throw rejected();};
@@ -20,7 +20,7 @@ function exact(value,keys){need(value&&typeof value==='object'&&!types.isProxy(v
   for(const key of keys){const field=Object.getOwnPropertyDescriptor(value,key);need(field&&'value'in field);result[key]=field.value;}return result;}
 
 const native=Object.freeze({
-  originals:createPrivacyBrowserOriginals,messages:privateMessages,watch:watchPrivacySetupControl,createSetup:createPrivacyBrowserPublicSetup,
+  originals:createPrivacyBrowserOriginals,messages:privateMessages,watch:watchPrivacySetupControl,createSetup:createPrivacyBrowserPublicSetupWithInvalid,
   epoch:()=>Date.now(),now:()=>performance.now(),schedule:setTimeout,cancel:clearTimeout,
   validate:async runtime=>{requireProcessEffectsActive();need(runtime.argv.length===2&&runtime.versions.node==='24.14.1'&&runtime.connected
     &&runtime.env.CRM_QA_CHECKOUT_ROOT===await realpath(root)&&await realpath(runtime.cwd())===await realpath(root));},
@@ -124,7 +124,7 @@ async function run(runtime,dep){
     // Three genuine PUBLIC classes and all originals are a partial observation, never C3/seal/PASS.
     const observed=setup?call('summary'):empty();
     if(code==='OK'&&observed.code!=='OK')code=observed.code;
-    const project=()=>privacyPublicEnd({...observed,code,result:code==='OK'?'INCOMPLETE_PRIVACY':'INCOMPLETE',
+    const project=()=>privacyPublicEndWithInvalid({...observed,code,result:code==='OK'?'INCOMPLETE_PRIVACY':'INCOMPLETE',
       publicSequenceObserved:code==='OK'&&observed.publicSequenceObserved===true&&originalsVerified&&fdClosed,originalsVerified:code==='OK'&&originalsVerified,fdClosed});
     try{admitEntry();finalSummary=project();let line='CRM_QA_PRIVACY_PUBLIC_END '+JSON.stringify(finalSummary)+'\n';
       if(!admitEntry()&&finalSummary.code==='OK'){finalSummary=project();line='CRM_QA_PRIVACY_PUBLIC_END '+JSON.stringify(finalSummary)+'\n';}

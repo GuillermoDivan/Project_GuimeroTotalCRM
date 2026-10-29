@@ -442,7 +442,7 @@ function publicNodeOutcome() {
     passed:false,controlPassed:false,privacyVerified:false,sequenceObserved:true,publicSequenceObserved:true,indexProbeObserved:true,
     appJoined:true,browserJoined:true,channelJoined:true,closed:true,appCreating:false,channelCreating:false,ownerCreating:false,
     channelEof:true,channelFinished:true,originalsVerified:true,fdClosed:true,standbyProbes:1,
-    counts:{browser:6,options:2,responses:7,assertions:3,auxiliary:null},helperJavaHttp:null}};
+    counts:{browser:6,options:2,responses:7,assertions:4,auxiliary:null},helperJavaHttp:null}};
 }
 test('PF03 literal selector and exact Java summary remain separate from PF01/PF02 and CLI, without importing preparing adapters',async()=>{
   const base=publicJavaSummary(),selector=base.selector;assert.equal(typeof runPrivacyBrowserPublicAuthMail,'function');
@@ -458,10 +458,20 @@ test('PF03 literal selector and exact Java summary remain separate from PF01/PF0
   assert.ok(summaryShape({...base,privacyPublic:{...base.privacyPublic,helperHttp:5}},selector),'REAL_HELPER_COUNT_NOT_BROWSER_TOTAL');
   const java=await readFile(path.join(root,'backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java'),'utf8');
   assert.ok(java.includes('new Selection("PF03",PrivacyBrowserFixtureIT.class.getName(),"publicAuthMailEndsPartialAfterOwnedCleanup")'));
+  const fixture=await readFile(path.join(root,'backend/src/test/java/com/Guimero/GestionTotal/PrivacyBrowserFixtureIT.java'),'utf8');
+  const active=fixture.slice(fixture.indexOf('private static final class NodePublicBroker'),fixture.indexOf('@Test',fixture.indexOf('private static final class NodePublicBroker')));
+  assert.ok(active.includes('PrivacyPublicAuthMailBridge.forFixtureWithInvalid(f,binding,setup.origin(),deadline)')
+    &&active.includes('PublicExchange.withInvalid(bridge,deadline,System::nanoTime,f::active)')
+    &&active.includes('for(int i=0;i<9;i++)'),'PF03_ACTIVE_JAVA_PROFILE_MIXED'); // Static wiring only, not fixture/SQL execution.
 });
 test('PF03 candidate needs both exact sequences and original Node summary closures, never PF02 infrastructure or exit0 alone',()=>{
   const make=()=>({summary:publicJavaSummary(),setupOutcome:publicNodeOutcome(),exit:{code:0,signal:null},brokerReady:true,stdinFinished:true,stdinClosed:true});
   assert.equal(__privacyPublicSequenceCandidate(make()),true);
+  for(const counts of [{browser:4,options:2,responses:4,assertions:3,auxiliary:null},
+    {browser:5,options:2,responses:5,assertions:3,auxiliary:null},
+    {browser:4,options:100,responses:100,assertions:4,auxiliary:null}]){
+    const f=make();f.setupOutcome.summary.counts=counts;assert.equal(__privacyPublicSequenceCandidate(f),false,'LEGACY_OR_MISSING_CHECKPOINT_CANDIDATE');
+  }
   for(const field of ['brokerReady','stdinFinished','stdinClosed']){const f=make();f[field]=false;assert.equal(__privacyPublicSequenceCandidate(f),false);}
   for(const field of ['publicSequenceObserved','complete','captureSafe','resourcesClosed']){const f=make();f.summary[field]=false;assert.equal(__privacyPublicSequenceCandidate(f),false);}
   for(const delta of [{tests:0},{failed:1},{skipped:1},{cancelled:true},{cases:{PF03:'FAIL'}},{failureCode:'BUSINESS_ASSERTION_FAILED'}]){

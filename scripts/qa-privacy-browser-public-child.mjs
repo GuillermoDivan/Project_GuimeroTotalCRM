@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { types } from 'node:util';
 import { DirectResources, openControlReceiver } from './qa-process-effects.mjs';
-import { privateMessages, privacyPublicBootstrap, privacyPublicEnd, privacySetupJvmBinding } from './qa-business-browser-child.mjs';
+import { privateMessages, privacyPublicBootstrap, privacyPublicEndWithInvalid, privacySetupJvmBinding } from './qa-business-browser-child.mjs';
 import { OriginalOutputCapture, owned, root, shaFile } from './qa-runtime.mjs';
 import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 
@@ -144,7 +144,7 @@ function start(options, dep) {
               if (match[5] === 'BOUND') boundSeen = true; else closedSeen = true;
             } else {
               need(boundSeen && closedSeen && line.startsWith(prefix) && !terminal);
-              terminal = privacyPublicEnd(JSON.parse(line.slice(prefix.length)));
+              terminal = privacyPublicEndWithInvalid(JSON.parse(line.slice(prefix.length)));
             }
           }
         } catch { fail('SOURCE'); void close().catch(() => {}); }
