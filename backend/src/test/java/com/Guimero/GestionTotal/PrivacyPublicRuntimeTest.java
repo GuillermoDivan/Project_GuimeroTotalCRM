@@ -32,28 +32,51 @@ class PrivacyPublicRuntimeTest {
         @Override public void setSoTimeout(int timeout){timeouts.add(timeout);}
     }
     static final class FakeData implements PrivacyPublicAuthMailBridge.Data {
-        int queries;boolean confirmed;
-        public void active(){}
+        int queries,mails,graphs,mints,absenceChecks;boolean confirmed;
+        Runnable activity=()->{};
+        final String negativeToken="negative-"+UUID.randomUUID();
+        final LoopbackSmtpFixture.Attempt assigned=new LoopbackSmtpFixture.Attempt(LoopbackSmtpFixture.Status.ACCEPTED,"To: runtime@example.invalid\n\nprivate-runtime-MIME");
+        LoopbackSmtpFixture.Observation smtp;
+        public void active(){activity.run();}
         public String userState(){queries++;return confirmed?"USER:1:1":"USER:1:0";}
         public String tokenCount(boolean consumed){queries++;return "1";}
-        public String confirmation(){return "v".repeat(43);}
-        public Map<String,Map<String,List<String>>> graph(){var result=new LinkedHashMap<String,Map<String,List<String>>>();
+        public String confirmation(){mails++;smtp=new LoopbackSmtpFixture.Observation(1,assigned,assigned,0,false,false,false,false);return "v".repeat(43);}
+        public Map<String,Map<String,List<String>>> graph(){graphs++;var result=new LinkedHashMap<String,Map<String,List<String>>>();
             for(String table:List.of("usuarios","email_verification_tokens","empresas","clientes","tareas","mensajes_contacto"))result.put(table,Map.of());return result;}
         public void noPendingMail(){}
+        public LoopbackSmtpFixture.Observation mailObservation(){active();return smtp;}
+        public void validTokenUnconsumed(){active();if(confirmed)throw new IllegalStateException("SYNTHETIC_TOKEN_CONSUMED");}
+        public String mintNegativeVerification(){active();mints++;return negativeToken;}
+        public void requireNegativeAbsent(String value){active();absenceChecks++;if(!negativeToken.equals(value))throw new IllegalStateException("SYNTHETIC_UNASSIGNED_NEGATIVE");}
     }
     static final class Session {
         long now;boolean alive=true;final FakeData data=new FakeData();
         final Binding binding=new Binding(RUN,JVM.toString(),OP.toString(),"55555555-5555-4555-8555-555555555555","n".repeat(43));
         final PrivacyCanaries registry=new PrivacyCanaries();
-        final PrivacyPublicAuthMailBridge bridge=new PrivacyPublicAuthMailBridge(binding,registry,ACCOUNT,"http://127.0.0.1:14567","http://127.0.0.1:14568",
-                new PrivacyPublicAuthMailBridge.Oracle(data),this::active,()->now,BUDGET);
-        final PrivacyBrowserFixtureIT.PublicExchange exchange=new PrivacyBrowserFixtureIT.PublicExchange(bridge,BUDGET,()->now,this::active);
+        final PrivacyPublicAuthMailBridge bridge;
+        final PrivacyBrowserFixtureIT.PublicExchange exchange;
+        Session(){this(false,false);}
+        Session(boolean withInvalid){this(withInvalid,withInvalid);}
+        Session(boolean invalidBridge,boolean invalidExchange){
+            data.activity=()->{active();if(now>=BUDGET)throw new IllegalStateException("SYNTHETIC_DATA_DEADLINE");};
+            var oracle=new PrivacyPublicAuthMailBridge.Oracle(data);
+            bridge=invalidBridge?PrivacyPublicAuthMailBridge.forControlWithInvalid(binding,registry,ACCOUNT,"http://127.0.0.1:14567","http://127.0.0.1:14568",oracle,this::active,()->now,BUDGET)
+                    :new PrivacyPublicAuthMailBridge(binding,registry,ACCOUNT,"http://127.0.0.1:14567","http://127.0.0.1:14568",oracle,this::active,()->now,BUDGET);
+            exchange=invalidExchange?PrivacyBrowserFixtureIT.PublicExchange.withInvalid(bridge,BUDGET,()->now,this::active)
+                    :new PrivacyBrowserFixtureIT.PublicExchange(bridge,BUDGET,()->now,this::active);
+        }
         void active(){if(!alive)throw new IllegalStateException("SYNTHETIC_STOP");}
         Map<String,Object> base(){return new LinkedHashMap<>(Map.of("run",binding.run(),"resource",binding.resource(),"operation",binding.operation(),"session",binding.session(),"nonce",binding.nonce()));}
         void auth() throws Exception {exchange.authenticateAndWrite(JSON.valueToTree(base()),new ByteArrayOutputStream());}
         Map<String,Object> registration(int seq,String kind,String value,String phase){var result=base();result.putAll(Map.of("op","register-known","caseId","AUTH_MAIL","seq",seq,"kind",kind,"value",value,"phase",phase));return result;}
         Map<String,Object> action(int seq,String action){var result=base();result.putAll(Map.of("op","public-auth-mail","caseId","AUTH_MAIL","source","PUBLIC","seq",seq,"action",action));return result;}
         void send(Map<String,Object> value) throws Exception {var node=exchange.readNext(new ByteArrayInputStream(frame(value)),new FakeSocket());exchange.dispatchAndWrite(node,new ByteArrayOutputStream());}
+        void throughMail() throws Exception {auth();send(registration(1,"EMAIL",(String)ACCOUNT.get("email"),"INPUTS"));
+            send(registration(2,"PASSWORD",(String)ACCOUNT.get("password"),"INPUTS"));send(action(1,"pending"));send(action(2,"mail"));}
+        void bothTokens() throws Exception {throughMail();send(registration(3,"VERIFICATION","v".repeat(43),"TOKENS"));send(registration(4,"VERIFICATION",data.negativeToken,"TOKENS"));}
+        void unchanged() throws Exception {bothTokens();send(action(3,"invalid-unchanged"));}
+        void confirmedInvalid() throws Exception {unchanged();data.confirmed=true;send(action(4,"confirmed"));}
+        void completeInvalid() throws Exception {confirmedInvalid();send(action(5,"idempotent"));}
     }
     @Test void publicBootstrapHasTenExactFieldsSameIdsAndRetainsPreparationBudget() throws Exception {
         var parsed=parse(bootstrap());need(parsed.base().run().equals(RUN)&&parsed.base().nodeResource().equals(NODE));
@@ -127,5 +150,101 @@ class PrivacyPublicRuntimeTest {
         need(PrivacyTestLauncher.privacyBrowserReadySelections().equals(List.of(new PrivacyTestLauncher.Selection("PF00",PrivacyBrowserFixtureIT.class.getName(),"backendReadinessAndBoundRegistrationBridge"))));
         need(PrivacyTestLauncher.privacyBrowserSetupSelections().getFirst().id().equals("PF01")&&PrivacyTestLauncher.privacyBrowserSetupSelections().getFirst().method().equals("nodeBootstrapOnlyEndsIncompleteWithoutBrowserTerminal"));
         need(PrivacyTestLauncher.privacyBrowserBuildSelections().getFirst().id().equals("PF02")&&PrivacyTestLauncher.privacyBrowserBuildSelections().getFirst().method().equals("ownedBuildAndInputRegistrationEndIncomplete"));
+    }
+    private static int flushedDispatches(Session s) throws Exception {
+        return flushedDispatches(s.exchange);
+    }
+    private static int flushedDispatches(PrivacyBrowserFixtureIT.PublicExchange exchange) throws Exception {
+        var field=PrivacyBrowserFixtureIT.PublicExchange.class.getDeclaredField("dispatched");field.setAccessible(true);return field.getInt(exchange);
+    }
+    private static void rejectedExchange(Work work) throws Exception {
+        boolean failed=false;try{work.run();}catch(IllegalStateException failure){failed="PRIVACY_PUBLIC_READ_REJECTED".equals(failure.getMessage())&&failure.getCause()==null;}need(failed);
+    }
+    @Test void invalidExchangeHasNineFlushedDispatchesAuthSeparateAndDelegatesFinalEofToActualBridge() throws Exception {
+        var s=new Session(true);need(flushedDispatches(s)==0);s.auth();need(flushedDispatches(s)==0);
+        s.send(s.registration(1,"EMAIL",(String)ACCOUNT.get("email"),"INPUTS"));need(flushedDispatches(s)==1);
+        s.send(s.registration(2,"PASSWORD",(String)ACCOUNT.get("password"),"INPUTS"));s.send(s.action(1,"pending"));s.send(s.action(2,"mail"));
+        need(flushedDispatches(s)==4&&s.data.mails==1&&s.data.mints==1&&s.data.absenceChecks==1&&s.data.graphs==1);
+        s.send(s.registration(3,"VERIFICATION","v".repeat(43),"TOKENS"));s.send(s.registration(4,"VERIFICATION",s.data.negativeToken,"TOKENS"));
+        need(flushedDispatches(s)==6);s.send(s.action(3,"invalid-unchanged"));need(flushedDispatches(s)==7&&!s.data.confirmed);
+        s.data.confirmed=true;s.send(s.action(4,"confirmed"));need(flushedDispatches(s)==8);s.send(s.action(5,"idempotent"));need(flushedDispatches(s)==9);
+        s.exchange.expectedEof(s.exchange.readNext(new ByteArrayInputStream(new byte[0]),new FakeSocket()));
+        need(s.data.mails==1&&s.data.mints==1&&s.data.graphs==4);rejectedExchange(()->s.exchange.expectedEof(null));
+    }
+    @Test void invalidExchangeEofSevenOrEightNeverMeansNineAndExtraTenthDoesNotReachOracle() throws Exception {
+        var seven=new Session(true);seven.unchanged();need(flushedDispatches(seven)==7);rejectedExchange(()->seven.exchange.expectedEof(null));
+        var eight=new Session(true);eight.confirmedInvalid();need(flushedDispatches(eight)==8);rejectedExchange(()->eight.exchange.expectedEof(null));
+        var extra=new Session(true);extra.completeInvalid();int queries=extra.data.queries,graphs=extra.data.graphs;
+        rejectedExchange(()->extra.exchange.dispatchAndWrite(JSON.valueToTree(extra.action(6,"idempotent")),new ByteArrayOutputStream()));
+        need(flushedDispatches(extra)==9&&extra.data.queries==queries&&extra.data.graphs==graphs);
+    }
+    @Test void invalidExchangeUnauthenticatedOrMetadataClaimCannotCountAsAFlushedDispatch() throws Exception {
+        var s=new Session(true);var out=new ByteArrayOutputStream();
+        rejectedExchange(()->s.exchange.dispatchAndWrite(JSON.valueToTree(s.registration(1,"EMAIL",(String)ACCOUNT.get("email"),"INPUTS")),out));
+        need(flushedDispatches(s)==0&&out.size()==0&&s.data.queries==0);
+        var forged=new Session(true);var auth=forged.base();auth.put("expectedDispatches",9);
+        rejectedExchange(()->forged.exchange.authenticateAndWrite(JSON.valueToTree(auth),new ByteArrayOutputStream()));need(flushedDispatches(forged)==0);
+    }
+    @Test void invalidExchangePartialOrFailedAckFlushNeverIncrementsAndCannotReplayAfterRecovery() throws Exception {
+        for(boolean partial:List.of(false,true)){
+            var s=new Session(true);s.auth();var node=s.exchange.readNext(new ByteArrayInputStream(frame(s.registration(1,"EMAIL",(String)ACCOUNT.get("email"),"INPUTS"))),new FakeSocket());
+            var output=new ByteArrayOutputStream(){@Override public synchronized void write(byte[] bytes,int offset,int length){
+                if(partial){super.write(bytes,offset,Math.min(1,length));throw new IllegalStateException("SYNTHETIC_PARTIAL_ACK");}super.write(bytes,offset,length);}
+                @Override public void flush() throws IOException{throw new IOException("SYNTHETIC_FLUSH");}};
+            rejectedExchange(()->s.exchange.dispatchAndWrite(node,output));need(flushedDispatches(s)==0&&output.size()>0);
+            rejectedExchange(()->s.exchange.dispatchAndWrite(node,new ByteArrayOutputStream()));need(flushedDispatches(s)==0);
+            rejectedExchange(()->s.exchange.expectedEof(null));
+        }
+    }
+    @Test void invalidExchangeStopOrExpiryDuringFinalAckFlushRetainsEightWithoutFalseCompletion() throws Exception {
+        for(boolean expiry:List.of(false,true)){
+            var s=new Session(true);s.confirmedInvalid();need(flushedDispatches(s)==8);
+            var node=s.exchange.readNext(new ByteArrayInputStream(frame(s.action(5,"idempotent"))),new FakeSocket());
+            var output=new ByteArrayOutputStream(){@Override public void flush(){if(expiry)s.now=BUDGET;else s.alive=false;}};
+            rejectedExchange(()->s.exchange.dispatchAndWrite(node,output));need(output.size()>0&&flushedDispatches(s)==8);
+            s.now=0;s.alive=true;rejectedExchange(()->s.exchange.expectedEof(null));need(flushedDispatches(s)==8);
+        }
+    }
+    @Test void invalidExchangeExpiryInItsOwnPostFlushGateDoesNotCountAnOtherwiseSuccessfulBridgeAck() throws Exception {
+        var s=new Session(true);boolean[] flushed={false};
+        var exchange=PrivacyBrowserFixtureIT.PublicExchange.withInvalid(s.bridge,BUDGET,()->s.now,()->{s.active();if(flushed[0])s.now=BUDGET;});
+        exchange.authenticateAndWrite(JSON.valueToTree(s.base()),new ByteArrayOutputStream());
+        var node=exchange.readNext(new ByteArrayInputStream(frame(s.registration(1,"EMAIL",(String)ACCOUNT.get("email"),"INPUTS"))),new FakeSocket());
+        var output=new ByteArrayOutputStream(){@Override public void flush(){flushed[0]=true;}};
+        rejectedExchange(()->exchange.dispatchAndWrite(node,output));need(output.size()>0&&flushedDispatches(exchange)==0);
+        s.now=0;rejectedExchange(()->exchange.expectedEof(null));
+    }
+    @Test void invalidExchangeStopOrExpiryAfterFrameOrEofReadPreventsDispatchAndFurtherOracleEffects() throws Exception {
+        for(boolean expiry:List.of(false,true))for(boolean eof:List.of(false,true)){
+            var s=new Session(true);s.bothTokens();int queries=s.data.queries,graphs=s.data.graphs;
+            var input=new ByteArrayInputStream(eof?new byte[0]:frame(s.action(3,"invalid-unchanged"))){@Override public synchronized int read(){
+                if(expiry)s.now=BUDGET;else s.alive=false;return super.read();}};
+            rejectedExchange(()->s.exchange.readNext(input,new FakeSocket()));
+            s.now=0;s.alive=true;rejectedExchange(()->s.exchange.dispatchAndWrite(JSON.valueToTree(s.action(3,"invalid-unchanged")),new ByteArrayOutputStream()));
+            need(flushedDispatches(s)==6&&s.data.queries==queries&&s.data.graphs==graphs);
+        }
+    }
+    @Test void invalidExchangeCrossProfileCannotAcceptLegacySevenOrReplaceTheInvalidCheckpoint() throws Exception {
+        var legacyBridge=new Session(false,true);legacyBridge.throughMail();legacyBridge.send(legacyBridge.registration(3,"VERIFICATION","v".repeat(43),"TOKENS"));
+        legacyBridge.data.confirmed=true;legacyBridge.send(legacyBridge.action(3,"confirmed"));legacyBridge.send(legacyBridge.action(4,"idempotent"));
+        need(flushedDispatches(legacyBridge)==7);rejectedExchange(()->legacyBridge.exchange.expectedEof(null));
+        var legacyExchange=new Session(true,false);legacyExchange.unchanged();need(flushedDispatches(legacyExchange)==7);
+        rejectedExchange(()->legacyExchange.exchange.expectedEof(null)); // The count alone cannot bless an unfinished negative bridge.
+        var skip=new Session(true);skip.bothTokens();skip.data.confirmed=true;
+        rejectedExchange(()->skip.send(skip.action(3,"confirmed")));need(flushedDispatches(skip)==6);
+    }
+    @Test void invalidExchangePreservesFirstBuildWaitOrdinaryIdleAndAuthPartialFrameBounds() throws Exception {
+        var s=new Session(true);s.auth();var first=new FakeSocket();
+        var node=s.exchange.readNext(new ByteArrayInputStream(frame(s.registration(1,"EMAIL",(String)ACCOUNT.get("email"),"INPUTS"))),first);
+        need(first.timeouts.getFirst()==600000);s.exchange.dispatchAndWrite(node,new ByteArrayOutputStream());var next=new FakeSocket();
+        s.exchange.readNext(new ByteArrayInputStream(frame(s.registration(2,"PASSWORD",(String)ACCOUNT.get("password"),"INPUTS"))),next);need(next.timeouts.getFirst()==180000);
+        var reduced=new Session(true);reduced.auth();reduced.now=500_000_000_000L;var remaining=new FakeSocket();
+        reduced.exchange.readNext(new ByteArrayInputStream(frame(reduced.registration(1,"EMAIL",(String)ACCOUNT.get("email"),"INPUTS"))),remaining);need(remaining.timeouts.getFirst()==100000);
+        var auth=new Session(true);var input=new ByteArrayInputStream(frame(auth.base())){@Override public synchronized int read(){auth.now=6_000_000_000L;return super.read();}};
+        rejectedExchange(()->auth.exchange.readAuth(input,new FakeSocket()));need(flushedDispatches(auth)==0);
+        var partial=new Session(true);partial.auth();var bytes=new ByteArrayInputStream(frame(partial.registration(1,"EMAIL",(String)ACCOUNT.get("email"),"INPUTS"))){
+            @Override public synchronized int read(){partial.now+=2_000_000_000L;return super.read();}};
+        rejectedExchange(()->partial.exchange.readNext(bytes,new FakeSocket()));need(flushedDispatches(partial)==0);
+        var oversized=new Session(true);oversized.auth();rejectedExchange(()->oversized.exchange.readNext(new ByteArrayInputStream(new byte[]{0,0,16,1}),new FakeSocket()));
     }
 }

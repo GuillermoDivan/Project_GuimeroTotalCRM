@@ -114,9 +114,18 @@ class PrivacyBrowserFixtureIT {
     static final class PublicExchange {
         private final PrivacyPublicAuthMailBridge bridge;private final PrivacyPublicAuthMailBridge.Activity activity;
         private final long deadline;private final java.util.function.LongSupplier clock;
+        private final int expectedDispatches;
         private boolean authenticated,authFlushed,firstRegistration=true,invalid;private int dispatched;
         PublicExchange(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
+            this(bridge,deadline,clock,activity,false);
+        }
+        /** Prepared source-fixed variant; the active PF03 broker still uses the legacy constructor and seven dispatches. */
+        static PublicExchange withInvalid(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
+            return new PublicExchange(bridge,deadline,clock,activity,true);
+        }
+        private PublicExchange(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity,boolean withInvalid) {
             this.bridge=Objects.requireNonNull(bridge);this.deadline=deadline;this.clock=Objects.requireNonNull(clock);this.activity=Objects.requireNonNull(activity);
+            expectedDispatches=withInvalid?9:7;
         }
         private void gate() throws Exception {check(!invalid&&deadline-clock.getAsLong()>0);activity.check();check(deadline-clock.getAsLong()>0);}
         JsonNode readAuth(InputStream input,Socket socket) throws Exception {
@@ -134,10 +143,10 @@ class PrivacyBrowserFixtureIT {
             }catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}
         }
         void dispatchAndWrite(JsonNode node,OutputStream output) throws Exception {
-            try{gate();check(authFlushed&&dispatched<7);var ack=bridge.dispatch(node);gate();bridge.writeAck(output,ack);gate();dispatched++;}
+            try{gate();check(authFlushed&&dispatched<expectedDispatches);var ack=bridge.dispatch(node);gate();bridge.writeAck(output,ack);gate();dispatched++;}
             catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}
         }
-        void expectedEof(JsonNode node) throws Exception {try{gate();check(dispatched==7);bridge.expectedEof(node);gate();}
+        void expectedEof(JsonNode node) throws Exception {try{gate();check(dispatched==expectedDispatches);bridge.expectedEof(node);gate();}
             catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}}
     }
     static final class SetupExchange {
