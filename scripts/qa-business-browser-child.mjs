@@ -165,7 +165,11 @@ export function privacyPublicBootstrap(value,expected){try{
   return Object.freeze({...privacyBootstrap(bootstrap,identities,'PUBLIC_AUTH_MAIL'),deadlineEpoch});
 }catch{throw new Error('PRIVACY_PUBLIC_MESSAGE');}}
 /** Closed projection only: three registered classes and a completed sequence are NOT C3/privacy PASS. */
-export function privacyPublicEnd(value){try{
+export function privacyPublicEnd(value){return projectPrivacyPublicEnd(value,false);}
+/** Source-fixed negative checkpoint projection. No JSON/IPC/env/CLI profile switch. */
+export function privacyPublicEndWithInvalid(value){return projectPrivacyPublicEnd(value,true);}
+function projectPrivacyPublicEnd(value,withInvalid){try{
+  const requiredAssertions=withInvalid?4:3,minTraffic=withInvalid?5:4;
   const flags=['passed','controlPassed','privacyVerified','sequenceObserved','publicSequenceObserved','indexProbeObserved',
     'appJoined','browserJoined','channelJoined','closed','appCreating','channelCreating','ownerCreating','channelEof','channelFinished',
     'originalsVerified','fdClosed'];
@@ -178,12 +182,12 @@ export function privacyPublicEnd(value){try{
     'PRIVACY_PUBLIC_SETUP_FAILED','PRIVACY_PUBLIC_ENTRY_ADMISSION','PRIVACY_PUBLIC_ENTRY_SOURCE','PRIVACY_PUBLIC_ENTRY_CLOSE'];
   if(!codes.includes(s.code)||s.result!==(s.code==='OK'?'INCOMPLETE_PRIVACY':'INCOMPLETE'))throw new Error();
   if(s.counts!==null){const counts=setupData(s.counts,['browser','options','responses','assertions','auxiliary']);
-    if(counts.auxiliary!==null||!['browser','options','responses','assertions'].every(key=>Number.isInteger(counts[key])&&counts[key]>=0&&counts[key]<=(key==='assertions'?3:100)))throw new Error();
+    if(counts.auxiliary!==null||!['browser','options','responses','assertions'].every(key=>Number.isInteger(counts[key])&&counts[key]>=0&&counts[key]<=(key==='assertions'?requiredAssertions:100)))throw new Error();
     s.counts=Object.freeze(counts);}
   if(s.closed&&(s.appCreating||s.channelCreating||s.ownerCreating))throw new Error();
   if(s.publicSequenceObserved&&!(s.code==='OK'&&s.sequenceObserved&&s.standbyProbes===1&&s.indexProbeObserved
     &&s.appJoined&&s.browserJoined&&s.channelJoined&&s.closed&&s.channelEof&&s.channelFinished&&s.originalsVerified&&s.fdClosed
-    &&s.counts?.browser>=4&&s.counts.responses>=4&&s.counts.assertions===3))throw new Error();
+    &&s.counts?.browser>=minTraffic&&s.counts.responses>=minTraffic&&s.counts.assertions===requiredAssertions))throw new Error();
   return Object.freeze(s);
 }catch{throw new Error('PRIVACY_PUBLIC_MESSAGE');}}
 function privacyBootstrap(value,expected,stage){try{

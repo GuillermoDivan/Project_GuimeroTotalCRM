@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { privacyPublicBootstrap, privacyPublicEnd, privacySetupBootstrap, privacyBuildBootstrap,
+import { privacyPublicBootstrap, privacyPublicEnd, privacyPublicEndWithInvalid, privacySetupBootstrap, privacyBuildBootstrap,
   privacySetupEnd, privacyBuildEnd } from './qa-business-browser-child.mjs';
 
 // Pure projection tests. No actors, clock authority, FD ownership, Java, browser, SQL or SMTP.
@@ -77,4 +77,83 @@ test('PUBLIC numeric counters are bounded and unknown counts stay unknown',()=>{
   for(const standbyProbes of [-1,2,1.5,'1'])rejected(()=>privacyPublicEnd({...terminal(),standbyProbes}));
   const partial=privacyPublicEnd({...terminal(),publicSequenceObserved:false,counts:null});
   assert.ok(partial.counts===null&&partial.helperJavaHttp===null,'PUBLIC_UNKNOWN_COUNTS_FABRICATED');
+});
+
+// Explicit synthetic negative projection: four observed assertions, not a positive profile relabelled as three.
+const invalidTerminal=()=>({...terminal(),counts:{browser:5,options:2,responses:5,assertions:4,auxiliary:null}});
+test('PUBLIC WithInvalid freezes the same closed partial shape with four assertions and never privacy/root acceptance',()=>{
+  const source=invalidTerminal(),result=privacyPublicEndWithInvalid(source);source.counts.assertions=0;source.counts.browser=99;
+  assert.ok(Object.isFrozen(result)&&Object.isFrozen(result.counts)&&result.counts.assertions===4&&result.counts.browser===5);
+  assert.ok(result.publicSequenceObserved&&!result.passed&&!result.controlPassed&&!result.privacyVerified&&result.c3==='INCOMPLETE');
+  assert.ok(Object.keys(result).sort().join()===Object.keys(privacyPublicEnd(terminal())).sort().join());
+  assert.throws(()=>{result.counts.responses=99;});assert.throws(()=>{result.code='OK';});
+});
+test('PUBLIC WithInvalid and positive projection profiles cannot cross by counts JSON flags or extra function arguments',()=>{
+  rejected(()=>privacyPublicEnd(invalidTerminal()));rejected(()=>privacyPublicEnd(invalidTerminal(),true));
+  rejected(()=>privacyPublicEndWithInvalid(terminal()));rejected(()=>privacyPublicEndWithInvalid(terminal(),false));
+  for(const project of [privacyPublicEnd,privacyPublicEndWithInvalid])for(const field of ['withInvalid','profile','checkpointObserved']){
+    const source=project===privacyPublicEnd?terminal():invalidTerminal();rejected(()=>project({...source,[field]:true}));
+  }
+  assert.ok(privacyPublicEnd(terminal()).counts.assertions===3);
+  rejected(()=>privacyPublicEnd({...terminal(),publicSequenceObserved:false,counts:{...terminal().counts,assertions:4}}));
+});
+test('PUBLIC WithInvalid observed lower bounds require exact fourth assertion plus independent browser5 and responses5, never OPTIONS compensation',()=>{
+  for(const [key,value]of [['browser',4],['responses',4],['assertions',3],['assertions',0]]){
+    const source=invalidTerminal();source.counts[key]=value;source.counts.options=100;rejected(()=>privacyPublicEndWithInvalid(source));
+  }
+  const missing=invalidTerminal();delete missing.counts.assertions;rejected(()=>privacyPublicEndWithInvalid(missing));
+  for(const counts of [{browser:5,options:100,responses:100,assertions:4,auxiliary:null},
+    {browser:9,options:2,responses:12,assertions:4,auxiliary:null},
+    {browser:100,options:0,responses:5,assertions:4,auxiliary:null}]){
+    assert.ok(privacyPublicEndWithInvalid({...invalidTerminal(),counts}).publicSequenceObserved,'TRAFFIC_COUNTERS_ARE_NOT_FIXED_POST_TOTALS');
+  }
+});
+test('PUBLIC WithInvalid preserves every current source closure checker EOF FD standby and no-creator barrier despite four assertions',()=>{
+  for(const key of ['sequenceObserved','indexProbeObserved','appJoined','browserJoined','channelJoined','closed','channelEof','channelFinished','originalsVerified','fdClosed']){
+    rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),[key]:false}));
+  }
+  for(const key of ['appCreating','channelCreating','ownerCreating'])rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),[key]:true}));
+  rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),standbyProbes:0}));
+  rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),counts:null}));
+});
+test('PUBLIC WithInvalid exact shape rejects missing extra promoted states or typed field changes with fixed error only',()=>{
+  for(const key of Object.keys(invalidTerminal())){const source=invalidTerminal();delete source[key];rejected(()=>privacyPublicEndWithInvalid(source));}
+  for(const delta of [{passed:true},{controlPassed:true},{privacyVerified:true},{c3:'CLEAN'},{result:'PASS'},{code:'PRIVATE_CANARY'},
+    {scope:'OTHER'},{caseId:'OTHER'},{stage:'OTHER'},{helperJavaHttp:0},{helperJavaHttp:'PRIVATE_CANARY'},
+    {extra:'PRIVATE_CANARY'},{counts:{...invalidTerminal().counts,auxiliary:0}},{counts:{...invalidTerminal().counts,extra:true}}]){
+    rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),...delta}));
+  }
+  assert.throws(()=>privacyPublicEndWithInvalid({...invalidTerminal(),code:'PRIVATE_CANARY'}),error=>error.message==='PRIVACY_PUBLIC_MESSAGE'&&error.cause===undefined);
+});
+test('PUBLIC WithInvalid shared data projection never invokes root/count getters proxy traps or coercible counters',()=>{
+  let touched=0;const trap=()=>{touched++;throw new Error('PRIVATE_NOT_FOR_DIAGNOSTICS');};
+  const proxy=new Proxy({}, {get:trap,ownKeys:trap,getPrototypeOf:trap});rejected(()=>privacyPublicEndWithInvalid(proxy));
+  for(const key of Object.keys(invalidTerminal()))rejected(()=>privacyPublicEndWithInvalid(Object.defineProperty(invalidTerminal(),key,{get:trap})));
+  for(const key of Object.keys(invalidTerminal().counts)){
+    const counts=Object.defineProperty({...invalidTerminal().counts},key,{get:trap});rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),counts}));
+  }
+  rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),counts:proxy}));
+  rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),counts:{...invalidTerminal().counts,assertions:{valueOf:trap,toString:trap}}}));
+  assert.equal(touched,0,'PUBLIC_INVALID_PROJECTION_TOUCHED_INPUT_HOOK');
+});
+test('PUBLIC WithInvalid counters remain bounded typed values and null counts remain unknown until final observation',()=>{
+  for(const key of ['browser','options','responses','assertions'])for(const value of [-1,key==='assertions'?5:101,1.5,NaN,Infinity,'4',true,4n,new Number(4)]){
+    rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),publicSequenceObserved:false,counts:{...invalidTerminal().counts,[key]:value}}));
+  }
+  for(const assertions of [0,1,2,3,4]){
+    const result=privacyPublicEndWithInvalid({...invalidTerminal(),publicSequenceObserved:false,counts:{browser:0,options:0,responses:0,assertions,auxiliary:null}});
+    assert.ok(result.counts.assertions===assertions&&!result.publicSequenceObserved);
+  }
+  const partial=privacyPublicEndWithInvalid({...invalidTerminal(),publicSequenceObserved:false,sequenceObserved:false,closed:false,browserJoined:false,ownerCreating:true,counts:null});
+  assert.ok(partial.counts===null&&partial.helperJavaHttp===null&&!partial.publicSequenceObserved);
+  for(const standbyProbes of [-1,2,NaN,1.5,'1'])rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),standbyProbes}));
+});
+test('PUBLIC WithInvalid known failures cannot recover observation from late optimistic terminals or four assertions',()=>{
+  for(const code of ['PRIVACY_PUBLIC_SETUP_STOPPED','PRIVACY_PUBLIC_SETUP_CLOSE','PRIVACY_PUBLIC_SETUP_BOOTSTRAP',
+    'PRIVACY_PUBLIC_SETUP_FAILED','PRIVACY_PUBLIC_ENTRY_ADMISSION','PRIVACY_PUBLIC_ENTRY_SOURCE','PRIVACY_PUBLIC_ENTRY_CLOSE']){
+    const failed={...invalidTerminal(),code,result:'INCOMPLETE',publicSequenceObserved:false};
+    const result=privacyPublicEndWithInvalid(failed);assert.ok(result.code===code&&result.result==='INCOMPLETE'&&!result.publicSequenceObserved&&!result.privacyVerified);
+    rejected(()=>privacyPublicEndWithInvalid({...failed,result:'INCOMPLETE_PRIVACY'}));
+    rejected(()=>privacyPublicEndWithInvalid({...result,publicSequenceObserved:true}));
+  }
 });
