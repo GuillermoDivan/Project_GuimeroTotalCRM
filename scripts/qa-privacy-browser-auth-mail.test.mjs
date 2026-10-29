@@ -563,3 +563,77 @@ test('runner routes form fields and button selectors agree with the exact curren
   assert.ok(verify.includes('class="verify-card"') && verify.includes('[class.verify-error]="state() === \'error\'"')
     && verify.includes('[class.verify-success]="state() === \'success\'"') && verify.includes('Email confirmado'), 'VERIFY_SOURCE_SELECTORS');
 });
+
+// Controlled clocks and Playwright-shaped action adapters, NOT a real browser or a QA141 cause oracle.
+function submitClock(t) {
+  let now = 0, serial = 0; const timers = new Map();
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => { const id = ++serial; timers.set(id, { fn, at: now + ms }); return id; });
+  t.mock.method(globalThis, 'clearTimeout', id => timers.delete(id));
+  return { timers, advance(ms) { now += ms; for (const [id, timer] of [...timers]) {
+    if (timer.at <= now) { timers.delete(id); timer.fn(); }
+  } } };
+}
+
+test('REGISTER_SUBMIT bounds the original pending click to the existing15000 even with request pending or response already received', async t => {
+  const clock = submitClock(t), unhandled = [], handler = () => unhandled.push(true);
+  process.on('unhandledRejection', handler);
+  try {
+    for (const negative of [false, true]) for (const responseSeen of [false, true]) {
+      const f = fixture({ suppressResponse: !responseSeen }), role = f.page.getByRole, entered = deferred(), release = deferred();
+      let settled = false, options, actionSettled = false, timer;
+      f.page.getByRole = (...args) => { const locator = role(...args); return { async click(settings) {
+        options = settings; await locator.click(); // Emit the original fake request (and optionally its exact response).
+        timer = setTimeout(() => release.reject(rawError()), settings?.timeout ?? 30000); entered.resolve();
+        try { await release.promise; } finally { actionSettled = true; clearTimeout(timer); }
+      } }; };
+      const work = rejected(f, {}, 'AUTH_MAIL_REGISTER_SUBMIT', negative ? f.runWithInvalid : f.run).finally(() => { settled = true; });
+      try {
+        await entered.promise; assert.deepEqual(options, { timeout: 15000 }, 'EXPLICIT_NATIVE_ACTION_BUDGET');
+        clock.advance(14999); await new Promise(done => setImmediate(done));
+        assert.ok(!settled && !actionSettled, 'ORIGINAL_STILL_AWAITED_BEFORE_BOUND');
+        clock.advance(1); await work;
+        assert.ok(actionSettled && !f.events.includes('pending') && clock.timers.size === 0, 'ACTION_SETTLED_BEFORE_RETURN_NO_BROKER_OR_TIMER');
+        const after = f.events.length; f.emitLate(); assert.equal(f.events.length, after, 'DETACHED_LATE_RESPONSE_INERT');
+      } finally { release.reject(rawError()); await work; }
+    }
+    await new Promise(done => setImmediate(done)); assert.equal(unhandled.length, 0, 'NO_UNHANDLED');
+  } finally { process.off('unhandledRejection', handler); }
+});
+
+test('STOP during REGISTER_SUBMIT retains the original action until settlement and forbids later effects on resolve or timeout rejection', async t => {
+  const clock = submitClock(t);
+  for (const rejects of [false, true]) {
+    const f = fixture({ suppressResponse: true }), role = f.page.getByRole, entered = deferred(), release = deferred();
+    let timer, settled = false, actionSettled = false;
+    f.page.getByRole = (...args) => { const locator = role(...args); return { async click(settings) {
+      await locator.click(); timer = setTimeout(() => release.reject(rawError()), settings?.timeout ?? 30000); entered.resolve();
+      try { await release.promise; } finally { actionSettled = true; clearTimeout(timer); }
+    } }; };
+    const work = rejected(f, {}, rejects ? 'AUTH_MAIL_REGISTER_SUBMIT' : 'AUTH_MAIL_STOPPED').finally(() => { settled = true; });
+    try {
+      await entered.promise; f.stop(); const afterStop = f.events.length; f.emitLate();
+      await new Promise(done => setImmediate(done));
+      assert.ok(!settled && !actionSettled && f.emitter.listenerCount('request') === 1, 'NO_ABANDONMENT_OR_EARLY_DETACH');
+      if (rejects) clock.advance(15000); else release.resolve();
+      await work;
+      assert.ok(actionSettled && clock.timers.size === 0, 'JOIN_ORIGINAL_AND_CLEAR_BOTH_TIMERS');
+      assert.deepEqual(f.events.slice(afterStop), ['off:request', 'off:response'], 'ONLY_CLEANUP_AFTER_STOP');
+      f.emitLate(); assert.deepEqual(f.events.slice(afterStop), ['off:request', 'off:response'], 'NO_CALLBACK_EFFECT_AFTER_DETACH');
+    } finally { release.resolve(); await work; }
+  }
+});
+
+test('explicit REGISTER_SUBMIT timeout preserves both nominal profiles counts and leaves unrelated actions unchanged', async () => {
+  for (const negative of [false, true]) {
+    const f = fixture(), role = f.page.getByRole, observed = [];
+    f.page.getByRole = (kind, selector) => { const locator = role(kind, selector);
+      if (kind !== 'button') return locator;
+      return { click: async settings => { observed.push(settings); await locator.click(); } };
+    };
+    const result = await (negative ? f.runWithInvalid() : f.run());
+    assert.deepEqual(observed, [{ timeout: 15000 }, undefined], 'REGISTER_ONLY_NO_GLOBAL_DEFAULT');
+    assert.deepEqual(result.counts, { browser: negative ? 5 : 4, options: 1, responses: negative ? 5 : 4,
+      assertions: negative ? 4 : 3, auxiliary: null }, 'EXISTING_HTTP_AND_ASSERTION_ORACLES');
+    assert.equal(result.c3, 'INCOMPLETE', 'NO_ACCEPTANCE_PROMOTION');
+  }
+});

@@ -145,7 +145,9 @@ async function runPublicAuthMail({ page, origin, apiOrigin, account, remember, b
     await step(() => page.goto(origin + '/registrarse'), 'AUTH_MAIL_REGISTER_NAVIGATION');
     for (const key of fields) await fill(key, account[key], 'AUTH_MAIL_REGISTER_FORM');
     await fill('confirmPassword', account.password, 'AUTH_MAIL_REGISTER_FORM');
-    await responseAction('/api/auth/register', 201, () => page.getByRole('button', { name: /Crear Cuenta/ }).click(), 'AUTH_MAIL_REGISTER_SUBMIT');
+    // The response timer cannot settle an awaited Playwright action. Bound the original click too;
+    // keep awaiting it (no race/abandonment), with the same existing 15s observation budget.
+    await responseAction('/api/auth/register', 201, () => page.getByRole('button', { name: /Crear Cuenta/ }).click({ timeout: 15000 }), 'AUTH_MAIL_REGISTER_SUBMIT');
     await assertBroker(() => broker.pending());
     await step(() => page.goto(origin + '/iniciar-sesion'), 'AUTH_MAIL_LOGIN_NAVIGATION');
     await fill('email', account.email, 'AUTH_MAIL_LOGIN_FORM'); await fill('password', account.password, 'AUTH_MAIL_LOGIN_FORM');
