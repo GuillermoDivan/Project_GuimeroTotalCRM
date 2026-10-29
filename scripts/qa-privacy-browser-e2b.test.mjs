@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, openPrivacyPublicChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles, __privacyApplicationTree } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, openPrivacyPublicChannel, openPrivacyPublicChannelWithInvalid, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles, __privacyApplicationTree } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
 import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, symlink, open, copyFile } from 'node:fs/promises';
@@ -208,10 +208,10 @@ const channelRejected = async work => { let error; try { await work(); } catch (
   assert.ok(fixed(error, 'PRIVACY_BROWSER_CHANNEL_INVALID'), 'CHANNEL_FAILURE_NOT_FIXED'); };
 async function withPeer(mode, action) {
   const peers = new Set(), closed = new Set(), joins = [], jobs = [], registered = deferred();
-  const stats = { registrations: 0, terminals: 0, auth: 0, listenerClosed: false, registered: registered.promise };
+  const stats = { registrations: 0, terminals: 0, auth: 0, listenerClosed: false, registered: registered.promise,connections:0,actionFrames:[] };
   const server = net.createServer({ allowHalfOpen: true }, peer => {
-    peers.add(peer); joins.push(new Promise(resolve => peer.once('close', () => { closed.add(peer); resolve(); })));
-    peer.on('error', () => {}); peer.on('end', () => { if (!['no-terminal-eof','setup-no-eof'].includes(mode) && !peer.writableEnded) peer.end(); });
+    peers.add(peer);stats.connections++;joins.push(new Promise(resolve => peer.once('close', () => { closed.add(peer); resolve(); })));
+    peer.on('error', () => {}); peer.on('end', () => { if (!['no-terminal-eof','setup-no-eof','public-invalid-no-eof'].includes(mode) && !peer.writableEnded) peer.end(); });
     if (mode === 'reset') { peer.destroy(); return; }
     const frames = privateFrames(peer), counts = Object.fromEntries(keys.map(key => [key, 0]));
     jobs.push((async () => {
@@ -245,8 +245,13 @@ async function withPeer(mode, action) {
           else peer.write(bytes);
           continue;
         }
-        if(mode==='public-partial'&&request.op==='public-auth-mail'){
-          stats.actions=(stats.actions??0)+1;await frames.send({schema:1,ok:true,seq:request.seq,action:request.action});continue;
+        if((mode==='public-partial'||mode.startsWith('public-invalid'))&&request.op==='public-auth-mail'){
+          stats.actions=(stats.actions??0)+1;stats.actionFrames.push({seq:request.seq,action:request.action});
+          const ack={schema:1,ok:true,seq:request.seq,action:request.action};
+          if(mode==='public-invalid-action-partial'&&request.action==='invalid-unchanged'){
+            const bytes=packet(ack);peer.write(bytes.subarray(0,2));stats.partialAction=true;stats.completeAction=()=>peer.write(bytes.subarray(2));continue;
+          }
+          await frames.send(ack);if(mode==='public-invalid-no-eof')return;continue;
         }
         assert.ok(request.op === 'browser-closed' && Object.keys(request).length === 7, 'NODE_PEER_UNCLOSED_TERMINAL'); stats.terminals++;
         if (mode === 'no-terminal-ack') continue;
@@ -300,6 +305,122 @@ test('PUBLIC action profile rejects extra fields wrong source seq/action bounds 
 test('PUBLIC never uses browser-closed finish and joins its original close without a terminal ACK',{timeout:3000},async()=>{
   await withPeer('ordinary',async({open,stats})=>{const cap=open({},openPrivacyPublicChannel);await cap.ready;
     await channelRejected(()=>cap.finish());await cap.awaitClosed();assert.ok(stats.terminals===0&&cap.summary().socketClosed&&!cap.summary().terminalAck);});
+});
+
+const publicAction=(seq,action,extra={})=>({...binding(),op:'public-auth-mail',caseId:'AUTH_MAIL',source:'PUBLIC',seq,action,...extra});
+async function publicPartialObserved(cap){
+  const deadline=performance.now()+1000;
+  while(cap.summary().source?.bufferedBytes!==2){
+    assert.ok(cap.summary().code==='OK'&&performance.now()<deadline,'PUBLIC_PARTIAL_NOT_OBSERVED_ON_ORIGINAL_FRAMER');
+    await new Promise(resolve=>setImmediate(resolve));
+  }
+}
+test('PUBLIC WithInvalid five action grammar and existing register11 permit VERIFICATION2 on genuine framed TCP, never global completion',{timeout:3000},async()=>{
+  let retained;
+  await withPeer('public-invalid',async({open,stats})=>{
+    const cap=open({},openPrivacyPublicChannelWithInvalid);await cap.ready;const wire=cap.wire(),capture=new PrivacyBrowserCapture();retained={cap,stats};
+    await wire.send(binding());await wire.next(5000);
+    const remember=createPrivacyBrowserRemember({wire,capture,binding:binding(),flow:'AUTH_MAIL'});
+    await remember.remember('email',values.email);await remember.remember('password',values.password);
+    for(const [seq,action]of [[1,'pending'],[2,'mail']]){await wire.send(publicAction(seq,action));const ack=await wire.next(5000);assert.ok(ack.seq===seq&&ack.action===action);}
+    remember.expectTokens();await remember.remember('verification',values.verification);await remember.remember('verification','negative-fixture-verification-value');
+    for(const [seq,action]of [[3,'invalid-unchanged'],[4,'confirmed'],[5,'idempotent']]){await wire.send(publicAction(seq,action));const ack=await wire.next(5000);assert.ok(ack.seq===seq&&ack.action===action);}
+    assert.ok(stats.auth===1&&stats.registrations===4&&stats.actions===5&&stats.terminals===0);
+    assert.ok(stats.actionFrames.map(f=>f.action+f.seq).join()==='pending1,mail2,invalid-unchanged3,confirmed4,idempotent5');
+    assert.ok(remember.status().seq===4&&remember.status().counts.VERIFICATION===2&&!remember.status().complete&&!capture.secretSummary().sealed);
+    await cap.endIncomplete();await cap.awaitClosed();const state=cap.summary();
+    assert.ok(state.socketClosed&&state.writeFinished&&state.peerEnded&&state.source.ended&&!state.source.failed
+      &&!state.source.queuedCount&&!state.source.bufferedBytes&&!state.source.pendingRead&&!state.complete&&!state.terminalAck);
+  });
+  assert.ok(retained.stats.listenerClosed&&retained.cap.summary().socketClosed);
+});
+test('PUBLIC WithInvalid and positive profiles reject crossed action seqs and malformed exact action10 frames before peer ingestion',{timeout:3000},async()=>{
+  for(const delta of [{source:'ADMIN'},{caseId:'SESSION'},{seq:0},{seq:6},{seq:3.5},{seq:'3'},{seq:2},
+    {action:'confirmed'},{seq:4,action:'idempotent'},{seq:5,action:'confirmed'},{action:'invalidUnchanged'},
+    {extra:true},{phase:'TOKENS'},{nonce:'f'.repeat(43)}]){
+    await withPeer('public-invalid',async({open,stats})=>{const cap=open({},openPrivacyPublicChannelWithInvalid);await cap.ready;
+      await channelRejected(()=>cap.wire().send(publicAction(3,'invalid-unchanged',delta)));await cap.awaitClosed();
+      assert.ok(stats.auth===0&&!stats.actions&&stats.registrations===0&&stats.terminals===0&&!cap.summary().complete);
+    });
+  }
+  for(const factory of [openPrivacyPublicChannel,openPrivacyBrowserChannel,openPrivacyBuildInputChannel]){
+    for(const [seq,action]of [[3,'invalid-unchanged'],[5,'idempotent']])await withPeer('public-invalid',async({open,stats})=>{
+      const cap=open({},factory);await cap.ready;await channelRejected(()=>cap.wire().send(publicAction(seq,action)));
+      assert.ok(!stats.actions&&stats.terminals===0&&!cap.summary().complete);
+    });
+  }
+  await withPeer('public-invalid',async({open,stats})=>{const cap=open({},openPrivacyPublicChannel);await cap.ready;const wire=cap.wire();
+    for(const [index,action]of ['pending','mail','confirmed','idempotent'].entries()){
+      await wire.send(publicAction(index+1,action));const ack=await wire.next(5000);assert.ok(ack.seq===index+1&&ack.action===action);
+    }
+    assert.equal(stats.actions,4);await cap.endIncomplete();await cap.awaitClosed();assert.ok(!cap.summary().complete&&!cap.summary().terminalAck);
+  });
+});
+test('PUBLIC WithInvalid source factory never accepts option selectors foreign flow or invalid observation bounds before any connection',async()=>{
+  let created=0;const deps={createConnection(){created++;throw new Error('UNEXPECTED_PRIVATE_CONNECTION');}};
+  for(const extra of [{profile:'invalid'},{withInvalid:true},{publicProfile:true},{flow:'SESSION'},{flow:'CONTACT_LIMIT'},
+    {observationMs:0},{observationMs:5001},{observationMs:'150'}]){
+    assert.throws(()=>openPrivacyPublicChannelWithInvalid({...channelOptions(),...extra},deps),error=>fixed(error,'PRIVACY_BROWSER_CHANNEL_ADMISSION'));
+  }
+  assert.equal(created,0);
+});
+test('PUBLIC WithInvalid preserves full JSON4096 boundary and rejects byte4097 escaped Unicode and malformed register11',{timeout:3000},async()=>{
+  await withPeer('public-invalid',async({open,stats})=>{
+    const cap=open({},openPrivacyPublicChannelWithInvalid);await cap.ready;const wire=cap.wire();
+    const base={...binding(),op:'register-known',caseId:'AUTH_MAIL',phase:'TOKENS',seq:4,kind:'VERIFICATION',value:''};
+    const length=4096-Buffer.byteLength(JSON.stringify(base)),accepted={...base,value:'x'.repeat(length)};
+    assert.equal(Buffer.byteLength(JSON.stringify(accepted)),4096);await wire.send(accepted);const ack=await wire.next(5000);
+    assert.ok(ack.seq===4&&ack.counts.VERIFICATION===1&&stats.registrations===1);
+    await channelRejected(()=>wire.send({...base,value:'x'.repeat(length+1)}));await cap.awaitClosed();assert.equal(stats.registrations,1);
+  });
+  for(const delta of [{value:'\\'.repeat(2000)},{value:'\ud800'.repeat(8)},{value:'short'},{kind:'UNKNOWN'},
+    {phase:'UNKNOWN'},{seq:257},{seq:'4'},{extra:true}]){
+    await withPeer('public-invalid',async({open,stats})=>{const cap=open({},openPrivacyPublicChannelWithInvalid);await cap.ready;
+      await channelRejected(()=>cap.wire().send({...binding(),op:'register-known',caseId:'AUTH_MAIL',phase:'TOKENS',seq:4,kind:'VERIFICATION',value:'fixture-verification-value',...delta}));
+      assert.equal(stats.registrations,0);assert.equal(stats.terminals,0);
+    });
+  }
+});
+test('PUBLIC WithInvalid retains partial AUTH and invalid action ACK before next without poisoning original framer source',{timeout:3000},async()=>{
+  await withPeer('public-partial',async({open,stats})=>{const cap=open({},openPrivacyPublicChannelWithInvalid);await cap.ready;const wire=cap.wire();
+    await wire.send(binding());while(!stats.partialAuth)await new Promise(resolve=>setImmediate(resolve));
+    await publicPartialObserved(cap);
+    assert.ok(wire.healthy()&&cap.summary().source.bufferedBytes===2);const incoming=wire.next(5000);stats.completeAuth();await incoming;
+    await cap.endIncomplete();await cap.awaitClosed();assert.ok(cap.summary().source.ended&&!cap.summary().complete&&!cap.summary().terminalAck);
+  });
+  await withPeer('public-invalid-action-partial',async({open,stats})=>{const cap=open({},openPrivacyPublicChannelWithInvalid);await cap.ready;const wire=cap.wire();
+    await wire.send(binding());await wire.next(5000);
+    for(const [seq,action]of [[1,'pending'],[2,'mail']]){await wire.send(publicAction(seq,action));await wire.next(5000);}
+    await wire.send(publicAction(3,'invalid-unchanged'));while(!stats.partialAction)await new Promise(resolve=>setImmediate(resolve));
+    await publicPartialObserved(cap);
+    assert.ok(wire.healthy()&&cap.summary().transactionPending&&cap.summary().source.bufferedBytes===2);
+    const incoming=wire.next(5000);stats.completeAction();const ack=await incoming;assert.ok(ack.seq===3&&ack.action==='invalid-unchanged');
+    await cap.endIncomplete();await cap.awaitClosed();assert.ok(cap.summary().source.ended&&!cap.summary().source.failed&&stats.terminals===0&&!cap.summary().complete);
+  });
+});
+test('PUBLIC WithInvalid inherited admission gates STOP before connection and before or after IO, with exact next budget',{timeout:3000},async()=>{
+  for(const phase of ['connect-before','connect-after','send-before','send-after','next-after','next-budget']){
+    let gates=0;await withPeer('public-invalid',async({open,stats})=>{
+      const at=phase==='connect-before'?1:phase==='connect-after'?2:phase==='send-before'?3:phase==='send-after'?4:phase==='next-after'?6:0;
+      const cap=open({admitPeer:async()=>++gates!==at},openPrivacyPublicChannelWithInvalid);
+      if(phase.startsWith('connect-')){await channelRejected(()=>cap.ready);await cap.awaitClosed();assert.ok(!cap.summary().complete);
+        if(phase==='connect-before')assert.ok(!cap.summary().attempted&&stats.connections===0);return;}
+      await cap.ready;const wire=cap.wire();
+      if(phase.startsWith('send-'))await channelRejected(()=>wire.send(binding()));
+      else{await wire.send(binding());await channelRejected(()=>wire.next(phase==='next-budget'?1:5000));}
+      await cap.awaitClosed();assert.ok(!cap.summary().complete&&!cap.summary().terminalAck&&stats.terminals===0);
+    });
+  }
+});
+test('PUBLIC WithInvalid forbids browser-closed finish and missing peer EOF cannot fabricate global ACK or physical EOF',{timeout:3000},async()=>{
+  await withPeer('public-invalid',async({open,stats})=>{const cap=open({},openPrivacyPublicChannelWithInvalid);await cap.ready;
+    await channelRejected(()=>cap.finish());await cap.awaitClosed();assert.ok(stats.terminals===0&&cap.summary().socketClosed&&!cap.summary().terminalAck&&!cap.summary().complete);
+  });
+  await withPeer('public-invalid-no-eof',async({open,stats})=>{const cap=open({},openPrivacyPublicChannelWithInvalid);await cap.ready;const wire=cap.wire();
+    await wire.send(binding());await wire.next(5000);await wire.send(publicAction(1,'pending'));await wire.next(5000);
+    await channelRejected(()=>cap.endIncomplete());await cap.awaitClosed();const state=cap.summary();
+    assert.ok(state.socketClosed&&!state.peerEnded&&!state.source.ended&&!state.complete&&!state.terminalAck&&stats.terminals===0);
+  });
 });
 
 test('A5 privateFrames snapshot exposes actual queue buffer EOF and pending read without changing legacy healthy semantics', async () => {

@@ -80,9 +80,17 @@ export async function openPrivacyPublicAuthMailSession(options) {
 /** One authenticated exchange, registration owner and in-flight slot. No listener/selector,
  * reconnect, retry, secret catalogue, full privacy seal or global PASS. Account stays RAM-only. */
 export function createPrivacyPublicAuthMailBroker(options) { return createBroker(options); }
+/** Source-fixed negative checkpoint profile, not selected by options/IPC/env/CLI. AUTH remains the single common session. */
+export function createPrivacyPublicAuthMailBrokerWithInvalid(options) { return createBroker(options,undefined,true); }
 
 /** One finite private handoff: consume proof before browser/files creation, attach its sole capture later. */
 export function claimPrivacyPublicAuthMailSession(options) {
+  return claimSession(options,false);
+}
+export function claimPrivacyPublicAuthMailSessionWithInvalid(options) {
+  return claimSession(options,true);
+}
+function claimSession(options,withInvalid) {
   try {
     const cfg=exact(options,['session','wire','binding','origin','active']),proof=sessionProofs.get(cfg.session);
     need(proof&&!proof.consumed&&proof.wire===cfg.wire&&proof.binding===cfg.binding&&proof.origin===cfg.origin&&typeof cfg.active==='function');
@@ -90,11 +98,11 @@ export function claimPrivacyPublicAuthMailSession(options) {
     const gate=()=>{try{need(!stopped&&cfg.active()===true);proof.gate();}catch{stopped=true;throw new Error(code);}};
     return privateObject({apiOrigin(){gate();return proof.apiOrigin;},stop(){stopped=true;},
       attachCapture(capture){gate();need(!attached);attached=true;
-        return createBroker({session:cfg.session,wire:cfg.wire,binding:cfg.binding,origin:cfg.origin,active:()=>{gate();return true;},capture},proof);}});
+        return createBroker({session:cfg.session,wire:cfg.wire,binding:cfg.binding,origin:cfg.origin,active:()=>{gate();return true;},capture},proof,withInvalid);}});
   }catch{throw new Error(code);}
 }
-async function createBroker(options,reservedProof) {
-  let failed = false, busy = false, stopped = false, step = 0, inputs = 0, tokens = false, verified = false;
+async function createBroker(options,reservedProof,withInvalid=false) {
+  let failed = false, busy = false, stopped = false, step = 0, inputs = 0, tokens = false, verified = 0, assignedVerification;
   const reject = () => { failed = true; throw new Error(code); };
   try {
     const prepared = options && !types.isProxy(options) && Object.hasOwn(options, 'session');
@@ -123,6 +131,11 @@ async function createBroker(options,reservedProof) {
       await guardedWire.send(frame); gate(); const ack = await guardedWire.next(5000); gate(); return ack;
     };
     const account = proof.account;
+    const actions=withInvalid?['pending','mail','invalid-unchanged','confirmed','idempotent']:['pending','mail','confirmed','idempotent'];
+    const tokenFromAssignedLink=value=>{
+      need(typeof value==='string'&&value.length<=1024);const link=new URL(value),token=link.searchParams.get('token');
+      need(/^[A-Za-z0-9_-]{32,256}$/.test(token||'')&&value===origin+'/verificar-email?token='+token);return token;
+    };
     const exclusive = async action => {
       let admitted = false;
       try { gate(); need(!busy); busy = admitted = true; const result = await action(); gate(); return result; }
@@ -132,9 +145,10 @@ async function createBroker(options,reservedProof) {
       remember: (kind, value) => exclusive(async () => {
         gate();
         if (inputs < 2) need(step === 0 && !tokens && kind === ['email', 'password'][inputs] && value === account[kind]);
-        else need(step === 2 && tokens && !verified && kind === 'verification');
+        else need(step === 2 && tokens && verified < (withInvalid?2:1) && kind === 'verification'
+          &&(!withInvalid||assignedVerification&&value===assignedVerification[verified]));
         const ack = await registration.remember(kind, value); gate();
-        if (inputs < 2) inputs++; else verified = true;
+        if (inputs < 2) inputs++; else verified++;
         return ack;
       }),
       expectTokens() {
@@ -143,24 +157,24 @@ async function createBroker(options,reservedProof) {
       },
     });
     const action = name => exclusive(async () => {
-      gate(); need(name === ['pending', 'mail', 'confirmed', 'idempotent'][step] && inputs === 2
-        && (step !== 1 || tokens) && (step < 2 || verified));
+      gate(); need(name === actions[step] && inputs === 2
+        && (step !== 1 || tokens) && (step < 2 || verified === (withInvalid?2:1)));
       const seq = step + 1;
       const raw = await exchange(Object.freeze({ ...binding, op: 'public-auth-mail', caseId: 'AUTH_MAIL', source: 'PUBLIC', seq, action: name })); gate();
       const ack = exact(raw, name === 'mail' ? ['schema', 'ok', 'seq', 'action', 'mail'] : ['schema', 'ok', 'seq', 'action']);
       need(ack.schema === 1 && ack.ok === true && ack.seq === seq && ack.action === name);
       let result = true;
       if (name === 'mail') {
-        const mail = exact(ack.mail, ['to', 'url']);
-        need(mail.to === account.email && typeof mail.url === 'string' && mail.url.length <= 1024);
-        const link = new URL(mail.url), token = link.searchParams.get('token');
-        need(/^[A-Za-z0-9_-]{32,256}$/.test(token || '') && mail.url === origin + '/verificar-email?token=' + token);
+        const mail = exact(ack.mail, ['to', 'url', ...(withInvalid?['invalidUrl']:[])]);
+        need(mail.to === account.email);const validToken=tokenFromAssignedLink(mail.url);
+        if(withInvalid){const invalidToken=tokenFromAssignedLink(mail.invalidUrl);need(invalidToken!==validToken);
+          assignedVerification=Object.freeze([validToken,invalidToken]);} // Assigned by the fixture ACK; never minted or expanded into a catalogue here.
         result = mail; // Sole raw-token wire response. Never returned by status/diagnostics.
       }
       gate(); step++; return result;
     });
     return privateObject({ account, remember, apiOrigin() { gate(); return proof.apiOrigin; }, broker: privateObject(Object.fromEntries(
-      ['pending', 'mail', 'confirmed', 'idempotent'].map(name => [name, () => action(name)]))),
+      actions.map(name => [name==='invalid-unchanged'?'invalidUnchanged':name, () => action(name)]))),
       stop() { stopped = true; },
       status: () => Object.freeze({ schema: 1, state: failed ? 'INVALID' : stopped ? 'STOPPED' : 'OPEN', actions: step, c3: 'INCOMPLETE' }),
     });

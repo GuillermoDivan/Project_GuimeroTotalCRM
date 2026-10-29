@@ -12,7 +12,7 @@ import { writeJavaArguments, probeJavaLauncher } from './qa-java-arguments.mjs';
 import { releaseReservation, cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { runBusinessAdmission } from './qa-business-admission.mjs';
 import { businessApiEntries } from './qa-business.mjs';
-import { startBusinessBrowserChild, startPrivacyBrowserE2BChild, startPrivacyBrowserBuildChild, privacySetupJvmBinding, privacyPublicEnd, businessBrowserCases,browserOutcomeAccepted,privacySetupBudgets } from './qa-business-browser-child.mjs';
+import { startBusinessBrowserChild, startPrivacyBrowserE2BChild, startPrivacyBrowserBuildChild, privacySetupJvmBinding, privacyPublicEndWithInvalid, businessBrowserCases,browserOutcomeAccepted,privacySetupBudgets } from './qa-business-browser-child.mjs';
 import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 import { root, backend, owned, environment, command, wrapper, mavenArgs, sourceSnapshot, treeDigest, safeLine, javaPreflight, shaFile, OriginalOutputCapture } from './qa-runtime.mjs';
@@ -169,7 +169,7 @@ export function __privacyPublicNodeObserved(outcome) {
 }
 export function __privacyPublicSequenceCandidate({summary,setupOutcome,exit,brokerReady,stdinFinished,stdinClosed}) {
   let node;
-  try { node=privacyPublicEnd(setupOutcome?.summary); } catch { return false; }
+  try { node=privacyPublicEndWithInvalid(setupOutcome?.summary); } catch { return false; }
   return !!(summaryShape(summary,'privacy-browser-public-auth-mail')&&summary.publicSequenceObserved
     &&summary.tests===1&&summary.failed===0&&summary.skipped===0&&summary.complete&&summary.resourcesClosed&&summary.captureSafe
     &&!summary.cancelled&&summary.failureCode==='NONE'&&summary.cases.PF03==='PASS'

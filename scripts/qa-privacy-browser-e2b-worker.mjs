@@ -203,7 +203,12 @@ export function openPrivacyBuildInputChannel(options, dependencies = {}) {
 export function openPrivacyPublicChannel(options, dependencies = {}) {
   return openPrivacyBrowserChannelInternal(options,dependencies,false,true);
 }
-function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, publicProfile=false) {
+/** Source-fixed negative checkpoint profile; no runtime/peer/options selector and no setup activation here. */
+export function openPrivacyPublicChannelWithInvalid(options, dependencies = {}) {
+  return openPrivacyBrowserChannelInternal(options,dependencies,false,true,true);
+}
+function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, publicProfile=false, publicWithInvalid=false) {
+  const publicActions=publicWithInvalid?['pending','mail','invalid-unchanged','confirmed','idempotent']:['pending','mail','confirmed','idempotent'];
   let cfg, binding, createConnection;
   try {
     cfg = data(options, ['binding','flow','port','admitPeer','afterBrowserClosed','observationMs'], ['binding','flow','port','admitPeer','afterBrowserClosed']);
@@ -292,8 +297,8 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, p
         need(names.every(key => projected[key] === binding[key]));
         if (publicProfile&&Object.keys(projected).length===10) {
           need(projected.op==='public-auth-mail'&&projected.caseId==='AUTH_MAIL'&&projected.source==='PUBLIC'
-            && Number.isInteger(projected.seq)&&projected.seq>=1&&projected.seq<=4
-            && projected.action===['pending','mail','confirmed','idempotent'][projected.seq-1]);
+            && Number.isInteger(projected.seq)&&projected.seq>=1&&projected.seq<=publicActions.length
+            && projected.action===publicActions[projected.seq-1]);
         } else if (buildInputs&&Object.keys(projected).length===7) {
           need(projected.op==='inputs-complete'&&projected.caseId==='AUTH_MAIL');
         } else if (Object.keys(projected).length !== 5) {

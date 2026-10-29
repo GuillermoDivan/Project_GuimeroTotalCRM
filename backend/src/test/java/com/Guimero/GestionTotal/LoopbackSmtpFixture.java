@@ -13,6 +13,11 @@ final class LoopbackSmtpFixture implements AutoCloseable {
     enum Mode { ACCEPT, REJECT_DATA, TIMEOUT_DATA, CLOSE_DATA }
     enum Status { ACCEPTED, REJECTED, TIMED_OUT, CONNECTION_CLOSED, TOO_LARGE }
     record Attempt(Status status, String payload) { } // Functional SMTP payload, RAM only; never a report object.
+    /** Original LF-normalized payload references, NOT byte-for-byte SMTP wire evidence. Never a report object. */
+    record Observation(int dataAttempts, Attempt last, Attempt consumed, int queued, boolean failed, boolean closed,
+                       boolean dataPending, boolean framingPending) {
+        @Override public String toString() { return "SMTP_OBSERVATION_PRIVATE"; }
+    }
     private static final int DATA_LIMIT = 64 * 1024;
     private final ServerSocket server;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> { var t = new Thread(r, "ddos-smtp-fixture"); t.setDaemon(true); return t; });
@@ -28,6 +33,10 @@ final class LoopbackSmtpFixture implements AutoCloseable {
     private volatile boolean closed;
     private volatile boolean workerFailed, closureVerified;
     private int dataAttempts;
+    private final Object observation = new Object();
+    private Attempt lastAttempt, consumedAttempt;
+    private int queuedAttempts;
+    private boolean dataPending, framingPending;
 
     LoopbackSmtpFixture(boolean failFirst) throws IOException {
         this(Mode.ACCEPT, failFirst);
@@ -48,6 +57,7 @@ final class LoopbackSmtpFixture implements AutoCloseable {
                     String line;
                     while ((line = readLine(input, 512)) != null) {
                         if (line.equals("DATA")) {
+                            synchronized(observation) { dataPending = true; }
                             reply(writer, "354 data");
                             var body = new StringBuilder();
                             int bytes = 0;
@@ -58,9 +68,9 @@ final class LoopbackSmtpFixture implements AutoCloseable {
                                     bytes += length; body.append(line).append('\n');
                                 }
                             } catch (DataLimit overflow) { reply(writer, "552 fixture DATA limit"); record(Status.TOO_LARGE, null); break; }
-                            if (line == null) { workerFailed = true; break; } // Never accept an incomplete body.
-                            dataAttempts++;
-                            Mode selected = failFirst && dataAttempts == 1 ? Mode.REJECT_DATA : this.mode;
+                            if (line == null) { failSource(); break; } // Never accept an incomplete body.
+                            int count; synchronized(observation) { count = ++dataAttempts; }
+                            Mode selected = failFirst && count == 1 ? Mode.REJECT_DATA : this.mode;
                             if (selected == Mode.CLOSE_DATA) { record(Status.CONNECTION_CLOSED, body.toString()); break; }
                             if (selected == Mode.TIMEOUT_DATA) {
                                 record(Status.TIMED_OUT, body.toString());
@@ -72,14 +82,19 @@ final class LoopbackSmtpFixture implements AutoCloseable {
                         } else if (line.startsWith("QUIT")) { reply(writer, "221 bye"); break; }
                         else reply(writer, "250 ok");
                     }
-                } catch (Exception failure) { if (!closed) { workerFailed = true; return; } }
+                } catch (Exception failure) { if (!closed) { failSource(); return; } }
                 finally { synchronized (sockets) { active = null; } }
             }
         });
     }
     private void record(Status status, String payload) throws IOException {
-        if (!attempts.offer(new Attempt(status, payload))) { workerFailed = true; throw new IOException("SMTP_QUEUE_LIMIT"); }
+        var attempt = new Attempt(status, payload);
+        synchronized(observation) {
+            if (!attempts.offer(attempt)) { workerFailed = true; throw new IOException("SMTP_QUEUE_LIMIT"); }
+            queuedAttempts++; lastAttempt = attempt; dataPending = false;
+        }
     }
+    private void failSource() { synchronized(observation) { workerFailed = true; } }
     private static void reply(PrintWriter writer, String line) throws IOException {
         writer.print(line + "\r\n"); writer.flush(); if (writer.checkError()) throw new IOException("SMTP_REPLY_INCOMPLETE");
     }
@@ -88,6 +103,7 @@ final class LoopbackSmtpFixture implements AutoCloseable {
         var bytes = new ByteArrayOutputStream(Math.min(128, Math.max(0, limit)));
         int value;
         while ((value = input.read()) != -1) {
+            if (bytes.size() == 0) synchronized(observation) { framingPending = true; }
             if (value == '\n') break;
             if (bytes.size() >= limit) throw new DataLimit(); // Before grow/append.
             bytes.write(value);
@@ -96,14 +112,18 @@ final class LoopbackSmtpFixture implements AutoCloseable {
             if (bytes.size() == 0) return null;
             // Mark before unwinding/closing the socket, so a concurrent owner close cannot erase
             // the framing failure. A dot prefix without LF is not an admitted DATA terminator.
-            workerFailed = true;
+            failSource();
             throw new IOException("SMTP_FRAME_INCOMPLETE");
         }
         byte[] data = bytes.toByteArray(); int length = data.length;
         if (length > 0 && data[length - 1] == '\r') length--;
-        try { return StandardCharsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                .decode(java.nio.ByteBuffer.wrap(data, 0, length)).toString(); }
-        catch (java.nio.charset.CharacterCodingException failure) { throw new IOException("SMTP_UTF8_INVALID"); }
+        try { String line = StandardCharsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                .decode(java.nio.ByteBuffer.wrap(data, 0, length)).toString();
+            synchronized(observation) { if(line.equals("DATA"))dataPending=true;framingPending = false; } return line; }
+        catch (java.nio.charset.CharacterCodingException failure) {
+            failSource(); // Publish under the same lock BEFORE exception unwind can close the peer and expose EOF.
+            throw new IOException("SMTP_UTF8_INVALID");
+        }
     }
 
     JavaMailSenderImpl sender(boolean debug, PrintStream debugOutput) {
@@ -145,9 +165,15 @@ final class LoopbackSmtpFixture implements AutoCloseable {
         for (String key : Set.of("mail.smtp.connectiontimeout", "mail.smtp.timeout", "mail.smtp.writetimeout"))
             if (!Set.of("250", "3000").contains(props.getProperty(key))) throw new IllegalStateException("SMTP_TIMEOUT_REJECTED_BEFORE_CONNECT");
     }
-    Attempt takeAttempt() throws InterruptedException { return attempts.poll(5, TimeUnit.SECONDS); }
-    boolean noPendingAttempts() { return attempts.isEmpty(); }
-    int attemptCount() { return dataAttempts; }
+    Attempt takeAttempt() throws InterruptedException {
+        var attempt = attempts.poll(5, TimeUnit.SECONDS); // No blocking IO/poll under the publication lock.
+        synchronized(observation) { if (attempt != null) { queuedAttempts--; consumedAttempt = attempt; } return attempt; }
+    }
+    boolean noPendingAttempts() { synchronized(observation) { return queuedAttempts == 0; } }
+    int attemptCount() { synchronized(observation) { return dataAttempts; } }
+    Observation observation() {
+        synchronized(observation) { return new Observation(dataAttempts,lastAttempt,consumedAttempt,queuedAttempts,workerFailed,closed,dataPending,framingPending); }
+    }
     void nextMode(Mode next) throws IOException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6);
         while (active != null && System.nanoTime() < deadline) {
@@ -163,7 +189,7 @@ final class LoopbackSmtpFixture implements AutoCloseable {
     boolean closureVerified() { return closureVerified; }
     @Override public void close() throws IOException {
         if (closed) { if (!closureVerified) throw new IOException("SMTP_CLOSURE_UNVERIFIED"); return; }
-        closed = true;
+        synchronized(observation) { closed = true; }
         boolean failed = false;
         try { server.close(); } catch (IOException failure) { failed = true; }
         synchronized (sockets) { if (active != null) try { active.close(); } catch (IOException failure) { failed = true; } }

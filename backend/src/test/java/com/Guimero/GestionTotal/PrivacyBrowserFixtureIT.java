@@ -114,9 +114,18 @@ class PrivacyBrowserFixtureIT {
     static final class PublicExchange {
         private final PrivacyPublicAuthMailBridge bridge;private final PrivacyPublicAuthMailBridge.Activity activity;
         private final long deadline;private final java.util.function.LongSupplier clock;
+        private final int expectedDispatches;
         private boolean authenticated,authFlushed,firstRegistration=true,invalid;private int dispatched;
         PublicExchange(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
+            this(bridge,deadline,clock,activity,false);
+        }
+        /** Source-fixed negative exchange; the legacy seven-dispatch constructor remains for positive controls. */
+        static PublicExchange withInvalid(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
+            return new PublicExchange(bridge,deadline,clock,activity,true);
+        }
+        private PublicExchange(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity,boolean withInvalid) {
             this.bridge=Objects.requireNonNull(bridge);this.deadline=deadline;this.clock=Objects.requireNonNull(clock);this.activity=Objects.requireNonNull(activity);
+            expectedDispatches=withInvalid?9:7;
         }
         private void gate() throws Exception {check(!invalid&&deadline-clock.getAsLong()>0);activity.check();check(deadline-clock.getAsLong()>0);}
         JsonNode readAuth(InputStream input,Socket socket) throws Exception {
@@ -134,10 +143,10 @@ class PrivacyBrowserFixtureIT {
             }catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}
         }
         void dispatchAndWrite(JsonNode node,OutputStream output) throws Exception {
-            try{gate();check(authFlushed&&dispatched<7);var ack=bridge.dispatch(node);gate();bridge.writeAck(output,ack);gate();dispatched++;}
+            try{gate();check(authFlushed&&dispatched<expectedDispatches);var ack=bridge.dispatch(node);gate();bridge.writeAck(output,ack);gate();dispatched++;}
             catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}
         }
-        void expectedEof(JsonNode node) throws Exception {try{gate();check(dispatched==7);bridge.expectedEof(node);gate();}
+        void expectedEof(JsonNode node) throws Exception {try{gate();check(dispatched==expectedDispatches);bridge.expectedEof(node);gate();}
             catch(Exception failure){invalid=true;throw new IllegalStateException("PRIVACY_PUBLIC_READ_REJECTED");}}
     }
     static final class SetupExchange {
@@ -294,10 +303,10 @@ class PrivacyBrowserFixtureIT {
             var peer=listener.accept();synchronized(this){accepted=peer;if(closing)peer.close();check(!closing);}
             listener.close();f.active();accepted.setSoTimeout(timeout());
             var input=accepted.getInputStream();var output=accepted.getOutputStream();
-            var bridge=PrivacyPublicAuthMailBridge.forFixture(f,binding,setup.origin(),deadline);
-            var exchange=new PublicExchange(bridge,deadline,System::nanoTime,f::active);
+            var bridge=PrivacyPublicAuthMailBridge.forFixtureWithInvalid(f,binding,setup.origin(),deadline);
+            var exchange=PublicExchange.withInvalid(bridge,deadline,System::nanoTime,f::active);
             var auth=exchange.readAuth(input,accepted);f.active();exchange.authenticateAndWrite(auth,output);
-            for(int i=0;i<7;i++){var node=exchange.readNext(input,accepted);f.active();exchange.dispatchAndWrite(node,output);}
+            for(int i=0;i<9;i++){var node=exchange.readNext(input,accepted);f.active();exchange.dispatchAndWrite(node,output);}
             exchange.expectedEof(exchange.readNext(input,accepted));f.active();eof=true;
             accepted.shutdownOutput();accepted.close();check(accepted.isClosed());observed=true;
         }

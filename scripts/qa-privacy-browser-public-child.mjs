@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { types } from 'node:util';
 import { DirectResources, openControlReceiver } from './qa-process-effects.mjs';
-import { privateMessages, privacyPublicBootstrap, privacyPublicEnd, privacySetupJvmBinding } from './qa-business-browser-child.mjs';
+import { privateMessages, privacyPublicBootstrap, privacyPublicEndWithInvalid, privacySetupJvmBinding } from './qa-business-browser-child.mjs';
 import { OriginalOutputCapture, owned, root, shaFile } from './qa-runtime.mjs';
 import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 
@@ -144,7 +144,7 @@ function start(options, dep) {
               if (match[5] === 'BOUND') boundSeen = true; else closedSeen = true;
             } else {
               need(boundSeen && closedSeen && line.startsWith(prefix) && !terminal);
-              terminal = privacyPublicEnd(JSON.parse(line.slice(prefix.length)));
+              terminal = privacyPublicEndWithInvalid(JSON.parse(line.slice(prefix.length)));
             }
           }
         } catch { fail('SOURCE'); void close().catch(() => {}); }
@@ -238,7 +238,9 @@ function start(options, dep) {
     await done;
     if (creationUnknown()) await unknown;
     const row = bindingRow();
-    if (capability) need(row && (!attempted || row.verified === true && exited && closed && stdoutEof && stderrEof));
+    // Failed control/transport verification is not a live root. Keep every original physical barrier;
+    // the genuine shared owner still decides whether this exact capability/FD can be disposed.
+    if (capability) need(row && (!attempted || exited && closed && stdoutEof && stderrEof));
     // Known sibling observer closers are initiated together; neither disposes the parent's JVM capability.
     requestObserverCloses(); await Promise.all(observerSlots.map(slot => slot.closeWork));
     if (capability) await methods.dispose.call(controller, capability);
