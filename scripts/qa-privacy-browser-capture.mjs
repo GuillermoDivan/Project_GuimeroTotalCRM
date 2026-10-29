@@ -111,7 +111,7 @@ const ATTACHED_CONTEXTS = new WeakSet();
 const SINK_NAMES = Object.freeze(['console', 'weberror', 'requestfailed']);
 // One event reservation covers retention, transport/JSON expansion/copies, metadata and UTF8 scratch.
 const EVENT_RESERVATION = 8 * 65536 + 98304 + 4096;
-const CONSOLE_TYPES = Object.freeze('log debug info error warning dir dirxml table trace clear startGroup startGroupCollapsed endGroup assert profile profileEnd count time timeEnd'.split(' '));
+const CONSOLE_TYPES = Object.freeze('log debug info error warning dir dirxml table trace clear startGroup startGroupCollapsed endGroup assert profile profileEnd count time timeEnd verbose'.split(' '));
 
 // Closed data only. Native own-key enumeration is not a heap/deadline guarantee; never read accessors.
 function artifactData(value, allowed, required = allowed) {

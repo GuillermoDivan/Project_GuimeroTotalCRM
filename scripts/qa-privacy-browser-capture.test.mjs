@@ -314,6 +314,39 @@ const fakeConsole = (handles = [], text = 'synthetic-console', url = 'http://127
 });
 const fakeFailure = () => ({ failure: () => ({ errorText: 'synthetic-cancelled' }), url: () => 'http://127.0.0.1/?token=synthetic-failed' });
 
+test('console metadata SDK Chromium verbose level retains original type text and owned arguments', async () => {
+  // Playwright 1.62.1 CR Log.entryAdded forwards protocol LogEntry.level, including verbose, unchanged.
+  for (const material of ['type', 'text', 'argument']) {
+    const context = new FakeBrowserContext(), capture = registeredFixture(), owner = capture.attach(context);
+    const borrowed = fakeHandle(material === 'argument' ? registryFixtures.password : 'ordinary-sdk-argument');
+    const event = fakeConsole([borrowed], material === 'text' ? registryFixtures.body : 'ordinary-sdk-text');
+    event.type = () => 'verbose';
+    context.emit('console', event); await owner.close();
+    if (material === 'type') capture.registerSecret('body', 'verbose');
+    capture.sealSecrets(); const verdict = capture.evaluate();
+    assert.ok(verdict.state === 'LEAK' && verdict.sourceComplete && !verdict.captureSafe && verdict.events === 1
+      && ownDisposedOnce(borrowed) && capture.secretSummary().reservedBytes === 0, 'SDK_VERBOSE_ORIGINAL_NOT_CAPTURED');
+    const output = JSON.stringify(verdict);
+    assert.ok(!output.includes('verbose') && Object.values(registryFixtures).every(value => !output.includes(value)), 'SDK_VERBOSE_RAW_PROJECTION');
+  }
+  const context = new FakeBrowserContext(), capture = registeredFixture(), owner = capture.attach(context);
+  context.emit('console', { ...fakeConsole(), type: () => 'verbose' }); await owner.close(); capture.sealSecrets();
+  assert.ok(capture.evaluate().state === 'CLEAN' && capture.evaluate().captureSafe, 'SDK_VERBOSE_NEGATIVE_CONTROL');
+});
+
+test('console metadata SDK addition never accepts arbitrary or coerced kinds', async () => {
+  let reads = 0;
+  const proxy = new Proxy({}, { get() { reads++; throw new Error('synthetic-sdk-private'); } });
+  for (const type of ['', 'warn', 'Verbose', 'unknown', 'synthetic-sdk-private', null, proxy]) {
+    const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), owner = capture.attach(context);
+    context.emit('console', { ...fakeConsole(), type: () => type }); await owner.close();
+    const summary = capture.captureSummary();
+    assert.ok(summary.code === 'EVENT_CONSOLE_METADATA' && !summary.sourceComplete && summary.pending === 0
+      && !JSON.stringify(summary).includes('synthetic-sdk-private'), 'SDK_CONSOLE_KIND_NOT_CLOSED');
+  }
+  assert.ok(reads === 0, 'SDK_CONSOLE_KIND_COERCED');
+});
+
 // Phase diagnostics only: real collector with explicit Node fakes, never a native-cause claim.
 for (const phase of ['CONSOLE_ARGS', 'CONSOLE_METADATA', 'CONSOLE_LOCATION', 'HANDLE_ACQUIRE', 'HANDLE_EVALUATE', 'SNAPSHOT_ACCEPT', 'WEBERROR', 'REQUESTFAILED']) {
   test('collection phase ' + phase + ' identifies rejected operation without raw payload', async () => {
