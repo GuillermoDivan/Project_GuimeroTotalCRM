@@ -17,6 +17,7 @@ final class PrivacyAdminAuthMailBridge {
     private final Binding binding;
     private final PrivacyRegistration registration;
     private final Map<String,Object> admin,account;
+    private final String expectedBody;
     private final String origin,apiOrigin;
     private final PrivacyAdminAuthMailOracle oracle;
     private final Activity activity;
@@ -35,6 +36,10 @@ final class PrivacyAdminAuthMailBridge {
             this.binding=binding;this.admin=credentials(admin,Set.of("email","password"));
             this.account=credentials(account,Set.of("username","password","name","lastname","email"));
             require(!this.admin.get("email").equals(this.account.get("email")));
+            var login=new LinkedHashMap<String,Object>();login.put("email",this.admin.get("email"));login.put("password",this.admin.get("password"));
+            // JSON.stringify parity, including lowercase control escapes. Do not mutate the shared protocol mapper.
+            expectedBody=JSON.writer().without(com.fasterxml.jackson.core.json.JsonWriteFeature.WRITE_HEX_UPPER_CASE).writeValueAsString(login);
+            require(PrivacyCanaries.validValue(expectedBody));
             this.origin=PrivacyBrowserFixtureIT.loopbackOrigin(origin);this.apiOrigin=PrivacyBrowserFixtureIT.loopbackOrigin(apiOrigin);
             require(!this.origin.equals(this.apiOrigin));this.oracle=oracle;this.activity=activity;this.clock=clock;this.deadline=deadline;
             long remaining=deadline-clock.getAsLong();require(remaining>0&&remaining<=600_000_000_000L);
@@ -76,11 +81,12 @@ final class PrivacyAdminAuthMailBridge {
                 String kind=node.path("kind").textValue(),value=node.path("value").textValue();require(PrivacyCanaries.validValue(value));
                 if(inputs<4)require(step==0&&Objects.equals(kind,inputs%2==0?"EMAIL":"PASSWORD")
                         &&Objects.equals(value,(inputs<2?admin:account).get(inputs%2==0?"email":"password")));
+                else if(inputs==4)require(step==0&&Objects.equals(kind,"BODY")&&value.equals(expectedBody));
                 else if(authTokens<2)require(step==1&&Objects.equals(kind,authTokens==0?"ACCESS":"REFRESH"));
                 else require(verifications<2&&Objects.equals(kind,"VERIFICATION")
                         &&(verifications==0&&step==3&&value.equals(oldToken)||verifications==1&&step==6&&value.equals(newToken)));
                 gate();var ack=registration.acceptRegister(node);gate();
-                if(inputs<4)inputs++;else if(authTokens<2)authTokens++;else verifications++;
+                if(inputs<5)inputs++;else if(authTokens<2)authTokens++;else verifications++;
                 return pendingAck=ack; // Original six-count registration ACK; never reshaped.
             }
             binding.authenticate(node,ACTION);
@@ -88,7 +94,7 @@ final class PrivacyAdminAuthMailBridge {
                     &&node.path("caseId").isTextual()&&node.path("caseId").textValue().equals("AUTH_MAIL")
                     &&node.path("source").isTextual()&&node.path("source").textValue().equals("ADMIN")
                     &&step<ACTIONS.size()&&node.path("seq").isIntegralNumber()&&node.path("seq").canConvertToInt()&&node.path("seq").intValue()==step+1
-                    &&node.path("action").isTextual()&&node.path("action").textValue().equals(ACTIONS.get(step))&&inputs==4
+                    &&node.path("action").isTextual()&&node.path("action").textValue().equals(ACTIONS.get(step))&&inputs==5
                     &&(step==0?authTokens==0:authTokens==2)&&verifications==(step<3?0:step<6?1:2));
             String action=ACTIONS.get(step);var ack=new LinkedHashMap<String,Object>();
             ack.put("schema",1);ack.put("ok",true);ack.put("seq",step+1);ack.put("action",action);gate();
@@ -125,7 +131,7 @@ final class PrivacyAdminAuthMailBridge {
     }
     /** Caller invokes only after its original strict reader returns EOF, then keeps its own post-return gate. */
     synchronized void expectedEof(JsonNode node){
-        try{gate();require(!busy&&authenticated&&pendingAck==null&&inputs==4&&authTokens==2&&verifications==2&&step==9&&node==null);gate();eof=true;}
+        try{gate();require(!busy&&authenticated&&pendingAck==null&&inputs==5&&authTokens==2&&verifications==2&&step==9&&node==null);gate();eof=true;}
         catch(Exception failure){throw rejected();}
     }
     /** Genuine composition only; no fixture/owner is reconstructed from AUTH or another frame. */
@@ -140,5 +146,5 @@ final class PrivacyAdminAuthMailBridge {
                     bundle.oracle(),active,System::nanoTime,deadline);active.check();return bridge;
         }catch(Exception failure){throw new IllegalStateException(CODE);}
     }
-    // BODY remains absent. No closeRegistration, seal, evaluate, CLEAN, or Native activation.
+    // BODY is the assigned functional login candidate, not proof of its UI emission. No seal/evaluate/CLEAN/activation here.
 }

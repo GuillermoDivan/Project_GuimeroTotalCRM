@@ -46,7 +46,8 @@ function inputs(value, keys) {
  * A fake true is no SQL/SMTP evidence. No seal/evaluate/PUBLIC3 inspection or external cleanup.
  */
 export async function runPrivacyBrowserAdminAuthMail(options) {
-  let page, origin, apiOrigin, admin, account, remember, broker, active;
+  let page, origin, apiOrigin, admin, account, remember, broker, active, adminBody;
+  let adminBodyMatched = false; // Observed ORIGINAL Request.postData(), never inferred from preregistration.
   let attached = false, stopped = false, observerFailed = false, transaction = null, primaryFailure;
   const requests = new Map(), seenResponses = new WeakSet(); // Original identities, not a secret catalogue.
   const counts = { browser: 0, options: 0, responses: 0, functional: 0, assertions: 0 };
@@ -78,6 +79,12 @@ export async function runPrivacyBrowserAdminAuthMail(options) {
         if (method === 'POST') {
           need(transaction && url.path === transaction.path && !url.query && !transaction.request, 'HTTP');
           transaction.request = request;
+          if (transaction.adminLogin) {
+            need(!adminBodyMatched && typeof request.postData === 'function', 'HTTP');
+            const original = request.postData(); gate();
+            need(typeof original === 'string' && original === adminBody, 'HTTP');
+            adminBodyMatched = true;
+          }
         }
       }
       requests.set(request, { path: url.path, method, slot: method === 'POST' ? transaction : null });
@@ -96,6 +103,7 @@ export async function runPrivacyBrowserAdminAuthMail(options) {
       if (observed.method === 'GET') { need(response.status() < 400, 'HTTP'); return; }
       need(transaction && observed.slot === transaction && transaction.request === request
         && transaction.path === url.path && !url.query && !transaction.response, 'HTTP');
+      need(!transaction.adminLogin || adminBodyMatched, 'HTTP');
       transaction.response = response; transaction.finish(response);
     } catch { observerFailure(); }
   };
@@ -116,7 +124,8 @@ export async function runPrivacyBrowserAdminAuthMail(options) {
     gate(); need(paths.includes(path) && !transaction, 'HTTP');
     let resolve, timer, settled = false;
     const pending = new Promise(done => { resolve = done; });
-    const slot = { path, request: null, response: null, finish(value) {
+    const slot = { path, adminLogin: path === '/api/auth/login' && status === 200 && counts.functional === 0,
+      request: null, response: null, finish(value) {
       if (!settled) { settled = true; clearTimeout(timer); resolve(value); }
     } };
     transaction = slot; timer = setTimeout(() => slot.finish(null), 15000);
@@ -133,7 +142,7 @@ export async function runPrivacyBrowserAdminAuthMail(options) {
         await recordTokens(body);
       }
       if (actionFailure) throw actionFailure;
-      need(response.status() === status, 'STATUS'); counts.functional++; return body;
+      need(response.status() === status, 'STATUS'); need(!slot.adminLogin || adminBodyMatched, 'HTTP'); counts.functional++; return body;
     } finally { slot.finish(null); clearTimeout(timer); await pending; transaction = null; }
   };
   const hook = async name => {
@@ -175,11 +184,13 @@ export async function runPrivacyBrowserAdminAuthMail(options) {
     need(typeof active === 'function'); gate(); origin = originOnly(origin); apiOrigin = originOnly(apiOrigin);
     need(origin !== apiOrigin); admin = inputs(admin, ['email', 'password']); account = inputs(account, fields);
     need(admin.email !== account.email);
+    adminBody = JSON.stringify({ email: admin.email, password: admin.password }); // Exact AuthService payload order; bounded validated strings.
     need(page && ['on', 'off', 'goto', 'waitForURL', 'locator', 'getByRole'].every(key => typeof page[key] === 'function')
       && remember && ['remember', 'expectTokens'].every(key => typeof remember[key] === 'function')
       && broker && hooks.every(key => typeof broker[key] === 'function'));
     gate(); attached = true; page.on('request', onRequest); gate(); page.on('response', onResponse);
     for (const who of [admin, account]) { await register('email', who.email); await register('password', who.password); }
+    await register('body', adminBody);
     await hook('inputsComplete'); await step(() => remember.expectTokens(), 'REGISTRATION');
     await goto(origin + '/iniciar-sesion'); await fill(page, 'email', admin.email); await fill(page, 'password', admin.password);
     const login = await responseAction('/api/auth/login', 200, () => button(page, 'Iniciar Sesión'), 'SUBMIT');
@@ -212,7 +223,7 @@ export async function runPrivacyBrowserAdminAuthMail(options) {
     await success(); await hook('confirmed');
     message(await responseAction('/api/auth/verify-email', 200, () => goto(replacement.url), 'NAVIGATION'), confirmedMessage);
     await success(); await hook('idempotent'); gate();
-    need(counts.functional === 9, 'HTTP');
+    need(adminBodyMatched && counts.functional === 9, 'HTTP');
   } catch (error) { primaryFailure = fail(codeOf(error)); throw primaryFailure; }
   finally {
     transaction?.finish(null);

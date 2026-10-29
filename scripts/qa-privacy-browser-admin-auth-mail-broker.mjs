@@ -45,7 +45,7 @@ function captureState(capture) {
   for (const key of Object.keys(intrinsic)) need(!Object.hasOwn(capture, key)
     && Object.getOwnPropertyDescriptor(PrivacyBrowserCapture.prototype, key)?.value === intrinsic[key]);
   const secrets = intrinsic.secretSummary.call(capture), source = intrinsic.captureSummary.call(capture);
-  need(secrets.code === 'OK' && secrets.state === 'OPEN' && !secrets.sealed && secrets.counts.body === 0 && source.code === 'OK');
+  need(secrets.code === 'OK' && secrets.state === 'OPEN' && !secrets.sealed && source.code === 'OK');
   return secrets;
 }
 const boundedFrame = frame => { need(Buffer.byteLength(JSON.stringify(frame), 'utf8') <= 4096); return frame; };
@@ -119,14 +119,18 @@ async function createBroker(options, reservedProof) {
     proof.gate(); proof.consumed = true; need(cfg.active() === true);
     // A second creator may have awaited AUTH concurrently. Recheck and reserve before the sole Remember.
     need(captureState(cfg.capture).values === 0 && !captureClaims.has(cfg.capture)); captureClaims.add(cfg.capture);
-    const gate = () => { try { need(!failed && !stopped && cfg.active() === true); proof.gate(); captureState(cfg.capture); }
+    const gate = () => { try { need(!failed && !stopped && cfg.active() === true); proof.gate();
+      const body = captureState(cfg.capture).counts.body;
+      need(body === (inputs === 5 ? 1 : 0) || registering && inputs === 4 && body === 1); }
       catch { reject(); } };
     const { admin, account } = proof;
+    const adminBody = JSON.stringify({ email: admin.email, password: admin.password }); // Functional payload, not a free peer/body field.
     const captureCounts = staged => {
-      const n = inputs + (staged && inputs < 4 ? 1 : 0), a = auth + (staged && inputs === 4 && auth < 2 ? 1 : 0);
-      const v = verified + (staged && inputs === 4 && auth === 2 ? 1 : 0), counts = captureState(cfg.capture).counts;
-      need(counts.email === Math.ceil(n / 2) && counts.password === (n >= 2 ? 1 : 0)
-        + (n === 4 && account.password !== admin.password ? 1 : 0) && counts.body === 0
+      const n = inputs + (staged && inputs < 5 ? 1 : 0), credentials = Math.min(n, 4);
+      const a = auth + (staged && inputs === 5 && auth < 2 ? 1 : 0);
+      const v = verified + (staged && inputs === 5 && auth === 2 ? 1 : 0), counts = captureState(cfg.capture).counts;
+      need(counts.email === Math.ceil(credentials / 2) && counts.password === (credentials >= 2 ? 1 : 0)
+        + (credentials === 4 && account.password !== admin.password ? 1 : 0) && counts.body === (n === 5 ? 1 : 0)
         && counts.access === (a >= 1 ? 1 : 0) && counts.refresh === (a === 2 ? 1 : 0) && counts.verification === v);
     };
     const guardedWire = {
@@ -143,19 +147,19 @@ async function createBroker(options, reservedProof) {
     const remember = privateObject({
       remember: (...args) => exclusive(async () => {
         need(args.length === 2); const [kind, value] = args;
-        if (inputs < 4) need(step === 0 && !tokens && kind === (inputs % 2 ? 'password' : 'email')
-          && value === (inputs < 2 ? admin : account)[kind]);
+        if (inputs < 5) need(step === 0 && !tokens && (inputs === 4 ? kind === 'body' && value === adminBody
+          : kind === (inputs % 2 ? 'password' : 'email') && value === (inputs < 2 ? admin : account)[kind]));
         else if (auth < 2) need(step === 1 && tokens && kind === (auth === 0 ? 'access' : 'refresh'));
         else need(kind === 'verification' && tokens && (verified === 0 && step === 3 && value === oldToken
           || verified === 1 && step === 6 && value === newToken));
         // Genuine Remember enforces primitive/UTF8/escaped JSON <=4096 BEFORE registration or wire IO.
         registering = true;
         const ack = await registration.remember(kind, value); gate(); captureCounts(true);
-        if (inputs < 4) inputs++; else if (auth < 2) auth++; else verified++;
+        if (inputs < 5) inputs++; else if (auth < 2) auth++; else verified++;
         registering = false; return ack;
       }),
       expectTokens(...args) {
-        try { gate(); need(args.length === 0 && !busy && step === 1 && inputs === 4 && !tokens);
+        try { gate(); need(args.length === 0 && !busy && step === 1 && inputs === 5 && !tokens);
           captureCounts(false); registration.expectTokens(); gate(); tokens = true;
         } catch { reject(); }
       },
@@ -169,7 +173,7 @@ async function createBroker(options, reservedProof) {
       need(/^[A-Za-z0-9_-]{32,256}$/.test(token || '') && value === origin + '/verificar-email?token=' + token); return token;
     };
     const action = (name, args) => exclusive(async () => {
-      need(args.length === 0 && actions[step] === name && inputs === 4
+      need(args.length === 0 && actions[step] === name && inputs === 5
         && (step === 0 ? !tokens && auth === 0 : tokens && auth === 2)
         && verified === (step < 3 ? 0 : step < 6 ? 1 : 2));
       const seq = step + 1, frame = Object.freeze({ ...binding, op: 'admin-auth-mail', caseId: 'AUTH_MAIL', source: 'ADMIN', seq, action: name });

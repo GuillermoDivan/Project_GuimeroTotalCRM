@@ -11,11 +11,12 @@ import { openPrivacyAdminAuthMailSession, claimPrivacyAdminAuthMailSession, crea
 const check = (value, label = 'ADMIN_BROKER_CONTRACT') => assert.ok(value, label);
 const origin = 'http://127.0.0.1:43117', apiOrigin = 'http://127.0.0.1:43118';
 const admin = Object.freeze({ email: 'fixture-admin@example.invalid', password: 'Fixture-admin-2037!' });
+const adminBody = JSON.stringify({ email: admin.email, password: admin.password });
 const account = Object.freeze({ username: 'AssignedFixture', password: 'Fixture-created-2037!', name: 'Assigned', lastname: 'Fixture', email: 'fixture-created@example.invalid' });
 const access = 'actual-fake-UI-access-2037', refresh = 'actual-fake-UI-refresh-2037';
 const oldToken = 'O'.repeat(48), newToken = 'N'.repeat(48);
 const link = token => origin + '/verificar-email?token=' + token;
-const material = [origin, apiOrigin, ...Object.values(admin), ...Object.values(account), access, refresh, oldToken, newToken];
+const material = [origin, apiOrigin, ...Object.values(admin), adminBody, ...Object.values(account), access, refresh, oldToken, newToken];
 const rawError = () => new Error(material.join(' '));
 const binding = () => ({ run: '20261029190000000-11111111-1111-4111-8111-111111111111', resource: '22222222-2222-4222-8222-222222222222',
   operation: '33333333-3333-4333-8333-333333333333', session: '44444444-4444-4444-8444-444444444444', nonce: 'Q'.repeat(43) });
@@ -41,7 +42,7 @@ function fixture(transform = value => value) {
       } else {
         check(frame.op === 'admin-auth-mail', 'SOURCE_FIXED_OP');
         if (state.oracle) await state.oracle(frame.action);
-        if (frame.action === 'inputs-complete') { check(counts.EMAIL === 2 && counts.PASSWORD === 2, 'FOUR_INPUT_ACKS_AT_PEER'); state.phase = 'TOKENS'; }
+        if (frame.action === 'inputs-complete') { check(counts.EMAIL === 2 && counts.PASSWORD === 2 && counts.BODY === 1, 'FIVE_INPUT_ACKS_AT_PEER'); state.phase = 'TOKENS'; }
         ack = { schema: 1, ok: true, seq: frame.seq, action: frame.action };
         if (frame.action === 'mail' || frame.action === 'replacement-mail') ack.mail = { to: account.email, url: link(frame.action === 'mail' ? oldToken : newToken) };
       }
@@ -57,6 +58,7 @@ function fixture(transform = value => value) {
 function sequence(cap) {
   return [() => cap.remember.remember('email', admin.email), () => cap.remember.remember('password', admin.password),
     () => cap.remember.remember('email', account.email), () => cap.remember.remember('password', account.password),
+    () => cap.remember.remember('body', adminBody),
     async () => { await cap.broker.inputsComplete(); cap.remember.expectTokens(); },
     () => cap.remember.remember('access', access), () => cap.remember.remember('refresh', refresh),
     () => cap.broker.pending(), () => cap.broker.mail(), () => cap.remember.remember('verification', oldToken),
@@ -64,7 +66,7 @@ function sequence(cap) {
     () => cap.remember.remember('verification', newToken), () => cap.broker.oldTokenUnchanged(),
     () => cap.broker.confirmed(), () => cap.broker.idempotent()];
 }
-async function prefix(cap, n = 17) { for (const work of sequence(cap).slice(0, n)) await work(); }
+async function prefix(cap, n = 18) { for (const work of sequence(cap).slice(0, n)) await work(); }
 async function sticky(f, cap, work) {
   await rejected(work); const sent = f.state.frames.length;
   await rejected(() => cap.broker.idempotent()); check(f.state.frames.length === sent && cap.status().state === 'INVALID', 'FIRST_FAULT_STICKY');
@@ -76,20 +78,20 @@ test('ADMIN broker import is inert with only three source-fixed exports', async 
   const source = await readFile(new URL('./qa-privacy-browser-admin-auth-mail-broker.mjs', import.meta.url), 'utf8');
   check(!/process\.|spawn|createServer|createConnection|writeFile|console\.|\.seal\(|\.evaluate\(|inspectPublic|matchPublic/.test(source), 'NO_ACTIVATION_OR_EVALUATION');
 });
-test('one AUTH then seventeen dispatches preserve eight genuine registrations nine actions and exact independent sequences', async () => {
+test('one AUTH then eighteen dispatches preserve nine genuine registrations nine actions and exact independent sequences', async () => {
   const f = fixture(), cap = await f.open(); await prefix(cap);
-  check(f.state.frames.length === 18 && f.state.reads === 18 && f.state.frames.filter(f => !f.op).length === 1, 'AUTH_SEPARATE_SEVENTEEN_DISPATCHES');
+  check(f.state.frames.length === 19 && f.state.reads === 19 && f.state.frames.filter(f => !f.op).length === 1, 'AUTH_SEPARATE_EIGHTEEN_DISPATCHES');
   const registers = f.state.frames.filter(f => f.op === 'register-known'), calls = f.state.frames.filter(f => f.op === 'admin-auth-mail');
-  check(registers.map(f => f.seq).join() === '1,2,3,4,5,6,7,8' && registers.map(f => f.kind).join() === 'EMAIL,PASSWORD,EMAIL,PASSWORD,ACCESS,REFRESH,VERIFICATION,VERIFICATION', 'ACTUAL_REGISTRATION_SEQUENCE');
-  check(registers.map(f => f.phase).join() === 'INPUTS,INPUTS,INPUTS,INPUTS,TOKENS,TOKENS,TOKENS,TOKENS', 'EXACT_PHASES');
-  check(registers.every((f, i) => f.value === [admin.email, admin.password, account.email, account.password, access, refresh, oldToken, newToken][i]), 'ACTUAL_ASSIGNED_VALUES_ONLY');
+  check(registers.map(f => f.seq).join() === '1,2,3,4,5,6,7,8,9' && registers.map(f => f.kind).join() === 'EMAIL,PASSWORD,EMAIL,PASSWORD,BODY,ACCESS,REFRESH,VERIFICATION,VERIFICATION', 'ACTUAL_REGISTRATION_SEQUENCE');
+  check(registers.map(f => f.phase).join() === 'INPUTS,INPUTS,INPUTS,INPUTS,INPUTS,TOKENS,TOKENS,TOKENS,TOKENS', 'EXACT_PHASES');
+  check(registers.every((f, i) => f.value === [admin.email, admin.password, account.email, account.password, adminBody, access, refresh, oldToken, newToken][i]), 'ACTUAL_ASSIGNED_VALUES_ONLY');
   check(calls.every((frame, i) => frame.seq === i + 1 && frame.action === actions[i] && frame.source === 'ADMIN' && frame.caseId === 'AUTH_MAIL'
     && Object.keys(frame).length === 10 && Object.keys(f.options.binding).every(k => frame[k] === f.options.binding[k])), 'EXACT_ACTION_FRAMES');
   check(f.state.frames.every(frame => Buffer.byteLength(JSON.stringify(frame), 'utf8') <= 4096), 'ALL_FRAMES_BOUNDED');
   const summary = f.capture.secretSummary();
-  check(summary.values === 8 && summary.counts.email === 2 && summary.counts.password === 2 && summary.counts.access === 1
-    && summary.counts.refresh === 1 && summary.counts.verification === 2 && summary.counts.body === 0 && summary.state === 'OPEN' && !summary.complete && !summary.sealed, 'GENUINE_FIVE_POPULATED_CLASSES_NO_BODY');
-  check(cap.status().actions === 9 && cap.status().registrations === 8 && cap.status().phase === 'TOKENS' && cap.status().state === 'OBSERVED'
+  check(summary.values === 9 && summary.counts.email === 2 && summary.counts.password === 2 && summary.counts.access === 1
+    && summary.counts.refresh === 1 && summary.counts.verification === 2 && summary.counts.body === 1 && summary.state === 'OPEN' && !summary.complete && !summary.sealed, 'GENUINE_SIX_POPULATED_CLASSES_WITH_FUNCTIONAL_BODY');
+  check(cap.status().actions === 9 && cap.status().registrations === 9 && cap.status().phase === 'TOKENS' && cap.status().state === 'OBSERVED'
     && cap.status().c3 === 'INCOMPLETE' && !f.capture.captureSummary().sourceComplete, 'PROGRESS_NOT_GLOBAL_ACCEPTANCE');
   for (const value of [cap, cap.remember, cap.broker]) check(JSON.stringify(value) === '{}' && Object.isFrozen(value), 'PRIVATE_CAPABILITY');
   check(material.every(value => !JSON.stringify(cap.status()).includes(value)), 'STATUS_WITHOUT_VALUES');
@@ -99,7 +101,7 @@ test('prebuild AUTH claim and posterior capture have one non-retryable registry 
   check(session.status().state === 'CONSUMED' && f.state.frames.length === 1 && f.capture.secretSummary().values === 0, 'CONSUMED_BEFORE_CAPTURE');
   check(JSON.stringify(session) === '{}' && JSON.stringify(claim) === '{}' && claim.apiOrigin() === apiOrigin, 'PRIVATE_PREPARED_HANDOFF');
   const cap = await claim.attachCapture(later); await prefix(cap);
-  check(later.secretSummary().values === 8 && f.capture.secretSummary().values === 0 && f.state.frames.length === 18, 'SAME_LATER_MAP_ONLY');
+  check(later.secretSummary().values === 9 && f.capture.secretSummary().values === 0 && f.state.frames.length === 19, 'SAME_LATER_MAP_ONLY');
   await rejected(async () => claim.attachCapture(new PrivacyBrowserCapture())); await rejected(() => cap.broker.idempotent());
 });
 test('cloned session capabilities copied references prototypes and proxies cannot mint a proof', async () => {
@@ -119,7 +121,7 @@ test('session consumption is atomic across simultaneous broker attempts without 
   const f = fixture(), session = await f.session(), results = await Promise.allSettled([1, 2].map(() => createPrivacyAdminAuthMailBroker({ ...f.options, session })));
   check(results.filter(r => r.status === 'fulfilled').length === 1 && results.filter(r => r.status === 'rejected').length === 1, 'ONE_CONSUMER');
   const cap = results.find(r => r.status === 'fulfilled').value; await prefix(cap); await rejected(() => createPrivacyAdminAuthMailBroker({ ...f.options, session }));
-  check(f.state.frames.length === 18, 'NO_REAUTH_OR_REPLAY');
+  check(f.state.frames.length === 19, 'NO_REAUTH_OR_REPLAY');
 });
 test('one wire AUTH attempt is reserved before await and failed AUTH cannot retry', async () => {
   const f = fixture(), reached = deferred(), release = deferred(); f.state.beforeReply = async () => { reached.resolve(); await release.promise; };
@@ -179,38 +181,40 @@ test('four input values and kinds are oracle-bound before any registration send'
   }
   const f = fixture(), cap = await f.open(); await sticky(f, cap, () => cap.remember.remember('password', admin.password)); check(f.state.frames.length === 1);
 });
-test('inputsComplete requires four input ACKs and synchronous expectTokens exactly once after its ACK', async () => {
-  for (let n = 0; n < 4; n++) { const f = fixture(), cap = await f.open(); await prefix(cap, n); const before = f.state.frames.length;
+test('inputsComplete requires five input ACKs and synchronous expectTokens exactly once after its ACK', async () => {
+  for (let n = 0; n < 5; n++) { const f = fixture(), cap = await f.open(); await prefix(cap, n); const before = f.state.frames.length;
     await sticky(f, cap, () => cap.broker.inputsComplete()); check(f.state.frames.length === before); }
-  const f = fixture(), cap = await f.open(); await prefix(cap, 4); await rejected(async () => cap.remember.expectTokens()); check(cap.status().state === 'INVALID');
-  const g = fixture(), other = await g.open(); await prefix(other, 5); await rejected(async () => other.remember.expectTokens()); check(other.status().state === 'INVALID');
-  const h = fixture(), third = await h.open(); await prefix(third, 4); await third.broker.inputsComplete();
-  await sticky(h, third, () => third.remember.remember('access', access)); check(h.state.frames.length === 6, 'NO_TOKEN_BEFORE_LOCAL_PHASE');
+  const f = fixture(), cap = await f.open(); await prefix(cap, 5); await rejected(async () => cap.remember.expectTokens()); check(cap.status().state === 'INVALID');
+  const g = fixture(), other = await g.open(); await prefix(other, 6); await rejected(async () => other.remember.expectTokens()); check(other.status().state === 'INVALID');
+  const h = fixture(), third = await h.open(); await prefix(third, 5); await third.broker.inputsComplete();
+  await sticky(h, third, () => third.remember.remember('access', access)); check(h.state.frames.length === 7, 'NO_TOKEN_BEFORE_LOCAL_PHASE');
 });
 test('pending requires ACCESS then REFRESH actual ACKs no preissued expected JWT or extra registration', async () => {
-  for (const n of [5, 6]) { const f = fixture(), cap = await f.open(); await prefix(cap, n); const before = f.state.frames.length;
+  for (const n of [6, 7]) { const f = fixture(), cap = await f.open(); await prefix(cap, n); const before = f.state.frames.length;
     await sticky(f, cap, () => cap.broker.pending()); check(f.state.frames.length === before); }
-  const f = fixture(), cap = await f.open(); await prefix(cap, 5); await sticky(f, cap, () => cap.remember.remember('refresh', refresh));
-  const g = fixture(), other = await g.open(); await prefix(other, 7); const before = g.state.frames.length;
-  await sticky(g, other, () => other.remember.remember('access', access)); check(g.state.frames.length === before && g.capture.secretSummary().values === 6);
+  const f = fixture(), cap = await f.open(); await prefix(cap, 6); await sticky(f, cap, () => cap.remember.remember('refresh', refresh));
+  const g = fixture(), other = await g.open(); await prefix(other, 8); const before = g.state.frames.length;
+  await sticky(g, other, () => other.remember.remember('access', access)); check(g.state.frames.length === before && g.capture.secretSummary().values === 7);
 });
 test('actual UI token strings need no JWT preissue and genuine frame limit admits bounded large originals', async () => {
-  const f = fixture(), cap = await f.open(); await prefix(cap, 5);
+  const f = fixture(), cap = await f.open(); await prefix(cap, 6);
   const originalAccess = 'z'.repeat(3500), originalRefresh = 'r'.repeat(3400);
   await cap.remember.remember('access', originalAccess); await cap.remember.remember('refresh', originalRefresh); await cap.broker.pending();
   const registrations = f.state.frames.filter(frame => frame.op === 'register-known');
-  check(registrations[4].value === originalAccess && registrations[5].value === originalRefresh
-    && registrations.every(frame => Buffer.byteLength(JSON.stringify(frame)) <= 4096) && cap.status().registrations === 6, 'REAL_STRINGS_NOT_EXPECTED_JWT_CATALOGUE');
+  check(registrations[5].value === originalAccess && registrations[6].value === originalRefresh
+    && registrations.every(frame => Buffer.byteLength(JSON.stringify(frame)) <= 4096) && cap.status().registrations === 7, 'REAL_STRINGS_NOT_EXPECTED_JWT_CATALOGUE');
 });
-test('shared assigned password remains legal with four ACK counts but capture exact-kind deduplication', async () => {
+test('shared assigned password remains legal with five INPUT ACK counts but capture exact-kind deduplication', async () => {
   const f = fixture((ack, frame) => !frame.op ? { ...ack, account: { ...account, password: admin.password } } : ack), cap = await f.open();
   for (const who of [cap.admin, cap.account]) { await cap.remember.remember('email', who.email); await cap.remember.remember('password', who.password); }
+  await cap.remember.remember('body', adminBody);
   await cap.broker.inputsComplete(); cap.remember.expectTokens(); await cap.remember.remember('access', access); await cap.remember.remember('refresh', refresh); await cap.broker.pending();
-  check(cap.status().registrations === 6 && f.capture.secretSummary().counts.password === 1 && f.capture.secretSummary().counts.email === 2, 'ACK_COUNTS_NOT_DISTINCT_VALUE_COUNTS');
+  check(cap.status().registrations === 7 && f.capture.secretSummary().counts.password === 1 && f.capture.secretSummary().counts.email === 2
+    && f.capture.secretSummary().counts.body === 1, 'ACK_COUNTS_NOT_DISTINCT_VALUE_COUNTS');
 });
 test('every genuine registration ACK validates actual sequence kind and all six exact counters', async () => {
-  for (let target = 1; target <= 8; target++) for (const change of [ack => ({ ...ack, seq: target + 1 }), ack => ({ ...ack, kind: 'BODY' }),
-    ack => ({ ...ack, counts: { ...ack.counts, BODY: 1 } }), ack => ({ ...ack, counts: { ...ack.counts, ACCESS: '1' } }),
+  for (let target = 1; target <= 9; target++) for (const change of [ack => ({ ...ack, seq: target + 1 }), ack => ({ ...ack, kind: ack.kind === 'BODY' ? 'EMAIL' : 'BODY' }),
+    ack => ({ ...ack, counts: { ...ack.counts, BODY: ack.counts.BODY + 1 } }), ack => ({ ...ack, counts: { ...ack.counts, ACCESS: '1' } }),
     ack => { const counts = { ...ack.counts }; delete counts.VERIFICATION; return { ...ack, counts }; }, ack => ({ ...ack, extra: true })]) {
     const f = fixture((ack, frame) => frame.op === 'register-known' && frame.seq === target ? change(ack) : ack), cap = await f.open();
     await rejected(() => prefix(cap)); const sent = f.state.frames.length;
@@ -227,11 +231,11 @@ test('all nine action ACKs require exact schema seq action and no extra fields a
   }
 });
 test('old token must be assigned by mail then ACKed before cooldown and new assigned then ACKed before rejection checkpoint', async () => {
-  for (const [n, hook] of [[8, 'cooldownUnchanged'], [9, 'cooldownUnchanged'], [12, 'oldTokenUnchanged'], [13, 'oldTokenUnchanged']]) {
+  for (const [n, hook] of [[9, 'cooldownUnchanged'], [10, 'cooldownUnchanged'], [13, 'oldTokenUnchanged'], [14, 'oldTokenUnchanged']]) {
     const f = fixture(), cap = await f.open(); await prefix(cap, n); const sent = f.state.frames.length;
     await sticky(f, cap, () => cap.broker[hook]()); check(f.state.frames.length === sent);
   }
-  for (const [n, value] of [[9, newToken], [9, 'X'.repeat(48)], [13, oldToken], [13, 'X'.repeat(48)]]) {
+  for (const [n, value] of [[10, newToken], [10, 'X'.repeat(48)], [14, oldToken], [14, 'X'.repeat(48)]]) {
     const f = fixture(), cap = await f.open(); await prefix(cap, n); const sent = f.state.frames.length;
     await sticky(f, cap, () => cap.remember.remember('verification', value)); check(f.state.frames.length === sent);
   }
@@ -250,22 +254,22 @@ test('mail ACKs exact recipient canonical single-token links and distinct replac
 });
 test('retained mail and AUTH data are frozen copies immune to later fake peer mutation', async () => {
   let authAck, mailAck; const f = fixture((ack, frame) => { if (!frame.op) authAck = ack; if (frame.action === 'mail') mailAck = ack.mail; return ack; });
-  const cap = await f.open(); authAck.admin = {}; authAck.account = {}; await prefix(cap, 8); const mail = await cap.broker.mail();
+  const cap = await f.open(); authAck.admin = {}; authAck.account = {}; await prefix(cap, 9); const mail = await cap.broker.mail();
   mailAck.url = link(newToken); check(Object.isFrozen(mail) && mail.url === link(oldToken) && Object.isFrozen(cap.admin) && Object.isFrozen(cap.account));
-  await cap.remember.remember('verification', oldToken); for (const work of sequence(cap).slice(10)) await work();
+  await cap.remember.remember('verification', oldToken); for (const work of sequence(cap).slice(11)) await work();
 });
 test('replay skipped actions and foreign register kinds fail closed before another send', async () => {
-  for (const [n, hook] of [[5, 'inputsComplete'], [8, 'pending'], [10, 'advanceResendCooldown'], [12, 'confirmed'], [14, 'confirmed'], [15, 'idempotent'], [17, 'idempotent']]) {
+  for (const [n, hook] of [[6, 'inputsComplete'], [9, 'pending'], [11, 'advanceResendCooldown'], [13, 'confirmed'], [15, 'confirmed'], [16, 'idempotent'], [18, 'idempotent']]) {
     const f = fixture(), cap = await f.open(); await prefix(cap, n); const before = f.state.frames.length;
     await sticky(f, cap, () => cap.broker[hook]()); check(f.state.frames.length === before);
   }
   for (const kind of ['body', 'BODY', 'verification', {}, new String('access')]) {
-    const f = fixture(), cap = await f.open(); await prefix(cap, 5); const before = f.state.frames.length;
+    const f = fixture(), cap = await f.open(); await prefix(cap, 6); const before = f.state.frames.length;
     await sticky(f, cap, () => cap.remember.remember(kind, access)); check(f.state.frames.length === before);
   }
 });
 test('all action hooks including Clock reject arguments rather than accepting configurable duration or SQL', async () => {
-  const dispatchIndex = [4, 7, 8, 10, 11, 12, 14, 15, 16];
+  const dispatchIndex = [5, 8, 9, 11, 12, 13, 15, 16, 17];
   for (let i = 0; i < names.length; i++) {
     const f = fixture(), cap = await f.open(); await prefix(cap, dispatchIndex[i]); const before = f.state.frames.length;
     await sticky(f, cap, () => cap.broker[names[i]](61)); check(f.state.frames.length === before);
@@ -275,8 +279,8 @@ test('all action hooks including Clock reject arguments rather than accepting co
 test('oversize escaped malformed Unicode and hostile auth tokens cannot register or emit an overlarge frame', async () => {
   let reads = 0; const hostile = { toString() { reads++; throw rawError(); } };
   for (const value of ['z'.repeat(4097), 'z'.repeat(4096), '☕'.repeat(1600), '"'.repeat(2100), '\ud800'.repeat(20), 'short', hostile, null]) {
-    const f = fixture(), cap = await f.open(); await prefix(cap, 5); const before = f.state.frames.length;
-    await sticky(f, cap, () => cap.remember.remember('access', value)); check(f.state.frames.length === before && f.capture.secretSummary().values === 4, 'REJECT_BEFORE_CAPTURE_AND_IO');
+    const f = fixture(), cap = await f.open(); await prefix(cap, 6); const before = f.state.frames.length;
+    await sticky(f, cap, () => cap.remember.remember('access', value)); check(f.state.frames.length === before && f.capture.secretSummary().values === 5, 'REJECT_BEFORE_CAPTURE_AND_IO');
   }
   check(reads === 0, 'NO_TOKEN_COERCION');
 });
@@ -288,7 +292,7 @@ test('concurrent registration and action poison the pending ACK without a queue 
   check(f.state.frames.length === 2 && f.capture.secretSummary().values === 1 && cap.status().registrations === 0, 'PENDING_ACK_NEVER_PROMOTED');
 });
 test('STOP health and CONTROL deadline gates at every send and read forbid stale postawait commit', async () => {
-  for (let n = 0; n < 17; n++) for (const boundary of ['send', 'read', 'health', 'eof']) {
+  for (let n = 0; n < 18; n++) for (const boundary of ['send', 'read', 'health', 'eof']) {
     const f = fixture(), cap = await f.open(); await prefix(cap, n); const before = cap.status(), reads = f.state.reads;
     if (boundary === 'send') f.state.afterSend = () => { f.state.alive = false; };
     else f.state.beforeReply = () => { if (boundary === 'eof') throw rawError(); if (boundary === 'health') f.state.healthy = false; else f.state.alive = false; };
@@ -318,7 +322,7 @@ test('binding wire or original activity mutations invalidate consumed proof perm
 });
 test('registration intrinsics and global same-capture counters reject tampering before later wire action', async () => {
   for (const mode of ['extra-email', 'body', 'prototype']) {
-    const f = fixture(), cap = await f.open(); await prefix(cap, 7); const sent = f.state.frames.length;
+    const f = fixture(), cap = await f.open(); await prefix(cap, 8); const sent = f.state.frames.length;
     const original = Object.getOwnPropertyDescriptor(PrivacyBrowserCapture.prototype, 'registerSecret');
     try {
       if (mode === 'prototype') Object.defineProperty(PrivacyBrowserCapture.prototype, 'registerSecret', { ...original, value() { throw rawError(); } });
@@ -361,7 +365,8 @@ function domFixture(f, options = {}) {
   const denial = (status, code, message) => ({ status, code, message, errors: {} });
   const oldMessage = 'El enlace de confirmación no es válido o ya venció', resendMessage = 'Si la cuenta puede confirmarse, recibirás un nuevo correo.';
   const response = (path, status, body) => {
-    const request = { url: () => apiOrigin + path, method: () => 'POST' }; events.emit('request', request);
+    const request = { url: () => apiOrigin + path, method: () => 'POST',
+      postData: () => Object.hasOwn(options, 'postData') ? options.postData : email === admin.email ? adminBody : null }; events.emit('request', request);
     events.emit('response', { url: request.url, request: () => request, status: () => status, json: async () => body });
   };
   const button = name => ({ async click() {
@@ -379,7 +384,7 @@ function domFixture(f, options = {}) {
       response('/api/auth/resend-verification', options.rateLimit ? 429 : 200, { message: resendMessage });
     } else check(false, 'CLOSED_DOM_BUTTON');
   } });
-  const locator = selector => ({ async fill(value) { check(f.capture.secretSummary().counts.email === 2 && f.state.phase === 'TOKENS', 'INPUTS_BEFORE_UI');
+  const locator = selector => ({ async fill(value) { check(f.capture.secretSummary().counts.email === 2 && f.capture.secretSummary().counts.body === 1 && f.state.phase === 'TOKENS', 'INPUTS_BEFORE_UI');
     if (selector.includes('email')) email = value; }, async waitFor() {}, async textContent() { return selector.includes('status') ? resendMessage : oldMessage; }, async count() { return dom === 'success' ? 1 : 0; } });
   const form = { locator, getByRole: (_, cfg) => button(cfg.name), async waitFor(cfg) { check(modal === (cfg.state === 'visible'), 'MODAL_STATE'); } };
   const page = { on: (name, fn) => events.on(name, fn), off: (name, fn) => events.off(name, fn), locator,
@@ -408,16 +413,16 @@ function domFixture(f, options = {}) {
   return { page, graph, events, run: cap => runPrivacyBrowserAdminAuthMail({ page, origin, apiOrigin: cap.apiOrigin(), admin: cap.admin, account: cap.account,
     remember: cap.remember, broker: cap.broker, active: f.options.active }) };
 }
-test('actual ADMIN core composes with broker genuine Remember and capture through seventeen fake peer dispatches', async () => {
+test('actual ADMIN core composes with broker genuine Remember and capture through eighteen fake peer dispatches', async () => {
   const f = fixture(), dom = domFixture(f), cap = await f.open(), result = await dom.run(cap);
   check(result.state === 'ADMIN_RESEND_SEQUENCE_OBSERVED' && result.counts.functional === 9 && result.counts.assertions === 7 && result.c3 === 'INCOMPLETE');
-  check(f.state.frames.length === 18 && cap.status().actions === 9 && f.capture.secretSummary().values === 8 && f.capture.secretSummary().counts.body === 0, 'COMPOSED_REAL_COMPONENTS');
+  check(f.state.frames.length === 19 && cap.status().actions === 9 && f.capture.secretSummary().values === 9 && f.capture.secretSummary().counts.body === 1, 'COMPOSED_REAL_COMPONENTS');
   check(dom.graph.mails === 2 && dom.graph.consumed === 1 && dom.events.listenerCount('request') + dom.events.listenerCount('response') === 0, 'FAKE_ORACLES_AND_DETACH');
 });
 test('composed core extra tokens from pending403 cannot expand genuine registration count or invoke mail', async () => {
   const f = fixture(), dom = domFixture(f, { extraTokens: true }), cap = await f.open();
   await assert.rejects(() => dom.run(cap), error => error.message === 'ADMIN_AUTH_MAIL_REGISTRATION' && error.cause === undefined);
-  check(cap.status().state === 'INVALID' && cap.status().registrations === 6 && f.capture.secretSummary().values === 6
+  check(cap.status().state === 'INVALID' && cap.status().registrations === 7 && f.capture.secretSummary().values === 7
     && !f.state.frames.some(frame => frame.action === 'mail'), 'NO_FOREIGN_OR_ADDITIONAL_TOKEN_ACCEPTANCE');
   check(dom.events.listenerCount('request') + dom.events.listenerCount('response') === 0, 'FAILURE_DETACH');
 });
@@ -428,4 +433,45 @@ test('composed cooldown old rejection and idempotence fake backend mutations rej
     check(cap.status().actions < 9 && !f.capture.secretSummary().sealed && dom.events.listenerCount('request') + dom.events.listenerCount('response') === 0, 'FAIL_CLOSED_COMPOSITION');
     if (option === 'cooldownMutates' || option === 'rateLimit') check(!f.state.frames.some(frame => frame.action === 'advance-resend-cooldown'), 'NO_CLOCK_OR_RETRY_AFTER_REJECTION');
   }
+});
+test('functional BODY old four-input prefix cannot complete INPUTS or reach TOKENS', async () => {
+  const f = fixture(), cap = await f.open(); await prefix(cap, 4); const before = f.state.frames.length;
+  await sticky(f, cap, () => cap.broker.inputsComplete()); check(f.state.frames.length === before && cap.status().registrations === 4, 'OLD_FOUR_PREFIX_REJECTED');
+});
+test('functional BODY fifth input accepts only canonical assigned ADMIN login data before genuine registration IO', async () => {
+  for (const [kind, value] of [['body', 'arbitrary-fixture-body'], ['body', JSON.stringify({ password: admin.password, email: admin.email })],
+    ['body', adminBody + ' '], ['body', new String(adminBody)], ['access', access]]) {
+    const f = fixture(), cap = await f.open(); await prefix(cap, 4); const before = f.state.frames.length;
+    await sticky(f, cap, () => cap.remember.remember(kind, value)); check(f.state.frames.length === before && f.capture.secretSummary().counts.body === 0, 'WRONG_BODY_NEVER_REGISTERED');
+  }
+});
+test('functional BODY rejected fifth ACK retains the genuine original in the same Map without phase or rollback', async () => {
+  const f = fixture((ack, frame) => frame.op === 'register-known' && frame.seq === 5 ? { ...ack, counts: { ...ack.counts, BODY: 0 } } : ack), cap = await f.open();
+  await rejected(() => prefix(cap, 5)); const before = f.state.frames.length;
+  check(f.capture.secretSummary().counts.body === 1 && f.capture.secretSummary().values === 5 && cap.status().registrations === 4
+    && f.capture.matchOriginal(adminBody) === 'INCOMPLETE', 'ORIGINAL_BODY_RETAINED_NOT_FAKE_NOMATCH');
+  await rejected(() => cap.broker.inputsComplete()); check(f.state.frames.length === before && f.state.phase === 'INPUTS', 'NO_PHASE_WITHOUT_BODY_ACK');
+});
+test('functional BODY rejects a foreign same-capture value before the assigned fifth registration or any later IO', async () => {
+  const f = fixture(), cap = await f.open(); await prefix(cap, 4); f.capture.registerSecret('body', 'foreign-fixture-body'); const before = f.state.frames.length;
+  await sticky(f, cap, () => cap.remember.remember('body', adminBody)); check(f.state.frames.length === before && cap.status().registrations === 4, 'NO_FOREIGN_BODY_ADMISSION');
+  const g = fixture(ack => ({ ...ack, body: adminBody })); await rejected(g.open); check(g.capture.secretSummary().values === 0, 'AUTH_DOES_NOT_ACCEPT_FREE_BODY_FIELD');
+});
+test('functional BODY is derived from exact assigned Unicode credentials with genuine JSON UTF8 registration cost', async () => {
+  const assigned = { ...admin, password: 'Unicode-contraseña-☕!' };
+  const f = fixture((ack, frame) => !frame.op ? { ...ack, admin: assigned } : ack), cap = await f.open();
+  for (const who of [cap.admin, cap.account]) { await cap.remember.remember('email', who.email); await cap.remember.remember('password', who.password); }
+  const body = JSON.stringify({ email: assigned.email, password: assigned.password });
+  await cap.remember.remember('body', body); await cap.broker.inputsComplete(); cap.remember.expectTokens();
+  const frame = f.state.frames.find(frame => frame.kind === 'BODY');
+  check(frame.seq === 5 && frame.phase === 'INPUTS' && frame.value === body && Buffer.byteLength(JSON.stringify(frame)) < 4096
+    && f.capture.secretSummary().counts.body === 1 && f.state.phase === 'TOKENS', 'ASSIGNED_UNICODE_BODY_EXACT_AND_BOUNDED');
+});
+test('functional BODY preregistration alone cannot make composed core nominal when original postData differs', async () => {
+  const f = fixture(), dom = domFixture(f, { postData: adminBody + ' ' }), cap = await f.open();
+  await assert.rejects(() => dom.run(cap), error => error.message === 'ADMIN_AUTH_MAIL_HTTP' && error.cause === undefined);
+  check(f.capture.secretSummary().counts.body === 1 && f.capture.secretSummary().values === 5 && cap.status().registrations === 5
+    && cap.status().actions === 1 && !f.state.frames.some(frame => frame.kind === 'ACCESS') && !dom.graph.created, 'NO_OBSERVATION_FROM_EXPECTED_BODY_ONLY');
+  check(f.capture.matchOriginal(adminBody) === 'INCOMPLETE' && !f.capture.secretSummary().sealed
+    && dom.events.listenerCount('request') + dom.events.listenerCount('response') === 0, 'RETAINED_BODY_NOT_C3_ACCEPTANCE');
 });

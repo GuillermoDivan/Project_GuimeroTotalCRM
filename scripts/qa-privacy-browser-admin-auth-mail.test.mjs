@@ -10,6 +10,7 @@ import { createPrivacyBrowserRemember } from './qa-privacy-browser-e2b-worker.mj
 // Assertion messages and test titles are fixed. Private synthetic material stays in RAM, never expected/actual dumps.
 const origin = 'http://127.0.0.1:43117', apiOrigin = 'http://127.0.0.1:43118';
 const admin = Object.freeze({ email: 'private-admin@example.invalid', password: 'Private-admin-2037!' });
+const adminBody = JSON.stringify({ email: admin.email, password: admin.password });
 const account = Object.freeze({ username: 'AssignedFixture', password: 'Private-created-2037!', name: 'Assigned',
   lastname: 'Fixture', email: 'private-assigned@example.invalid' });
 const access = 'private-access-2037-actual', refresh = 'private-refresh-2037-actual';
@@ -18,7 +19,7 @@ const oldLink = origin + '/verificar-email?token=' + oldToken, newLink = origin 
 const oldMessage = 'El enlace de confirmación no es válido o ya venció';
 const resendMessage = 'Si la cuenta puede confirmarse, recibirás un nuevo correo.';
 const confirmedMessage = 'Correo confirmado. Ya podés iniciar sesión.';
-const secrets = [admin.email, admin.password, account.email, account.password, access, refresh, oldToken, newToken, oldLink, newLink];
+const secrets = [admin.email, admin.password, adminBody, account.email, account.password, access, refresh, oldToken, newToken, oldLink, newLink];
 const rawError = () => new Error(secrets.join(' '));
 const check = (condition, message = 'FAKE_CONTRACT') => assert.ok(condition, message);
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
@@ -43,6 +44,12 @@ function fixture(options = {}) {
     }
     const request = { url: () => apiOrigin + path + (options.phase === name && options.query ? '?extra=1' : ''),
       method: () => options.phase === name && options.method ? options.method : 'POST', serial: ++serial };
+    if (!(name === 'admin' && options.missingPostData)) request.postData = () => {
+      events.push('postData:' + name);
+      if (name === 'pending' && options.pendingPostData) return options.pendingPostData();
+      if (name === 'admin' && Object.hasOwn(options, 'postData')) return typeof options.postData === 'function' ? options.postData() : options.postData;
+      return name === 'admin' ? adminBody : null;
+    };
     if (options.extraTraffic && name === 'cooldown') traffic(path, 'OPTIONS');
     emitter.emit('request', request);
     const observed = { url: () => (options.phase === name && options.wrongOrigin ? origin : apiOrigin) + path,
@@ -58,7 +65,7 @@ function fixture(options = {}) {
     check(settings?.timeout === 15000, 'FIXED_FILL_BOUND');
     check(/^\[formcontrolname="(?:username|password|name|lastname|email)"\]$/.test(selector), 'FIVE_FIELDS_ONLY');
     check([admin.email, admin.password, ...Object.values(account)].includes(value), 'ASSIGNED_INPUT_ONLY');
-    check(registered.size >= 4 && events.includes('tokens'), 'INPUT_ACKS_AND_PHASE_BEFORE_UI');
+    check(registered.size >= 5 && registered.has('body:' + adminBody) && events.includes('tokens'), 'INPUT_ACKS_AND_PHASE_BEFORE_UI');
     if (scope === 'page' && selector.includes('email')) loginEmail = value;
     await mark('fill:' + scope);
   } });
@@ -143,13 +150,14 @@ function fixture(options = {}) {
     async remember(kind, value) {
       await mark('remember:' + kind);
       check(typeof value === 'string' && value.length >= 8, 'REGISTER_PRIMITIVE');
+      if (kind === 'body') check(value === adminBody, 'ASSIGNED_FUNCTIONAL_BODY');
       if (kind === 'verification') check([oldToken, newToken].includes(value), 'ASSIGNED_VERIFICATION');
       if (options.ack) { const ack = await options.ack(kind, value); if (ack !== undefined) return ack; }
       registered.add(kind + ':' + value); events.push('ack:' + kind); return { schema: 1, ok: true };
     }, expectTokens() { events.push('tokens'); },
   };
   const broker = {
-    async inputsComplete() { await mark('inputsComplete'); check(registered.size === 4, 'FOUR_INPUT_ACKS'); return true; },
+    async inputsComplete() { await mark('inputsComplete'); check(registered.size === 5, 'FIVE_INPUT_ACKS'); return true; },
     async pending() { await mark('pending'); return graph.created && graph.role === 'USER' && graph.enabled && !graph.verified; },
     async mail() { await mark('mail'); preCooldown = snapshot(); return options.mail ?? { to: account.email, url: oldLink }; },
     async cooldownUnchanged() { await mark('cooldownUnchanged'); return preCooldown === snapshot(); },
@@ -195,7 +203,7 @@ test('nominal nine POST sequence acknowledges inputs auth and both assigned toke
   check(f.events.filter(e => e === 'ack:verification').length === 2 && f.events.filter(e => e === 'goto:/verificar-email').length === 3, 'TWO_ASSIGNED_TOKENS_THREE_NAVIGATIONS');
   check(f.emitter.listenerCount('request') + f.emitter.listenerCount('response') === 0, 'DETACHED_WITHOUT_OWNER_CLOSE');
 });
-test('real existing six-kind Remember and capture are reused with fake ACK transport without seal or invented BODY', async () => {
+test('real existing six-kind Remember and capture retain the matched functional BODY without seal or invented data', async () => {
   const f = fixture(), capture = new PrivacyBrowserCapture(), counts = Object.fromEntries(['EMAIL', 'PASSWORD', 'BODY', 'ACCESS', 'REFRESH', 'VERIFICATION'].map(k => [k, 0]));
   let frame;
   const wire = { async send(value) { frame = value; counts[value.kind]++; },
@@ -207,7 +215,7 @@ test('real existing six-kind Remember and capture are reused with fake ACK trans
   const remember = { async remember(kind, value) { const ack = await genuine.remember(kind, value); await original(kind, value); return ack; },
     expectTokens() { genuine.expectTokens(); f.remember.expectTokens(); } };
   await f.run({ remember }); const summary = capture.secretSummary();
-  check(summary.code === 'OK' && !summary.sealed && !summary.complete && summary.counts.body === 0
+  check(summary.code === 'OK' && !summary.sealed && !summary.complete && summary.counts.body === 1
     && summary.counts.email === 2 && summary.counts.password === 2 && summary.counts.access === 1
     && summary.counts.refresh === 1 && summary.counts.verification === 2, 'GENUINE_FULL_REGISTRY_OPEN_NOT_PUBLIC3');
 });
@@ -275,13 +283,13 @@ test('every required broker hook is admitted before effects and failure or nonbo
   }
 });
 test('registration ACK refusal at each input auth and verification boundary forbids later actions', async () => {
-  for (let target = 1; target <= 8; target++) {
+  for (let target = 1; target <= 9; target++) {
     let seen = 0;
     const f = fixture({ ack: async () => ++seen === target ? { schema: 1, ok: false } : undefined });
     await rejects(f, {}, 'REGISTRATION'); check(!f.events.includes('idempotent'), 'NO_COMPLETION_WITHOUT_ALL_ACKS');
-    if (target <= 4) check(!f.events.some(e => e.startsWith('goto:')), 'NO_UI_WITHOUT_INPUT_ACKS');
-    if (target === 5 || target === 6) check(!f.events.includes('click:Nuevo Usuario'), 'NO_NEXT_ACTION_WITHOUT_AUTH_ACKS');
-    if (target === 8) check(!f.events.includes('goto:/verificar-email'), 'NO_OLD_GOTO_WITHOUT_REPLACEMENT_ACK');
+    if (target <= 5) check(!f.events.some(e => e.startsWith('goto:')), 'NO_UI_WITHOUT_INPUT_ACKS');
+    if (target === 6 || target === 7) check(!f.events.includes('click:Nuevo Usuario'), 'NO_NEXT_ACTION_WITHOUT_AUTH_ACKS');
+    if (target === 9) check(!f.events.includes('goto:/verificar-email'), 'NO_OLD_GOTO_WITHOUT_REPLACEMENT_ACK');
   }
 });
 test('old HTTP envelope error DOM and hidden success absence are all required before the SQL SMTP unchanged hook', async () => {
@@ -310,7 +318,7 @@ test('unarmed and out of order functional POST is rejected even if another actio
 });
 test('STOP is monotonic before entry and at awaited input auth mail clock old and success boundaries', async () => {
   const stopped = fixture(); stopped.stop(); await rejects(stopped, {}, 'STOPPED'); check(stopped.events.length === 0, 'NO_ENTRY_EFFECT');
-  for (const boundary of ['remember:email', 'fill:page', 'json:admin', 'url:/dashboard/usuarios', 'pending', 'mail',
+  for (const boundary of ['remember:email', 'remember:body', 'fill:page', 'json:admin', 'url:/dashboard/usuarios', 'pending', 'mail',
     'cooldownUnchanged', 'advanceResendCooldown', 'replacementMail', 'json:old', 'dom:old', 'oldTokenUnchanged', 'heading:new', 'confirmed', 'idempotent']) {
     let f; f = fixture({ touch: async event => { if (event === boundary) f.stop(); } }); await rejects(f, {}, 'STOPPED');
     if (boundary !== 'idempotent') check(!f.events.includes('idempotent'), 'NO_LATE_COMPLETION_AFTER_STOP');
@@ -410,7 +418,7 @@ test('original and replacement assignments cannot be interchanged and old confir
 });
 test('source binding preserves current routes five-field create role guards templates and original HTTP contracts', async () => {
   const read = name => readFile(new URL('../' + name, import.meta.url), 'utf8');
-  const [routes, login, users, form, formHtml, navbar, verify, auth, userController, creation, emailService] = await Promise.all([
+  const [routes, login, users, form, formHtml, navbar, verify, auth, userController, creation, emailService, authService] = await Promise.all([
     'frontend/src/app/app.routes.ts', 'frontend/src/app/pages/auth/login/login.html',
     'frontend/src/app/pages/user-dashboard/user/users-view/users-view.html', 'frontend/src/app/pages/user-dashboard/user/user-form/user-form.ts',
     'frontend/src/app/pages/user-dashboard/user/user-form/user-form.html', 'frontend/src/app/pages/user-dashboard/user-navbar/user-navbar.html',
@@ -419,6 +427,7 @@ test('source binding preserves current routes five-field create role guards temp
     'backend/src/main/java/com/Guimero/GestionTotal/Controllers/UserController.java',
     'backend/src/main/java/com/Guimero/GestionTotal/Services/UserService.java',
     'backend/src/main/java/com/Guimero/GestionTotal/Services/EmailVerificationService.java',
+    'frontend/src/app/services/auth/auth.service.ts',
   ].map(read));
   check(["path: 'iniciar-sesion'", "path: 'verificar-email'", "path: 'usuarios'", 'canActivate: [adminGuard]'].every(v => routes.includes(v)), 'CURRENT_ROUTES_GUARD');
   check(login.includes('Reenviar correo de confirmación') && login.includes('Iniciar Sesión') && login.includes('role="status"'), 'CURRENT_LOGIN_SELECTORS');
@@ -431,6 +440,7 @@ test('source binding preserves current routes five-field create role guards temp
     && creation.includes('user.setRole(RoleEnum.USER)') && creation.includes('user.setEnabled(true)') && creation.includes('user.setEmailVerified(false)'), 'CURRENT_NO_ESCALATION');
   check(auth.includes(resendMessage) && auth.includes(confirmedMessage) && emailService.includes('resend-cooldown:60000')
     && emailService.includes('getConsumedAt() != null') && emailService.includes('tokenRepository.delete(token)'), 'CURRENT_EMAIL_STATUS_POLICY');
+  check(/this\.http\.post<LoginResponse>\(`\$\{this\.baseUrl\}\/login`, \{ email, password \}\)/.test(authService), 'CURRENT_FUNCTIONAL_LOGIN_BODY_ORDER');
 });
 function detachTraffic(f, mode) {
   const pending = ['GET', 'OPTIONS'].map(method => ({ url: () => apiOrigin + (method === 'GET' ? '/api/users?page=0' : '/api/auth/resend-verification'), method: () => method }));
@@ -463,4 +473,35 @@ test('valid late traffic cannot produce a nominal result if first detach fails o
     await rejects(f, {}, mode === 'DETACH' ? 'DETACH' : 'STOPPED');
     check(f.events.filter(event => event.startsWith('off:')).join() === 'off:request,off:response', 'BOTH_DETACHES_ATTEMPTED_WITH_LATE_TRAFFIC');
   }
+});
+test('functional BODY is acknowledged as fifth INPUTS then compared to the original ADMIN request before response interpretation', async () => {
+  const f = fixture(); await f.run();
+  check(f.events.filter(e => e.startsWith('ack:')).join() === 'ack:email,ack:password,ack:email,ack:password,ack:body,ack:access,ack:refresh,ack:verification,ack:verification', 'NINE_REAL_REGISTRATION_ACKS');
+  check(f.registered.has('body:' + adminBody) && f.events.indexOf('ack:body') < f.events.indexOf('inputsComplete')
+    && f.events.indexOf('postData:admin') < f.events.indexOf('json:admin'), 'BODY_REGISTERED_AND_ORIGINAL_OBSERVED');
+});
+test('functional BODY rejects unequal JSON strings aliases reordered keys extras whitespace and nonprimitive original data', async () => {
+  for (const postData of [null, undefined, '', adminBody + ' ', JSON.stringify({ password: admin.password, email: admin.email }),
+    JSON.stringify({ email: account.email, password: admin.password }), JSON.stringify({ Email: admin.email, password: admin.password }),
+    JSON.stringify({ email: admin.email, password: admin.password, role: 'ADMIN' }), adminBody.replace('email', '\\u0065mail'),
+    { email: admin.email, password: admin.password }, new String(adminBody), () => Promise.resolve(adminBody)]) {
+    const f = fixture({ postData }); await rejects(f, {}, 'HTTP');
+    check(!f.events.includes('json:admin') && !f.events.includes('click:Nuevo Usuario'), 'NO_RESPONSE_ACCEPTANCE_WITHOUT_ORIGINAL_BODY');
+  }
+});
+test('functional BODY missing or throwing postData rejects without coercing Proxy return or exposing thrown diagnostics', async () => {
+  let reads = 0; const proxy = new Proxy({}, { get() { reads++; throw rawError(); } });
+  for (const options of [{ missingPostData: true }, { postData: () => { throw rawError(); } }, { postData: () => proxy }]) {
+    const f = fixture(options); await rejects(f, {}, 'HTTP'); check(!f.events.includes('json:admin'), 'NO_MISSING_ORIGINAL_SUBSTITUTION');
+  }
+  check(reads === 0, 'NO_ORIGINAL_DATA_COERCION');
+});
+test('functional BODY checks only the first ADMIN transaction and never demands ADMIN data from pending login403', async () => {
+  const f = fixture({ pendingPostData: () => { throw rawError(); } }); const result = await f.run();
+  check(f.events.filter(e => e === 'postData:admin').length === 1 && !f.events.includes('postData:pending')
+    && result.counts.functional === 9 && result.counts.assertions === 7, 'FIRST_ORIGINAL_BODY_ONLY_METRICS_UNCHANGED');
+});
+test('functional BODY original request observation rechecks STOP synchronously and cannot resume through an optimistic caller', async () => {
+  let f; f = fixture({ postData: () => { f.stop(); return adminBody; }, touch: async event => { if (event === 'action:admin') f.resume(); } });
+  await rejects(f, {}, 'STOPPED'); check(!f.events.includes('json:admin') && !f.events.includes('click:Nuevo Usuario'), 'NO_LATE_BODY_OR_RESPONSE_ACCEPTANCE');
 });
