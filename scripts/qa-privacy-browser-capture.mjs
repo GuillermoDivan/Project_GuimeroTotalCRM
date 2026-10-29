@@ -443,17 +443,25 @@ export class PrivacyBrowserCapture {
   }
   async #collect(name, event, record) {
     const ownedHandles = []; // Only independently created references, never ConsoleMessage's shared arguments.
+    // Source-owned finite phase only; never derive diagnostics from the rejected value.
+    let phase = name === 'console' ? 'CONSOLE_ARGS' : name === 'weberror' ? 'WEBERROR' : 'REQUESTFAILED';
     try {
       if (name === 'console') {
         const args = event.args(), count = Array.isArray(args) ? args.length : -1;
         if (!Number.isSafeInteger(count) || count < 0 || count > 16) throw new Error();
         const borrowed = []; // Bounded indexed copy: no input iterator/Set or work proportional to rejected N.
         for (let index = 0; index < count; index++) borrowed.push(args[index]);
-        const text = event.text(), type = event.type(), location = this.#location(event.location());
+        phase = 'CONSOLE_METADATA';
+        const text = event.text(), type = event.type();
+        phase = 'CONSOLE_LOCATION';
+        const location = this.#location(event.location());
+        phase = 'CONSOLE_METADATA';
         if (typeof text !== 'string' || !CONSOLE_TYPES.includes(type)) throw new Error();
+        phase = 'CONSOLE_SNAPSHOT';
         let intact = this.#snapshot(record, { text, type, location });
         for (const original of borrowed) {
           if (!intact) break;
+          phase = 'HANDLE_ACQUIRE';
           if (!record.nodes || record.nodes >= 1024 || record.bytes >= 65536) throw new Error();
           const acquire = original?.evaluateHandle;
           if (typeof acquire !== 'function') throw new Error();
@@ -462,11 +470,14 @@ export class PrivacyBrowserCapture {
           }); // No inherited then: API awaitPromise must not assimilate the diagnostic value.
           if (!handle || typeof handle !== 'object' || borrowed.includes(handle) || ownedHandles.includes(handle)) throw new Error();
           ownedHandles.push(handle); // Register the returned own reference BEFORE any further await or inspection.
+          phase = 'HANDLE_EVALUATE';
           const evaluate = handle?.evaluate;
           if (typeof evaluate !== 'function') throw new Error();
           const budget = { bytes: 65536 - record.bytes, nodes: 1024 - record.nodes };
           // Snapshot the envelope too: one extra node/depth and its 'value' key consume the SAME event budget.
-          intact = this.#accept(record, await evaluate.call(handle, snapshotDiagnosticValue, budget), budget);
+          const snapshot = await evaluate.call(handle, snapshotDiagnosticValue, budget);
+          phase = 'SNAPSHOT_ACCEPT';
+          intact = this.#accept(record, snapshot, budget);
         }
       } else if (name === 'weberror') {
         const error = event.error(), location = this.#location(event.location());
@@ -478,6 +489,9 @@ export class PrivacyBrowserCapture {
         if (!field || !('value' in field) || typeof field.value !== 'string' || typeof url !== 'string') throw new Error();
         this.#snapshot(record, { failure, url }); // Includes cancellation during context.close.
       }
+    } catch (error) {
+      this.#invalid('EVENT_' + phase); // Sticky BEFORE disposal; original rejection remains private and uninspected.
+      throw error; // Existing #record EVENT fallback still observes every collect rejection.
     } finally {
       await Promise.all(ownedHandles.map(async handle => {
         try { const dispose = handle?.dispose; if (typeof dispose !== 'function') throw new Error(); await dispose.call(handle); }
