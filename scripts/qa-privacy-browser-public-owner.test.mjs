@@ -5,7 +5,8 @@ import path from 'node:path';
 import { root } from './qa-runtime.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 import { __privacyPublicApplicationReference } from './qa-privacy-browser-e2b-worker.mjs';
-import { openPrivacyBrowserPublicOwner, __openPrivacyBrowserPublicOwner, __openPreparedPrivacyBrowserPublicOwner } from './qa-privacy-browser-public-owner.mjs';
+import { openPrivacyBrowserPublicOwner, openPreparedPrivacyBrowserPublicOwnerWithInvalid, __openPrivacyBrowserPublicOwner,
+  __openPreparedPrivacyBrowserPublicOwner, __openPreparedPrivacyBrowserPublicOwnerWithInvalid } from './qa-privacy-browser-public-owner.mjs';
 import { openPrivacyPublicAuthMailSession } from './qa-privacy-browser-auth-mail-broker.mjs';
 import { createPrivacyBrowserOriginals } from './qa-privacy-browser-child.mjs';
 
@@ -14,6 +15,7 @@ import { createPrivacyBrowserOriginals } from './qa-privacy-browser-child.mjs';
 const origin='http://127.0.0.1:14567', apiOrigin='http://127.0.0.1:14568';
 const account=Object.freeze({username:'OwnerFixture',email:'owner@example.invalid',name:'Prueba',lastname:'Owner',password:'Owner-password!'});
 const token='v'.repeat(43), need=(value,label='PUBLIC_OWNER_CONTROL')=>assert.ok(value,label);
+const invalidToken='i'.repeat(43),invalidMessage='El enlace de confirmación no es válido o ya venció'; // FAKE Java-assigned input, not another MIME token.
 const binding=()=>({run:'20261024180000000-11111111-1111-4111-8111-111111111111',resource:'22222222-2222-4222-8222-222222222222',
   operation:'33333333-3333-4333-8333-333333333333',session:'44444444-4444-4444-8444-444444444444',nonce:'n'.repeat(43)});
 function deferred(){let resolve,reject;const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});return {promise,resolve,reject};}
@@ -22,15 +24,16 @@ async function pending(work){let settled=false;void work.then(()=>{settled=true;
 async function rejected(work,expected){let caught;try{await work;}catch(value){caught=value;}
   need(caught instanceof Error,'EXPECTED_FIXED_REJECTION');need(/^PRIVACY_PUBLIC_|^AUTH_MAIL_/.test(caught.message),'FIXED_ERROR');
   if(expected)need(caught.message===expected,'EXPECTED_ERROR_CODE');safe({message:caught.message,stack:caught.stack,cause:caught.cause});return caught;}
-function safe(value){const text=JSON.stringify(value);for(const secret of [account.email,account.password,token,origin,apiOrigin])need(!text.includes(secret),'NO_RAW_DIAGNOSTIC');}
+function safe(value){const text=JSON.stringify(value);for(const secret of [account.email,account.password,token,invalidToken,origin,apiOrigin])need(!text.includes(secret),'NO_RAW_DIAGNOSTIC');}
 function fixture(config={}){
   const events=[],capture=new PrivacyBrowserCapture(),context=new EventEmitter(),pageEvents=new EventEmitter();
   const state={alive:true,last:null,frames:[],openDirs:0,uncertainDirs:0,closed:false,restored:true,browserCode:'OK',enumerations:0};
-  const reached=Object.fromEntries(['files','browser','ready','wire','goto','artifacts','enumerate','closed'].map(key=>[key,deferred()]));
+  const reached=Object.fromEntries(['files','browser','ready','wire','goto','artifacts','enumerate','closed','invalid-checkpoint'].map(key=>[key,deferred()]));
   const mark=name=>{events.push(name);reached[name]?.resolve();};
   context.pages=()=>[];context.close=async()=>{context.emit('close');};
   const attachment=config.noSource?null:capture.attach(context,config.artifactTimeout?10:1000);
-  let enumeration,closeWork,route='';
+  let enumeration,closeWork,route='',domState='loading',negativeBaseline,confirmedBaseline;
+  const graph={role:'USER',enabled:true,confirmed:false,consumed:0},acknowledgedTokens=new Set(); // Explicit tiny FAKE oracle, not SQL/SMTP evidence.
   const files={summary:()=>({code:config.filesCode??'OK',openDirs:state.openDirs,uncertainDirs:state.uncertainDirs}),
     enumerate:()=>enumeration??=(async()=>{mark('enumerate');state.enumerations++;state.openDirs++;
       if(config.enumerationWait)await config.enumerationWait.promise;state.openDirs--;
@@ -40,15 +43,36 @@ function fixture(config={}){
     const frame=state.last;let ack;
     if(!frame.op)ack={schema:1,ok:true,caseId:'AUTH_MAIL',source:'PUBLIC',account,apiOrigin:config.authApiOrigin??apiOrigin};
     else if(frame.op==='register-known'){counts[frame.kind]++;ack={schema:1,ok:true,seq:frame.seq,kind:frame.kind,counts:{...counts}};}
-    else{ack={schema:1,ok:true,seq:frame.seq,action:frame.action};if(frame.action==='mail')ack.mail={to:account.email,url:origin+'/verificar-email?token='+token};}
-    if(config.reply)await config.reply(frame,state);return ack;
+    else{ack={schema:1,ok:true,seq:frame.seq,action:frame.action};
+      if(frame.action==='mail'){negativeBaseline=JSON.stringify(graph);ack.mail={to:account.email,url:origin+'/verificar-email?token='+token};
+        if(config.negativePeer)ack.mail.invalidUrl=origin+'/verificar-email?token='+invalidToken;}
+      if(frame.action==='invalid-unchanged'){mark('invalid-checkpoint');
+        if(config.checkpointWait)await config.checkpointWait.promise;
+        ack.ok=!config.checkpointFalse&&negativeBaseline===JSON.stringify(graph)&&!graph.confirmed&&graph.consumed===0;}
+      if(frame.action==='confirmed'){mark('confirmed-checkpoint');ack.ok=graph.confirmed&&graph.consumed===1;confirmedBaseline=JSON.stringify(graph);}
+      if(frame.action==='idempotent')ack.ok=confirmedBaseline===JSON.stringify(graph)&&graph.confirmed&&graph.consumed===1;}
+    if(config.reply)await config.reply(frame,state);
+    if(frame.op==='register-known'&&frame.kind==='VERIFICATION'&&ack.ok===true)acknowledgedTokens.add(frame.value);
+    return ack;
   },healthy:()=>true};
   const respond=(path,status,body={})=>{const request={url:()=>apiOrigin+path,method:()=> 'POST'};
     pageEvents.emit('request',request);pageEvents.emit('response',{url:request.url,request:()=>request,status:()=>status,json:async()=>body});};
   const page={on:(...args)=>pageEvents.on(...args),off:(...args)=>pageEvents.off(...args),
-    async goto(url){mark('goto');if(config.goto)await config.goto(state);route=new URL(url).pathname;
-      if(route==='/verificar-email')respond('/api/auth/verify-email',200);},
-    locator:()=>({async fill(){mark('fill');}}),getByRole:role=>role==='heading'?{async waitFor(){mark('heading');}}:{async click(){
+    async goto(url){mark('goto');if(config.goto)await config.goto(state,url);const link=new URL(url);route=link.pathname;domState='loading';
+      if(route==='/verificar-email'){
+        const value=link.searchParams.get('token');need(acknowledgedTokens.has(value),'ACK_BEFORE_TOKEN_GOTO');
+        if(config.negativePeer)need(acknowledgedTokens.has(token)&&acknowledgedTokens.has(invalidToken),'BOTH_ACKS_BEFORE_EITHER_TOKEN_GOTO');
+        if(value===invalidToken){mark('goto-invalid');domState='error';if(config.invalidMutates){graph.confirmed=true;graph.consumed=1;}
+          if(config.invalidGotoWait)await config.invalidGotoWait.promise;
+          respond('/api/auth/verify-email',config.invalidStatus??400,{status:400,code:config.invalidCode??'EMAIL_VERIFICATION_FAILED',message:invalidMessage,errors:{}});
+        }else{need(value===token,'UNKNOWN_TOKEN_CANNOT_CONFIRM');mark('goto-valid');graph.confirmed=true;graph.consumed=1;domState='success';respond('/api/auth/verify-email',200);}
+      }},
+    locator:selector=>selector==='.verify-card.verify-error'?{async waitFor(){mark('error-dom');need(domState==='error'&&!config.missingErrorDom,'FAKE_ERROR_DOM');}}
+      :selector==='.verify-card.verify-error p'?{async textContent(){return config.invalidMessage??invalidMessage;}}
+      :selector==='.verify-success'?{async count(){return domState==='success'||config.successVisible?1:0;}}
+      :{async fill(){mark('fill');}},
+    getByRole:role=>role==='heading'?{async waitFor(){mark('heading');need(domState==='success','FAKE_SUCCESS_DOM');},
+      async count(){return domState==='success'||config.confirmedHeading?1:0;}}:{async click(){
       mark('click');if(route==='/registrarse')respond('/api/auth/register',201);else respond('/api/auth/login',403,{code:'EMAIL_NOT_VERIFIED'});}}};
   const browser={ready:Promise.resolve().then(async()=>{mark('ready');if(config.readyWait)await config.readyWait.promise;
       if(config.readyError)throw new Error(account.password);}),
@@ -76,6 +100,11 @@ function fixture(config={}){
   void browser.ready.catch(()=>{});
   return {events,state,reached,capture,context,files,browser,options,adapters,pageEvents,stop:()=>{state.alive=false;},
     open:()=>__openPrivacyBrowserPublicOwner(options,adapters)};
+}
+async function prepareSession(f){return openPrivacyPublicAuthMailSession({wire:f.options.channel.wire(),binding:f.options.binding,origin,active:f.options.stopGate});}
+async function preparedInvalid(config={}){
+  const f=fixture({...config,negativePeer:true}),session=await prepareSession(f);
+  return {f,session,cap:__openPreparedPrivacyBrowserPublicOwnerWithInvalid({...f.options,session},f.adapters)};
 }
 
 test('PUBLIC owner composes existing bridge and runner with SAME capture, private JSON and no global PASS',{timeout:3000},async()=>{
@@ -309,4 +338,182 @@ test('PUBLIC owner rejects premature checks, capture clones/overrides and missin
     if(mode==='EXTRA_KIND')f.capture.registerSecret('body','not-a-public-kind');
     if(mode!=='MISSING'){f.options.originals.endWrapper('stdout');f.options.originals.endWrapper('stderr');}
     need(owner.checkPublicOriginals()===false&&owner.summary().code==='PRIVACY_PUBLIC_OWNER_SOURCE','PUBLIC_CHECKER_OVERRIDE_OR_MISSING_SOURCE');}
+});
+
+test('prepared invalid owner uses one session one genuine capture and four ordered assigned registrations',{timeout:3000},async()=>{
+  need(typeof openPreparedPrivacyBrowserPublicOwnerWithInvalid==='function','SOURCE_FIXED_EXPORT_PRESENT');
+  const {f,cap}=await preparedInvalid({genuineOriginals:true});need(JSON.stringify(cap)==='{}'&&Object.isFrozen(cap));
+  await cap.ready;const preliminary=await cap.awaitClosed();need(preliminary.code==='OK'&&preliminary.closed&&!preliminary.sequenceObserved,'JOINS_ARE_PRELIMINARY');
+  f.options.originals.endWrapper('stdout');f.options.originals.endWrapper('stderr');
+  need(!cap.summary().sequenceObserved&&cap.checkPublicOriginals()===true,'ORIGINAL_CHECK_REQUIRED');const result=cap.summary();
+  need(result.code==='OK'&&result.closed&&result.browserJoined&&result.filesJoined&&result.sequenceObserved
+    &&result.captureSourceComplete&&result.artifactSafe,'COMPLETE_OWNED_NEGATIVE_SEQUENCE');
+  need(result.registrations===4&&result.counts.assertions===4&&result.counts.browser>=5&&result.counts.responses>=5
+    &&result.c3==='INCOMPLETE'&&!result.passed&&!result.controlPassed);safe(result);
+  const registrations=f.state.frames.filter(frame=>frame.op==='register-known'),actions=f.state.frames.filter(frame=>frame.op==='public-auth-mail');
+  need(f.state.frames.filter(frame=>!frame.op).length===1&&registrations.length===4&&actions.length===5,'ONE_AUTH_NINE_DISPATCH');
+  need(registrations.every((frame,index)=>frame.seq===index+1)
+    &&registrations.map(frame=>frame.kind).join()==='EMAIL,PASSWORD,VERIFICATION,VERIFICATION');
+  need(registrations[2].value===token&&registrations[3].value===invalidToken&&registrations[2].phase==='TOKENS'&&registrations[3].phase==='TOKENS');
+  need(actions.every((frame,index)=>frame.seq===index+1)&&actions.map(frame=>frame.action).join()==='pending,mail,invalid-unchanged,confirmed,idempotent');
+  need(f.events.indexOf('invalid-checkpoint')>f.events.indexOf('goto-invalid')&&f.events.indexOf('invalid-checkpoint')<f.events.indexOf('goto-valid'));
+  need(f.events.filter(event=>event==='goto-valid').length===2&&f.state.enumerations===1);
+  const secrets=f.capture.secretSummary();need(secrets.values===4&&secrets.counts.verification===2&&!secrets.sealed&&!secrets.complete
+    &&secrets.counts.body===0&&secrets.counts.access===0&&secrets.counts.refresh===0,'THREE_KINDS_FOUR_VALUES_NOT_C3');
+  need(f.pageEvents.listenerCount('request')+f.pageEvents.listenerCount('response')===0,'BORROWED_LISTENERS_DETACHED');
+});
+test('prepared invalid owner waits for real joins and artifacts before exposing sequenceObserved',{timeout:3000},async()=>{
+  const wait=deferred(),{f,cap}=await preparedInvalid({closeWait:wait,genuineOriginals:true});await cap.ready;
+  need(!cap.summary().sequenceObserved&&!cap.summary().closed,'RUNNER_ONLY_IS_NOT_OWNER_SEQUENCE');
+  const closing=cap.awaitClosed();await pending(closing);need(!f.events.includes('artifacts'));
+  wait.resolve();const result=await closing;need(!result.sequenceObserved&&result.closed&&result.browserJoined&&result.filesJoined&&result.artifactSafe);
+  f.options.originals.endWrapper('stdout');f.options.originals.endWrapper('stderr');need(cap.checkPublicOriginals()===true&&cap.summary().sequenceObserved);
+});
+test('prepared invalid owner checks originals after joins using existing PUBLIC three-kind checker with verification2',{timeout:3000},async()=>{
+  const {f,cap}=await preparedInvalid({genuineOriginals:true});f.options.originals.writeWrapper('stdout','ordinary-negative-owner-wrapper');
+  await cap.ready;await cap.awaitClosed();
+  for(let read=0;read<3;read++)need(!cap.summary().sequenceObserved&&cap.summary().code==='OK'&&f.options.originals.healthy(),'SUMMARY_DOES_NOT_CHECK_INCOMPLETE_ORIGINALS');
+  f.options.originals.endWrapper('stdout');f.options.originals.endWrapper('stderr');need(!cap.summary().sequenceObserved,'EOF_ALONE_IS_NOT_CHECK_SUCCESS');
+  need(cap.checkPublicOriginals()===true&&f.capture.inspectPublicCapture().state==='NOMATCH','EXISTING_CHECKER_ACCEPTS_TWO_VERIFICATIONS');
+  need(cap.summary().sequenceObserved&&cap.summary().registrations===4&&cap.summary().c3==='INCOMPLETE'&&!cap.summary().passed);
+  need(!f.capture.secretSummary().sealed&&f.capture.matchOriginal('ordinary')==='INCOMPLETE');safe(cap.summary());
+});
+test('prepared invalid owner rejects positive peer and positive owner rejects extended mail without profile fallback',{timeout:3000},async()=>{
+  const positivePeer=fixture(),session=await prepareSession(positivePeer);
+  const negative=__openPreparedPrivacyBrowserPublicOwnerWithInvalid({...positivePeer.options,session},positivePeer.adapters);
+  await rejected(negative.ready,'AUTH_MAIL_INVALID');const partial=await negative.awaitClosed(); // Runner normalizes the broker rejection; no profile fallback.
+  need(!partial.sequenceObserved&&!positivePeer.events.includes('goto-valid')&&positivePeer.state.frames.filter(frame=>!frame.op).length===1);
+  const negativePeer=fixture({negativePeer:true}),other=await prepareSession(negativePeer);
+  const positive=__openPreparedPrivacyBrowserPublicOwner({...negativePeer.options,session:other},negativePeer.adapters);
+  await rejected(positive.ready,'AUTH_MAIL_INVALID');await positive.awaitClosed();
+  need(!positive.summary().sequenceObserved&&negativePeer.state.frames.filter(frame=>!frame.op).length===1);
+});
+test('prepared invalid proof clones foreign binding and foreign wire are denied before creators or second auth',{timeout:3000},async()=>{
+  for(const change of ['clone','binding','wire','json']){
+    const f=fixture({negativePeer:true}),session=await prepareSession(f);
+    const options={...f.options,session:change==='clone'?{...session}:change==='json'?JSON.parse(JSON.stringify(session)):session,
+      binding:change==='binding'?{...f.options.binding}:f.options.binding};
+    if(change==='wire'){const original=f.options.channel.wire;options.channel={...f.options.channel,wire:()=>({...original()})};}
+    const cap=__openPreparedPrivacyBrowserPublicOwnerWithInvalid(options,f.adapters);await rejected(cap.ready);await cap.awaitClosed();
+    need(!f.events.includes('files')&&!f.events.includes('browser')&&f.state.frames.filter(frame=>!frame.op).length===1,'NO_CREATORS_FROM_FORGED_CLAIM');
+    need(f.capture.secretSummary().values===0&&!cap.summary().sequenceObserved);safe(cap.summary());
+  }
+});
+test('prepared sessions cannot be replayed across positive and invalid claims in either direction',{timeout:3000},async()=>{
+  for(const firstInvalid of [false,true]){
+    const f=fixture({negativePeer:firstInvalid}),session=await prepareSession(f);
+    const first=(firstInvalid?__openPreparedPrivacyBrowserPublicOwnerWithInvalid:__openPreparedPrivacyBrowserPublicOwner)({...f.options,session},f.adapters);
+    await first.ready;await first.awaitClosed();const creations=f.events.filter(event=>event==='files'||event==='browser').length;
+    const second=(firstInvalid?__openPreparedPrivacyBrowserPublicOwner:__openPreparedPrivacyBrowserPublicOwnerWithInvalid)({...f.options,session},f.adapters);
+    await rejected(second.ready,'PRIVACY_PUBLIC_BRIDGE_REJECTED');await second.awaitClosed();
+    need(f.events.filter(event=>event==='files'||event==='browser').length===creations&&f.state.frames.filter(frame=>!frame.op).length===1,'CLAIM_IS_SINGLE_CONSUMER');
+  }
+});
+test('prepared invalid API mismatch actor namespace and options selectors cannot admit creators',{timeout:3000},async()=>{
+  for(const mode of ['api','actor','option']){
+    const f=fixture({negativePeer:true,authApiOrigin:mode==='api'?'http://127.0.0.1:14569':undefined}),session=await prepareSession(f);
+    const options={...f.options,session};
+    if(mode==='actor')options.actorDir=path.join(root,'reports','privacy-browser','foreign','actor-55555555-5555-4555-8555-555555555555');
+    if(mode==='option')options.withInvalid=false;
+    const cap=__openPreparedPrivacyBrowserPublicOwnerWithInvalid(options,f.adapters);await rejected(cap.ready);const result=await cap.awaitClosed();
+    need(result.closed&&!result.sequenceObserved&&!f.events.includes('files')&&!f.events.includes('browser'));
+    need(f.state.frames.filter(frame=>!frame.op).length===1);safe(result);
+  }
+});
+test('prepared invalid owner preserves fixed negative response UI and invariance failures without valid navigation',{timeout:3000},async()=>{
+  for(const config of [{invalidCode:'wrong'},{invalidStatus:200},{missingErrorDom:true},{successVisible:true},{checkpointFalse:true},{invalidMutates:true}]){
+    const {f,cap}=await preparedInvalid(config);await rejected(cap.ready);const result=await cap.awaitClosed();
+    need(!result.sequenceObserved&&!result.passed&&!f.events.includes('goto-valid')&&f.state.frames.filter(frame=>!frame.op).length===1);
+    if(config.invalidCode)need(result.code==='AUTH_MAIL_NEGATIVE_RESPONSE','CLOSED_NEGATIVE_ERROR_CODE_PRESERVED');safe(result);
+  }
+});
+test('STOP during prepared invalid registration reply or negative goto cannot progress to checkpoint or valid UI',{timeout:3000},async()=>{
+  const registration=await preparedInvalid({reply:async(frame,state)=>{if(frame.op==='register-known'&&frame.value===invalidToken)state.alive=false;}});
+  await rejected(registration.cap.ready);await registration.cap.awaitClosed();
+  need(!registration.f.events.includes('goto-invalid')&&!registration.f.events.includes('goto-valid')&&!registration.cap.summary().sequenceObserved);
+  const navigation=await preparedInvalid({goto:async(state,url)=>{if(new URL(url).searchParams.get('token')===invalidToken)state.alive=false;}});
+  await rejected(navigation.cap.ready);await navigation.cap.awaitClosed();
+  need(!navigation.f.events.includes('invalid-checkpoint')&&!navigation.f.events.includes('goto-valid')&&!navigation.cap.summary().sequenceObserved);
+});
+test('STOP during prepared invalid checkpoint is sticky before the valid navigation',{timeout:3000},async()=>{
+  const wait=deferred(),{f,cap}=await preparedInvalid({checkpointWait:wait});
+  await f.reached['invalid-checkpoint'].promise;f.stop();wait.resolve();await rejected(cap.ready);const result=await cap.awaitClosed();
+  f.state.alive=true;need(!result.sequenceObserved&&!cap.summary().sequenceObserved&&!f.events.includes('goto-valid')&&result.code!=='OK');safe(result);
+});
+test('prepared invalid claim precedes late creators and keeps actual STOP closure barriers',{timeout:3000},async()=>{
+  for(const stage of ['files','browser']){
+    const wait=deferred(),f=fixture({negativePeer:true,...(stage==='files'?{filesWait:wait}:{browserWait:wait})}),session=await prepareSession(f);
+    const cap=__openPreparedPrivacyBrowserPublicOwnerWithInvalid({...f.options,session},f.adapters);await f.reached[stage].promise;
+    need(session.status().state==='CONSUMED','CLAIM_BEFORE_CREATOR');const closing=cap.awaitClosed();await pending(closing);
+    need(!cap.summary().closed&&!cap.summary().sequenceObserved);
+    wait.resolve();await rejected(cap.ready);const result=await closing;
+    need(result.closed&&!result.sequenceObserved&&f.state.frames.filter(frame=>!frame.op).length===1&&!f.events.includes('page'));
+    if(stage==='files')need(!f.events.includes('browser'));else need(result.browserJoined);safe(result);
+  }
+});
+test('prepared invalid unreturned creators and failed browser joins remain UNKNOWN without sequence acceptance',{timeout:3000},async()=>{
+  for(const config of [{filesError:true},{browserError:true}]){
+    const {cap}=await preparedInvalid(config);await rejected(cap.ready);await pending(cap.awaitClosed());
+    need(!cap.summary().closed&&!cap.summary().sequenceObserved&&!cap.summary().passed);safe(cap.summary());
+  }
+  for(const config of [{closeError:true},{barrierError:true}]){
+    const {cap}=await preparedInvalid(config);await cap.ready;await pending(cap.awaitClosed());
+    need(!cap.summary().closed&&!cap.summary().sequenceObserved&&!cap.summary().browserJoined);safe(cap.summary());
+  }
+});
+test('prepared invalid source artifact and delayed enumeration gates cannot be replaced by completed runner state',{timeout:3000},async()=>{
+  for(const config of [{noSource:true},{artifactFound:true},{artifactError:true}]){
+    const {cap}=await preparedInvalid(config);await cap.ready;const result=await cap.awaitClosed();
+    need(result.closed&&!result.sequenceObserved&&!result.passed&&result.code!=='OK');safe(result);
+  }
+  const wait=deferred(),{f,cap}=await preparedInvalid({enumerationWait:wait,genuineOriginals:true});await cap.ready;await f.reached.enumerate.promise;
+  const closing=cap.awaitClosed();await pending(closing);need(!cap.summary().closed&&!cap.summary().sequenceObserved);
+  wait.resolve();const result=await closing;need(!result.sequenceObserved&&result.filesJoined&&f.state.enumerations===1);safe(result);
+  f.options.originals.endWrapper('stdout');f.options.originals.endWrapper('stderr');need(cap.checkPublicOriginals()===true&&cap.summary().sequenceObserved);
+});
+test('prepared invalid retrospective wrapper leak revokes the observed sequence after original joins without sealing',{timeout:3000},async()=>{
+  const {f,cap}=await preparedInvalid({genuineOriginals:true});f.options.originals.writeWrapper('stderr',invalidToken);
+  await cap.ready;await cap.awaitClosed();need(!cap.summary().sequenceObserved&&cap.summary().code==='OK','LEAK_NEVER_OPTIMISTICALLY_OBSERVED');
+  f.options.originals.endWrapper('stdout');f.options.originals.endWrapper('stderr');
+  need(cap.checkPublicOriginals()===false&&!cap.summary().sequenceObserved&&cap.summary().code==='PRIVACY_PUBLIC_OWNER_SOURCE');
+  need(!f.capture.secretSummary().sealed&&!cap.summary().passed);safe(cap.summary());
+});
+test('prepared invalid joins with a fake collector missing its checker never certify sequenceObserved',{timeout:3000},async()=>{
+  const {cap}=await preparedInvalid();await cap.ready;const preliminary=await cap.awaitClosed();
+  need(preliminary.code==='OK'&&preliminary.closed&&preliminary.browserJoined&&preliminary.filesJoined
+    &&preliminary.captureSourceComplete&&preliminary.artifactSafe,'PRELIMINARY_JOINS_COMPLETED');
+  need(!cap.summary().sequenceObserved,'SUMMARY_IS_NOT_ORIGINALS_VERIFICATION');
+  need(cap.checkPublicOriginals()===false&&!cap.summary().sequenceObserved&&cap.summary().code==='PRIVACY_PUBLIC_OWNER_SOURCE');
+});
+test('prepared invalid summary never invokes fake throwing false or unknown checker and none can authorize observation',{timeout:3000},async()=>{
+  for(const mode of ['throw','false','unknown']){
+    const f=fixture({negativePeer:true});let calls=0;
+    f.options.originals.checkPublicRegistry=()=>{calls++;if(mode==='throw')throw new Error(account.password);
+      return mode==='unknown'?Promise.resolve(true):false;}; // Explicit FAKE failures, never proof of originals.
+    const session=await prepareSession(f),cap=__openPreparedPrivacyBrowserPublicOwnerWithInvalid({...f.options,session},f.adapters);
+    await cap.ready;await cap.awaitClosed();
+    for(let read=0;read<3;read++)need(!cap.summary().sequenceObserved&&cap.summary().code==='OK');
+    need(calls===0,'SUMMARY_IS_NOT_A_CHECKER_CALL');
+    need(cap.checkPublicOriginals()===false&&calls===1&&!cap.summary().sequenceObserved&&cap.summary().code==='PRIVACY_PUBLIC_OWNER_SOURCE');
+    need(cap.checkPublicOriginals()===false&&calls===1&&!cap.summary().sequenceObserved,'FAILED_VERIFICATION_IS_STICKY');safe(cap.summary());
+  }
+});
+test('prepared invalid original EOF incomplete verification fails sticky without later nominal restoration',{timeout:3000},async()=>{
+  const {f,cap}=await preparedInvalid({genuineOriginals:true});await cap.ready;await cap.awaitClosed();
+  f.options.originals.endWrapper('stdout');need(!cap.summary().sequenceObserved&&cap.summary().code==='OK');
+  need(cap.checkPublicOriginals()===false&&!cap.summary().sequenceObserved&&cap.summary().code==='PRIVACY_PUBLIC_OWNER_SOURCE');
+  try{f.options.originals.endWrapper('stderr');}catch{/* The genuine source may already be invalidated; no raw projection. */}
+  need(cap.checkPublicOriginals()===false&&!cap.summary().sequenceObserved&&!cap.summary().passed);safe(cap.summary());
+});
+test('prepared invalid repeated original verification never reuses clean after capture drift or rejected late wrapper output',{timeout:3000},async()=>{
+  for(const mode of ['capture-drift','late-wrapper']){
+    const {f,cap}=await preparedInvalid({genuineOriginals:true});await cap.ready;await cap.awaitClosed();
+    f.options.originals.endWrapper('stdout');f.options.originals.endWrapper('stderr');
+    need(cap.checkPublicOriginals()===true&&cap.summary().sequenceObserved,'FIRST_GENUINE_CHECK_CONFORMS');
+    if(mode==='capture-drift')f.capture.registerSecret('body','not-a-public-kind');
+    else{let rejectedWrite=false;try{f.options.originals.writeWrapper('stderr',invalidToken);}catch{rejectedWrite=true;}
+      need(rejectedWrite,'NO_OUTPUT_AFTER_ORIGINAL_EOF');}
+    need(cap.checkPublicOriginals()===false&&!cap.summary().sequenceObserved&&cap.summary().code==='PRIVACY_PUBLIC_OWNER_SOURCE','NO_CACHED_CLEAN');
+    need(cap.checkPublicOriginals()===false&&!cap.summary().sequenceObserved&&!f.capture.secretSummary().sealed);safe(cap.summary());
+  }
 });

@@ -3,8 +3,8 @@ import { types } from 'node:util';
 import path from 'node:path';
 import { openOwnedPrivacyBrowser, preparePrivacyBrowserFiles } from './qa-privacy-browser-child.mjs';
 import { __privacyPublicApplicationReference } from './qa-privacy-browser-e2b-worker.mjs';
-import { createPrivacyPublicAuthMailBroker, claimPrivacyPublicAuthMailSession } from './qa-privacy-browser-auth-mail-broker.mjs';
-import { runPrivacyBrowserPublicAuthMail } from './qa-privacy-browser-auth-mail.mjs';
+import { createPrivacyPublicAuthMailBroker, claimPrivacyPublicAuthMailSession, claimPrivacyPublicAuthMailSessionWithInvalid } from './qa-privacy-browser-auth-mail-broker.mjs';
+import { runPrivacyBrowserPublicAuthMail, runPrivacyBrowserPublicAuthMailWithInvalid } from './qa-privacy-browser-auth-mail.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 
 const sourceState = PrivacyBrowserCapture.prototype.captureSummary;
@@ -12,7 +12,7 @@ const secretState = PrivacyBrowserCapture.prototype.secretSummary;
 const inspectPublic = PrivacyBrowserCapture.prototype.inspectPublicCapture;
 const fixed = new Set(['AUTH_MAIL_STOPPED','AUTH_MAIL_HTTP','AUTH_MAIL_STATUS','AUTH_MAIL_BROKER','AUTH_MAIL_REGISTRATION',
   'AUTH_MAIL_DENIAL','AUTH_MAIL_MAIL','AUTH_MAIL_LINK','AUTH_MAIL_INVALID','AUTH_MAIL_DETACH','PRIVACY_PUBLIC_BRIDGE_REJECTED',
-  'PRIVACY_PUBLIC_OWNER_ADMISSION','PRIVACY_PUBLIC_OWNER_STOPPED']);
+  'PRIVACY_PUBLIC_OWNER_ADMISSION','PRIVACY_PUBLIC_OWNER_STOPPED','AUTH_MAIL_NEGATIVE_RESPONSE','AUTH_MAIL_NEGATIVE_UI']);
 const error = code => new Error(code);
 function fields(value, keys) {
   if (!value || typeof value!=='object' || types.isProxy(value) || ![Object.prototype,null].includes(Object.getPrototypeOf(value))) throw error('PRIVACY_PUBLIC_OWNER_ADMISSION');
@@ -31,6 +31,7 @@ const native = Object.freeze({ applicationReference: __privacyPublicApplicationR
  * No EOF/terminal ACK/global CLEAN/seal is emitted. The future fixed runtime entry must join all owners. */
 export function openPrivacyBrowserPublicOwner(options) { return open(options,native); }
 export function openPreparedPrivacyBrowserPublicOwner(options) { return open(options,native,true); }
+export function openPreparedPrivacyBrowserPublicOwnerWithInvalid(options) { return open(options,native,true,true); }
 
 /** PRIVATE FAKE factory seams for Node tests, never selected by CLI/env/IPC or runtime metadata. */
 export function __openPrivacyBrowserPublicOwner(options, adapters) {
@@ -39,10 +40,13 @@ export function __openPrivacyBrowserPublicOwner(options, adapters) {
 export function __openPreparedPrivacyBrowserPublicOwner(options, adapters) {
   return open(options,fields(adapters,['applicationReference','prepareFiles','openBrowser']),true);
 }
-function open(options, dep, prepared=false) {
+export function __openPreparedPrivacyBrowserPublicOwnerWithInvalid(options, adapters) {
+  return open(options,fields(adapters,['applicationReference','prepareFiles','openBrowser']),true,true);
+}
+function open(options, dep, prepared=false, withInvalid=false) {
   let cfg, app, files, browser, capture, bridge, claim, browserMethods, closing=false, closed=false;
   let filesCreating=false, browserCreating=false, closeRequested=false, browserJoined=false, artifactsObserved=false, artifactSafe=false;
-  let code='OK', cleanupCode=null, sequenceObserved=false, captureSourceComplete=false, registrations=0, counts=null, fullClose, closeView, browserBarrier, filesJoined=false, publicOriginalCheck;
+  let code='OK', cleanupCode=null, runnerState=null, originalsVerified=false, captureSourceComplete=false, registrations=0, counts=null, fullClose, closeView, browserBarrier, filesJoined=false, publicOriginalCheck;
   const unknown = new Promise(()=>{}); // Unreturned creators retain the capability/barrier, never manufacture NOT_CREATED.
   const fail = value => { if(code==='OK')code=value; };
   const active = () => {
@@ -72,7 +76,9 @@ function open(options, dep, prepared=false) {
   };
   const summary = () => {if(capture){try{registrations=secretState.call(capture).values;}catch{fail('PRIVACY_PUBLIC_OWNER_SOURCE');}}
     return Object.freeze({schema:1,scope:'OWN_PUBLIC_BROWSER_ONLY',code,cleanupCode,
-    state:closed?'CLOSED_PARTIAL':closing?'CLOSING':'OPENING_OR_RUNNING',sequenceObserved,
+    state:closed?'CLOSED_PARTIAL':closing?'CLOSING':'OPENING_OR_RUNNING',sequenceObserved:withInvalid
+      ?runnerState==='PUBLIC_INVALID_VERIFICATION_SEQUENCE_OBSERVED'&&originalsVerified&&code==='OK'&&closed&&browserJoined&&filesJoined&&captureSourceComplete&&artifactsObserved&&artifactSafe
+      :runnerState==='PUBLIC_SEQUENCE_OBSERVED',
     filesCreating,browserCreating,browserObserved:!!browser,browserJoined,filesJoined,closed,artifactsObserved,artifactSafe,
     captureSourceComplete,registrations,counts,c3:'INCOMPLETE',passed:false,controlPassed:false});};
   const startClose = () => {
@@ -128,7 +134,7 @@ function open(options, dep, prepared=false) {
       const origins=app.origins();gate();
       await step(()=>cfg.channel.ready);
       const wire=cfg.channel.wire();gate();
-      if(prepared){claim=claimPrivacyPublicAuthMailSession({session:cfg.session,wire,binding:bindingReference,origin:origins.origin,active});
+      if(prepared){claim=(withInvalid?claimPrivacyPublicAuthMailSessionWithInvalid:claimPrivacyPublicAuthMailSession)({session:cfg.session,wire,binding:bindingReference,origin:origins.origin,active});
         gate();if(claim.apiOrigin()!==origins.apiOrigin)throw error('PRIVACY_PUBLIC_OWNER_ADMISSION');}
       const browserConfig=fields(cfg.browserConfig,['executable','executableSha256','env']);
       gate();filesCreating=true;
@@ -147,9 +153,10 @@ function open(options, dep, prepared=false) {
       await step(()=>browser.ready);
       gate();bridge=await (prepared?claim.attachCapture(capture):createPrivacyPublicAuthMailBroker({wire,binding:cfg.binding,origin:origins.origin,capture,active}));
       gate();if(bridge.apiOrigin()!==origins.apiOrigin)throw error('PRIVACY_PUBLIC_OWNER_ADMISSION');gate();
-      const observed=await step(()=>runPrivacyBrowserPublicAuthMail({page:call('page'),...origins,account:bridge.account,
+      const observed=await step(()=>(withInvalid?runPrivacyBrowserPublicAuthMailWithInvalid:runPrivacyBrowserPublicAuthMail)({page:call('page'),...origins,account:bridge.account,
         remember:bridge.remember,broker:bridge.broker,active}));
-      sequenceObserved=observed.state==='PUBLIC_SEQUENCE_OBSERVED';counts=observed.counts;
+      runnerState=observed.state;counts=observed.counts;
+      if(withInvalid&&runnerState!=='PUBLIC_INVALID_VERIFICATION_SEQUENCE_OBSERVED')throw error('PRIVACY_PUBLIC_OWNER_ADMISSION');
       await step(()=>call('drain')); // Drain the SAME owner's capture, not a second fresh registry.
       registrations=secretState.call(capture).values;
     }catch(caught){
@@ -168,8 +175,10 @@ function open(options, dep, prepared=false) {
       finally{clearTimeout(timer);}return summary();})();
   };
   const checkPublicOriginals=()=>{
+    originalsVerified=false; // A prior success is never an early-return clean cache; this call must verify the current originals again.
     try{
       if(code!=='OK'||!closed||!browserJoined||!filesJoined||!captureSourceComplete||!artifactsObserved||!artifactSafe
+        ||withInvalid&&runnerState!=='PUBLIC_INVALID_VERIFICATION_SEQUENCE_OBSERVED'
         ||!capture||types.isProxy(capture)||Object.getPrototypeOf(capture)!==PrivacyBrowserCapture.prototype
         ||typeof inspectPublic!=='function'||Object.getOwnPropertyDescriptor(PrivacyBrowserCapture.prototype,'inspectPublicCapture')?.value!==inspectPublic
         ||Object.hasOwn(capture,'inspectPublicCapture')||typeof publicOriginalCheck!=='function')throw error('PRIVACY_PUBLIC_OWNER_SOURCE');
@@ -177,7 +186,7 @@ function open(options, dep, prepared=false) {
       if(observed.scope!=='PUBLIC_THREE_KINDS_ONLY'||observed.state!=='NOMATCH'||observed.sourceComplete!==true
         ||observed.complete!==false||observed.c3!=='INCOMPLETE'
         ||Reflect.apply(publicOriginalCheck,cfg.originals,[capture])!==true)throw error('PRIVACY_PUBLIC_OWNER_SOURCE');
-      return true;
+      originalsVerified=true;return true;
     }catch{fail('PRIVACY_PUBLIC_OWNER_SOURCE');return false;}
   };
   const capability={};Object.defineProperties(capability,{ready:{value:ready},close:{value:close},
