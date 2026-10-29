@@ -1,6 +1,24 @@
 // Import-safe PUBLIC UI core. Private references are dependencies, NOT evidence of ownership.
 // The caller retains browser/capture/channel lifetimes and must supply the SAME remember registry.
+import { types } from 'node:util';
+
 const failure = code => new Error(code); // Never forward native errors, values, URLs or causes.
+const codes = ['AUTH_MAIL_INVALID', 'AUTH_MAIL_STOPPED', 'AUTH_MAIL_HTTP', 'AUTH_MAIL_STATUS', 'AUTH_MAIL_BROKER', 'AUTH_MAIL_REGISTRATION',
+  'AUTH_MAIL_DENIAL', 'AUTH_MAIL_MAIL', 'AUTH_MAIL_LINK', 'AUTH_MAIL_NEGATIVE_RESPONSE', 'AUTH_MAIL_NEGATIVE_UI',
+  'AUTH_MAIL_REGISTER_NAVIGATION', 'AUTH_MAIL_REGISTER_FORM', 'AUTH_MAIL_REGISTER_SUBMIT',
+  'AUTH_MAIL_LOGIN_NAVIGATION', 'AUTH_MAIL_LOGIN_FORM', 'AUTH_MAIL_LOGIN_SUBMIT', 'AUTH_MAIL_LOGIN_RESPONSE',
+  'AUTH_MAIL_INVALID_NAVIGATION', 'AUTH_MAIL_INVALID_RESPONSE', 'AUTH_MAIL_INVALID_DOM',
+  'AUTH_MAIL_CONFIRM_NAVIGATION', 'AUTH_MAIL_CONFIRM_DOM', 'AUTH_MAIL_REPEAT_NAVIGATION', 'AUTH_MAIL_REPEAT_DOM'];
+function safeCode(error, fallback = 'AUTH_MAIL_INVALID') {
+  try {
+    // Never execute error getters or Proxy traps, even for an otherwise known-looking message.
+    if (error && !types.isProxy(error)) {
+      const descriptor = Object.getOwnPropertyDescriptor(error, 'message');
+      if (descriptor && 'value' in descriptor && codes.includes(descriptor.value)) return descriptor.value;
+    }
+  } catch { /* Untrusted thrown values are not diagnostic sources. */ }
+  return fallback;
+}
 const need = (condition, code = 'AUTH_MAIL_INVALID') => { if (!condition) throw failure(code); };
 const fields = ['username', 'email', 'name', 'lastname', 'password'];
 const apiPaths = ['/api/auth/register', '/api/auth/login', '/api/auth/verify-email'];
@@ -38,7 +56,11 @@ async function runPublicAuthMail({ page, origin, apiOrigin, account, remember, b
   let attached = false, transaction = null, observerFailed = false, primaryFailure = null;
   const counts = { browser: 0, options: 0, responses: 0, assertions: 0 };
   const gate = () => { need(active() === true, 'AUTH_MAIL_STOPPED'); need(!observerFailed, 'AUTH_MAIL_HTTP'); };
-  const step = async action => { gate(); const value = await action(); gate(); return value; };
+  const step = async (action, fallback) => {
+    gate(); let value;
+    try { value = await action(); } catch (error) { throw failure(safeCode(error, fallback)); }
+    gate(); return value;
+  };
   const inspect = value => {
     const url = new URL(value);
     return { origin: url.origin, path: url.pathname, query: url.search, hash: url.hash,
@@ -73,7 +95,7 @@ async function runPublicAuthMail({ page, origin, apiOrigin, account, remember, b
       transaction.finish(response);
     } catch { observerFailed = true; transaction?.finish(null); }
   };
-  const responseAction = async (path, status, action) => {
+  const responseAction = async (path, status, action, fallback) => {
     gate(); need(apiPaths.includes(path) && !transaction);
     let resolve, timer, settled = false;
     const pending = new Promise(done => { resolve = done; });
@@ -84,7 +106,7 @@ async function runPublicAuthMail({ page, origin, apiOrigin, account, remember, b
     timer = setTimeout(() => slot.finish(null), 15000);
     try {
       // Both promises are observed even when click/goto rejects before the response.
-      await step(action);
+      await step(action, fallback);
       const response = await step(() => pending);
       need(response && response.status() === status, 'AUTH_MAIL_STATUS');
       return response;
@@ -92,7 +114,7 @@ async function runPublicAuthMail({ page, origin, apiOrigin, account, remember, b
       slot.finish(null); clearTimeout(timer); await pending; transaction = null;
     }
   };
-  const fill = async (field, value) => step(() => page.locator(`[formcontrolname="${field}"]`).fill(value));
+  const fill = async (field, value, fallback) => step(() => page.locator(`[formcontrolname="${field}"]`).fill(value), fallback);
   const register = async (kind, value) => {
     const ack = await step(() => remember.remember(kind, value));
     need(ack && ack.schema === 1 && ack.ok === true, 'AUTH_MAIL_REGISTRATION');
@@ -120,16 +142,16 @@ async function runPublicAuthMail({ page, origin, apiOrigin, account, remember, b
     // Authentic account values, acknowledged in both registries BEFORE entering the UI.
     await register('email', account.email);
     await register('password', account.password);
-    await step(() => page.goto(origin + '/registrarse'));
-    for (const key of fields) await fill(key, account[key]);
-    await fill('confirmPassword', account.password);
-    await responseAction('/api/auth/register', 201, () => page.getByRole('button', { name: /Crear Cuenta/ }).click());
+    await step(() => page.goto(origin + '/registrarse'), 'AUTH_MAIL_REGISTER_NAVIGATION');
+    for (const key of fields) await fill(key, account[key], 'AUTH_MAIL_REGISTER_FORM');
+    await fill('confirmPassword', account.password, 'AUTH_MAIL_REGISTER_FORM');
+    await responseAction('/api/auth/register', 201, () => page.getByRole('button', { name: /Crear Cuenta/ }).click(), 'AUTH_MAIL_REGISTER_SUBMIT');
     await assertBroker(() => broker.pending());
-    await step(() => page.goto(origin + '/iniciar-sesion'));
-    await fill('email', account.email); await fill('password', account.password);
+    await step(() => page.goto(origin + '/iniciar-sesion'), 'AUTH_MAIL_LOGIN_NAVIGATION');
+    await fill('email', account.email, 'AUTH_MAIL_LOGIN_FORM'); await fill('password', account.password, 'AUTH_MAIL_LOGIN_FORM');
     const denied = await responseAction('/api/auth/login', 403,
-      () => page.getByRole('button', { name: /Iniciar Sesión/ }).click());
-    const body = await step(() => denied.json());
+      () => page.getByRole('button', { name: /Iniciar Sesión/ }).click(), 'AUTH_MAIL_LOGIN_SUBMIT');
+    const body = await step(() => denied.json(), 'AUTH_MAIL_LOGIN_RESPONSE');
     need(body && body.code === 'EMAIL_NOT_VERIFIED' && !Object.hasOwn(body, 'access') && !Object.hasOwn(body, 'refresh'), 'AUTH_MAIL_DENIAL');
     gate(); remember.expectTokens(); gate();
     const mail = await step(() => broker.mail());
@@ -141,37 +163,31 @@ async function runPublicAuthMail({ page, origin, apiOrigin, account, remember, b
     await register('verification', token);
     if (withInvalid) {
       await register('verification', invalidToken); // Both assigned values, in order, acknowledged before either token is navigated.
-      const deniedVerification = await responseAction('/api/auth/verify-email', 400, () => page.goto(mail.invalidUrl));
-      const denial = await step(() => deniedVerification.json());
+      const deniedVerification = await responseAction('/api/auth/verify-email', 400, () => page.goto(mail.invalidUrl), 'AUTH_MAIL_INVALID_NAVIGATION');
+      const denial = await step(() => deniedVerification.json(), 'AUTH_MAIL_INVALID_RESPONSE');
       need(denial && Object.keys(denial).sort().join() === 'code,errors,message,status' && denial.status === 400
         && denial.code === 'EMAIL_VERIFICATION_FAILED' && denial.message === invalidMessage
         && denial.errors && typeof denial.errors === 'object' && !Array.isArray(denial.errors) && Object.keys(denial.errors).length === 0,
       'AUTH_MAIL_NEGATIVE_RESPONSE');
-      await step(() => page.locator('.verify-card.verify-error').waitFor({ state: 'visible', timeout: 15000 }));
-      need(await step(() => page.locator('.verify-card.verify-error p').textContent({ timeout: 15000 })) === invalidMessage, 'AUTH_MAIL_NEGATIVE_UI');
-      need(await step(() => page.locator('.verify-success').count()) === 0, 'AUTH_MAIL_NEGATIVE_UI');
-      need(await step(() => page.getByRole('heading', { name: 'Email confirmado', exact: true, includeHidden: true }).count()) === 0,
+      await step(() => page.locator('.verify-card.verify-error').waitFor({ state: 'visible', timeout: 15000 }), 'AUTH_MAIL_INVALID_DOM');
+      need(await step(() => page.locator('.verify-card.verify-error p').textContent({ timeout: 15000 }), 'AUTH_MAIL_INVALID_DOM') === invalidMessage, 'AUTH_MAIL_NEGATIVE_UI');
+      need(await step(() => page.locator('.verify-success').count(), 'AUTH_MAIL_INVALID_DOM') === 0, 'AUTH_MAIL_NEGATIVE_UI');
+      need(await step(() => page.getByRole('heading', { name: 'Email confirmado', exact: true, includeHidden: true }).count(), 'AUTH_MAIL_INVALID_DOM') === 0,
         'AUTH_MAIL_NEGATIVE_UI');
       await assertBroker(() => broker.invalidUnchanged()); // No valid navigation until the private SQL/SMTP checkpoint succeeds.
     }
-    await responseAction('/api/auth/verify-email', 200, () => page.goto(mail.url));
-    await step(() => page.getByRole('heading', { name: 'Email confirmado', exact: true }).waitFor({ state: 'visible', timeout: 15000 }));
+    await responseAction('/api/auth/verify-email', 200, () => page.goto(mail.url), 'AUTH_MAIL_CONFIRM_NAVIGATION');
+    await step(() => page.getByRole('heading', { name: 'Email confirmado', exact: true }).waitFor({ state: 'visible', timeout: 15000 }), 'AUTH_MAIL_CONFIRM_DOM');
     await assertBroker(() => broker.confirmed());
-    await responseAction('/api/auth/verify-email', 200, () => page.goto(mail.url));
-    await step(() => page.getByRole('heading', { name: 'Email confirmado', exact: true }).waitFor({ state: 'visible', timeout: 15000 }));
+    await responseAction('/api/auth/verify-email', 200, () => page.goto(mail.url), 'AUTH_MAIL_REPEAT_NAVIGATION');
+    await step(() => page.getByRole('heading', { name: 'Email confirmado', exact: true }).waitFor({ state: 'visible', timeout: 15000 }), 'AUTH_MAIL_REPEAT_DOM');
     await assertBroker(() => broker.idempotent());
     gate();
     return Object.freeze({ schema: 1, flow: 'AUTH_MAIL', caseId: 'PUBLIC', state: withInvalid ? 'PUBLIC_INVALID_VERIFICATION_SEQUENCE_OBSERVED' : 'PUBLIC_SEQUENCE_OBSERVED',
       counts: Object.freeze({ ...counts, auxiliary: null }), c3: 'INCOMPLETE' });
   } catch (error) {
     // Only our fixed codes survive. No Playwright assertion dumps or native stack/cause forwarding.
-    const codes = ['AUTH_MAIL_STOPPED', 'AUTH_MAIL_HTTP', 'AUTH_MAIL_STATUS', 'AUTH_MAIL_BROKER', 'AUTH_MAIL_REGISTRATION',
-      'AUTH_MAIL_DENIAL', 'AUTH_MAIL_MAIL', 'AUTH_MAIL_LINK', 'AUTH_MAIL_NEGATIVE_RESPONSE', 'AUTH_MAIL_NEGATIVE_UI'];
-    let code = 'AUTH_MAIL_INVALID';
-    try { const descriptor = error && Object.getOwnPropertyDescriptor(error, 'message');
-      if (descriptor && codes.includes(descriptor.value)) code = descriptor.value;
-    } catch { /* An adversarial error object is never a diagnostic source. */ }
-    primaryFailure = failure(code); throw primaryFailure;
+    primaryFailure = failure(safeCode(error)); throw primaryFailure;
   } finally {
     transaction?.finish(null);
     if (attached) {

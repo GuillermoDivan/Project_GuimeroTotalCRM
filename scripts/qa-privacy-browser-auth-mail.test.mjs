@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import { runPrivacyBrowserPublicAuthMail, runPrivacyBrowserPublicAuthMailWithInvalid } from './qa-privacy-browser-auth-mail.mjs';
+import { projectPrivacyPublicDiagnostic } from './qa-business-browser-child.mjs';
+import { projectPublicFailure } from './qa-privacy-public-failure.mjs';
 
 // Explicit adapters only. No browser/API/MySQL/SMTP/capture or Java ownership is claimed here.
 const origin = 'http://127.0.0.1:43117', apiOrigin = 'http://127.0.0.1:43118';
@@ -29,7 +32,8 @@ function fixture(options = {}) {
       request: () => options.outOfOrder ? { ...request } : phase === 'invalid' && options.invalidResponseReplay ? previous
         : phase === 'valid' && options.replayInvalidResponse ? negativeRequest : request,
       status: () => status, json: async () => { events.push('denied-body'); events.push('body:' + phase);
-        if (phase === 'invalid' && options.invalidJson) await options.invalidJson(); return body; } };
+        if (phase === 'invalid' && options.invalidJson) await options.invalidJson();
+        if (phase === 'login' && options.loginJson) await options.loginJson(); return body; } };
     if (phase === 'invalid') negativeRequest = request;
     lateResponse = () => emitter.emit('response', observed);
     if (!options.suppressResponse && !(phase === 'invalid' && options.suppressInvalidResponse)) {
@@ -427,4 +431,135 @@ test('new negative entry rejects relative invalid and genuine verification links
     assert.ok(!f.events.includes('remember:verification') && !f.events.includes('verify'), 'RELATIVE_LINK_NEVER_REGISTERED_OR_NAVIGATED_WITH_BASE_FALLBACK');
     assert.ok(!f.events.includes('invalidUnchanged') && !f.events.includes('confirmed') && !f.events.includes('idempotent'), 'NO_CHECKPOINT_OR_CONFIRMATION_AFTER_RELATIVE_LINK');
   }
+});
+
+const actionCodes = ['AUTH_MAIL_REGISTER_NAVIGATION', 'AUTH_MAIL_REGISTER_FORM', 'AUTH_MAIL_REGISTER_SUBMIT',
+  'AUTH_MAIL_LOGIN_NAVIGATION', 'AUTH_MAIL_LOGIN_FORM', 'AUTH_MAIL_LOGIN_SUBMIT', 'AUTH_MAIL_LOGIN_RESPONSE',
+  'AUTH_MAIL_INVALID_NAVIGATION', 'AUTH_MAIL_INVALID_RESPONSE', 'AUTH_MAIL_INVALID_DOM',
+  'AUTH_MAIL_CONFIRM_NAVIGATION', 'AUTH_MAIL_CONFIRM_DOM', 'AUTH_MAIL_REPEAT_NAVIGATION', 'AUTH_MAIL_REPEAT_DOM'];
+
+test('native-shaped rejection maps to the exact finite UI action in both source-fixed profiles, never a completed sequence', async () => {
+  for (const negative of [false, true]) for (const code of actionCodes) {
+    if (!negative && code.startsWith('AUTH_MAIL_INVALID_')) continue;
+    let navigation = 0, fill = 0, submit = 0, heading = 0;
+    const failAt = (wanted, seen) => { if (seen === wanted) throw rawError(); };
+    const f = fixture({
+      goto: async () => { navigation++; if (code.endsWith('_NAVIGATION')) failAt({
+        AUTH_MAIL_REGISTER_NAVIGATION: 1, AUTH_MAIL_LOGIN_NAVIGATION: 2, AUTH_MAIL_INVALID_NAVIGATION: 3,
+        AUTH_MAIL_CONFIRM_NAVIGATION: negative ? 4 : 3, AUTH_MAIL_REPEAT_NAVIGATION: negative ? 5 : 4,
+      }[code], navigation); },
+      fill: async () => { fill++; if (code.endsWith('_FORM')) failAt(code === 'AUTH_MAIL_REGISTER_FORM' ? 1 : 7, fill); },
+      click: async () => { submit++; if (code.endsWith('_SUBMIT')) failAt(code === 'AUTH_MAIL_REGISTER_SUBMIT' ? 1 : 2, submit); },
+      loginJson: async () => { if (code === 'AUTH_MAIL_LOGIN_RESPONSE') throw rawError(); },
+      invalidJson: async () => { if (code === 'AUTH_MAIL_INVALID_RESPONSE') throw rawError(); },
+      errorDom: async () => { if (code === 'AUTH_MAIL_INVALID_DOM') throw rawError(); },
+      heading: async () => { heading++; if (code === 'AUTH_MAIL_CONFIRM_DOM') failAt(1, heading);
+        if (code === 'AUTH_MAIL_REPEAT_DOM') failAt(2, heading); },
+    });
+    const error = await rejected(f, {}, code, negative ? f.runWithInvalid : f.run);
+    assert.equal(Object.hasOwn(error, 'counts'), false, 'NO_PARTIAL_COUNTERS_FABRICATED');
+    assert.equal(f.events.includes('idempotent'), false, 'NO_FALSE_COMPLETION');
+    if (code.startsWith('AUTH_MAIL_REGISTER_')) {
+      assert.equal(f.events.filter(e => e.startsWith('remember:')).length, 2, 'TWO_SECRET_REGISTRATIONS_NOT_TWO_BUSINESS_SIGNUPS');
+      assert.equal(f.events.includes('pending'), false, 'NO_BROKER_ADVANCE');
+    }
+  }
+});
+
+test('synchronous locator and button resolution failures have the same form or submit code as async method rejections', async () => {
+  for (const method of ['locator', 'getByRole']) {
+    const f = fixture(); f.page[method] = () => { throw rawError(); };
+    await rejected(f, {}, method === 'locator' ? 'AUTH_MAIL_REGISTER_FORM' : 'AUTH_MAIL_REGISTER_SUBMIT');
+    assert.equal(f.events.includes('pending'), false);
+  }
+  for (const option of ['errorText', 'successCount']) {
+    const f = fixture({ [option]: async () => { throw rawError(); } });
+    await rejectedInvalid(f, {}, 'AUTH_MAIL_INVALID_DOM'); assert.equal(f.events.includes('invalidUnchanged'), false);
+  }
+  const f = fixture(), original = f.page.getByRole;
+  f.page.getByRole = (role, selector) => role === 'heading' && selector.includeHidden
+    ? { count: async () => { throw rawError(); } } : original(role, selector);
+  await rejectedInvalid(f, {}, 'AUTH_MAIL_INVALID_DOM'); assert.equal(f.events.includes('verify:valid'), false);
+});
+
+test('known runner codes including INVALID and STOP survive action fallback and outer normalization unchanged', async () => {
+  for (const code of ['AUTH_MAIL_INVALID', 'AUTH_MAIL_STOPPED', 'AUTH_MAIL_HTTP', 'AUTH_MAIL_STATUS', 'AUTH_MAIL_BROKER',
+    'AUTH_MAIL_REGISTRATION', 'AUTH_MAIL_DENIAL', 'AUTH_MAIL_MAIL', 'AUTH_MAIL_LINK', 'AUTH_MAIL_NEGATIVE_RESPONSE', 'AUTH_MAIL_NEGATIVE_UI']) {
+    const f = fixture({ goto: async () => { throw new Error(code); } });
+    await rejected(f, {}, code); assert.equal(f.events.includes('fill'), false, 'NO_LATER_EFFECT');
+  }
+});
+
+test('STOP after resolved UI awaits stays STOP rather than becoming an action code', async () => {
+  for (const phase of ['goto', 'fill', 'click', 'loginJson', 'invalidJson', 'errorDom', 'heading']) {
+    let f; f = fixture({ [phase]: async () => f.stop() });
+    await rejectedInvalid(f, {}, 'AUTH_MAIL_STOPPED'); assert.equal(f.events.includes('idempotent'), false);
+  }
+});
+
+test('adversarial thrown values neither leak nor invoke getters or Proxy traps in action and generic catch paths', async () => {
+  let touched = 0; const trap = () => { touched++; throw rawError(); };
+  const accessor = Object.defineProperties({}, { message: { get: trap }, stack: { get: trap }, cause: { get: trap } });
+  const proxy = new Proxy({}, { get: trap, getOwnPropertyDescriptor: trap, getPrototypeOf: trap, ownKeys: trap });
+  const revoked = Proxy.revocable({}, {}); revoked.revoke();
+  for (const value of [rawError(), account.email, null, undefined, 1, accessor, proxy, revoked.proxy,
+    { message: 'AUTH_MAIL_UNKNOWN', stack: privateLink, cause: account.password }]) {
+    const f = fixture({ goto: async () => { throw value; } });
+    await rejected(f, {}, 'AUTH_MAIL_REGISTER_NAVIGATION');
+    const g = fixture(), on = g.page.on;
+    g.page.on = (...args) => { on(...args); throw value; };
+    await rejected(g, {}, 'AUTH_MAIL_INVALID');
+  }
+  assert.equal(touched, 0, 'UNTRUSTED_ERROR_HOOKS_NOT_INVOKED');
+});
+
+test('action failure and detach failure retain primary action plus fixed cleanup without forwarding private errors', async () => {
+  const f = fixture({ goto: async () => { throw rawError(); } }), off = f.page.off;
+  f.page.off = (...args) => { off(...args); throw rawError(); };
+  const error = await rejected(f, {}, 'AUTH_MAIL_REGISTER_NAVIGATION');
+  assert.equal(error.cleanupCode, 'AUTH_MAIL_DETACH');
+});
+
+test('all finite action codes cross public diagnostic and failure projections without counts or acceptance promotion', async () => {
+  // Owner allowlist check is SOURCE INSPECTION, not a fake lifecycle or genuine owner/Native run.
+  const ownerSource = await readFile(new URL('./qa-privacy-browser-public-owner.mjs', import.meta.url), 'utf8');
+  const fixed = ownerSource.slice(ownerSource.indexOf('const fixed = new Set(['), ownerSource.indexOf('const error ='));
+  for (const code of actionCodes) {
+    assert.ok(fixed.includes("'" + code + "'"), 'OWNER_FINITE_ALLOWLIST');
+    const source = { schema: 1, stage: 'OWNER_READY', owner: { code, cleanupCode: null, state: 'CLOSED_PARTIAL',
+      filesCreating: false, browserCreating: false, browserObserved: true, browserJoined: true, filesJoined: true,
+      closed: true, captureSourceComplete: false, artifactsObserved: false, artifactSafe: false, registrations: 2, counts: null } };
+    const diagnostic = projectPrivacyPublicDiagnostic(source);
+    assert.deepEqual(diagnostic, source, 'EXACT_SAFE_DIAGNOSTIC');
+    const result = projectPublicFailure({ schema: 1, passed: false, controlPassed: false, privacyVerified: false,
+      c3: 'INCOMPLETE', code: 'PRIVACY_PUBLIC_SETUP_FAILED', result: 'INCOMPLETE', counts: null, publicDiagnostic: diagnostic });
+    assert.deepEqual(result.publicDiagnostic, source);
+    assert.ok(result.counts === null && !result.passed && !result.controlPassed && !result.privacyVerified
+      && !result.acceptedPartialObservation && !result.rootAcceptance && !result.global052Acceptance && result.c3 === 'INCOMPLETE');
+    assert.equal(result.status, 'FAILURE');
+  }
+  assert.throws(() => projectPrivacyPublicDiagnostic({ schema: 1, stage: 'OWNER_READY', owner: null, action: 'register' }),
+    { message: 'PRIVACY_PUBLIC_MESSAGE' }, 'NO_FREE_FORM_ACTION_FIELD');
+});
+
+test('runner routes form fields and button selectors agree with the exact current UI source contract, not an executed DOM', async () => {
+  const ui = async file => readFile(new URL('../frontend/src/app/' + file, import.meta.url), 'utf8');
+  const [routes, register, login, verify, runner] = await Promise.all([
+    ui('app.routes.ts'), ui('pages/auth/register/register.html'), ui('pages/auth/login/login.html'), ui('pages/auth/verify-email/verify-email.html'),
+    readFile(new URL('./qa-privacy-browser-auth-mail.mjs', import.meta.url), 'utf8'),
+  ]);
+  for (const [route, component] of [['registrarse', 'register'], ['iniciar-sesion', 'login'], ['verificar-email', 'verify-email']]) {
+    assert.ok(routes.includes("path: '" + route + "'") && routes.includes("./pages/auth/" + component + '/' + component), 'EXACT_ROUTE_COMPONENT');
+    assert.ok(runner.includes('/' + route), 'RUNNER_ROUTE');
+  }
+  const controls = html => [...html.matchAll(/formControlName="([A-Za-z]+)"/g)].map(m => m[1]).sort();
+  assert.deepEqual(controls(register), ['confirmPassword', 'email', 'lastname', 'name', 'password', 'username']);
+  assert.deepEqual(controls(login), ['email', 'password']);
+  for (const [html, name] of [[register, 'Crear Cuenta'], [login, 'Iniciar Sesión']]) {
+    const buttons = [...html.matchAll(/<button\b[^>]*type="submit"[^>]*>([\s\S]*?)<\/button>/g)];
+    assert.ok(buttons.length === 1 && buttons[0][1].includes(name), 'UNIQUE_SUBMIT_NAME');
+    assert.ok(runner.includes('name: /' + name + '/'), 'EXACT_ROLE_NAME');
+  }
+  assert.ok(verify.includes('class="verify-card"') && verify.includes('[class.verify-error]="state() === \'error\'"')
+    && verify.includes('[class.verify-success]="state() === \'success\'"') && verify.includes('Email confirmado'), 'VERIFY_SOURCE_SELECTORS');
 });
