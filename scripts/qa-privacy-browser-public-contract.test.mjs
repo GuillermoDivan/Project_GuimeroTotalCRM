@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { privacyPublicBootstrap, privacyPublicEnd, privacyPublicEndWithInvalid, privacySetupBootstrap, privacyBuildBootstrap,
-  privacySetupEnd, privacyBuildEnd } from './qa-business-browser-child.mjs';
+  privacySetupEnd, privacyBuildEnd, projectPrivacyPublicOwnerDiagnostic } from './qa-business-browser-child.mjs';
 
 // Pure projection tests. No actors, clock authority, FD ownership, Java, browser, SQL or SMTP.
 const bound=Object.freeze({run:'20261028090000000-11111111-1111-4111-8111-111111111111',
@@ -155,5 +155,65 @@ test('PUBLIC WithInvalid known failures cannot recover observation from late opt
     const result=privacyPublicEndWithInvalid(failed);assert.ok(result.code===code&&result.result==='INCOMPLETE'&&!result.publicSequenceObserved&&!result.privacyVerified);
     rejected(()=>privacyPublicEndWithInvalid({...failed,result:'INCOMPLETE_PRIVACY'}));
     rejected(()=>privacyPublicEndWithInvalid({...result,publicSequenceObserved:true}));
+  }
+});
+
+const publicDiagnostic=()=>({schema:1,stage:'OWNER_READY',owner:{code:'AUTH_MAIL_INVALID',cleanupCode:null,state:'CLOSED_PARTIAL',
+  filesCreating:false,browserCreating:false,browserObserved:true,browserJoined:true,filesJoined:true,closed:true,
+  captureSourceComplete:true,artifactsObserved:true,artifactSafe:true,registrations:2,counts:null}});
+test('PUBLIC optional diagnostic survives both strict profiles without promoting known failure or changing legacy shape',()=>{
+  for(const project of [privacyPublicEnd,privacyPublicEndWithInvalid]){
+    const base=project===privacyPublicEnd?terminal():invalidTerminal();
+    const source={...base,code:'PRIVACY_PUBLIC_SETUP_FAILED',result:'INCOMPLETE',publicSequenceObserved:false,publicDiagnostic:publicDiagnostic()};
+    const result=project(source);source.publicDiagnostic.owner.registrations=4;
+    assert.ok(result.publicDiagnostic.stage==='OWNER_READY'&&result.publicDiagnostic.owner.code==='AUTH_MAIL_INVALID'
+      &&result.publicDiagnostic.owner.registrations===2&&Object.isFrozen(result.publicDiagnostic.owner));
+    assert.ok(result.code===source.code&&!result.publicSequenceObserved&&!result.passed&&!result.privacyVerified);
+    rejected(()=>project({...source,publicSequenceObserved:true}));
+    assert.ok(!Object.hasOwn(project(base),'publicDiagnostic'));
+    assert.ok(project({...source,publicDiagnostic:{schema:1,stage:'INDEX_CHECK',owner:null}}).publicDiagnostic.owner===null);
+  }
+});
+test('PUBLIC diagnostic rejects unknown codes stages extras counts and coercion instead of exporting source data',()=>{
+  const base={...invalidTerminal(),code:'PRIVACY_PUBLIC_SETUP_FAILED',result:'INCOMPLETE',publicSequenceObserved:false};
+  for(const diagnostic of [{...publicDiagnostic(),stage:'PRIVATE_CANARY'},{...publicDiagnostic(),extra:'PRIVATE_CANARY'},
+    {...publicDiagnostic(),owner:{...publicDiagnostic().owner,code:'PRIVATE_CANARY'}},
+    {...publicDiagnostic(),owner:{...publicDiagnostic().owner,cleanupCode:'PRIVATE_CANARY'}},
+    {...publicDiagnostic(),owner:{...publicDiagnostic().owner,state:'PRIVATE_CANARY'}},
+    {...publicDiagnostic(),owner:{...publicDiagnostic().owner,url:'PRIVATE_CANARY'}},
+    {...publicDiagnostic(),owner:{...publicDiagnostic().owner,registrations:5}},
+    {...publicDiagnostic(),owner:{...publicDiagnostic().owner,counts:{browser:0,options:0,responses:0,assertions:5,auxiliary:null}}}])
+    rejected(()=>privacyPublicEndWithInvalid({...base,publicDiagnostic:diagnostic}));
+});
+test('PUBLIC diagnostic never invokes getters proxy traps or coercion at any nested boundary',()=>{
+  let touched=0;const trap=()=>{touched++;throw new Error('PRIVATE_CANARY');};
+  const proxy=new Proxy({}, {get:trap,ownKeys:trap,getPrototypeOf:trap});
+  const reject=publicDiagnostic=>rejected(()=>privacyPublicEndWithInvalid({...invalidTerminal(),publicSequenceObserved:false,publicDiagnostic}));
+  reject(proxy);reject({...publicDiagnostic(),owner:proxy});
+  for(const key of Object.keys(publicDiagnostic()))reject(Object.defineProperty(publicDiagnostic(),key,{get:trap}));
+  for(const key of Object.keys(publicDiagnostic().owner))reject({...publicDiagnostic(),owner:Object.defineProperty(publicDiagnostic().owner,key,{get:trap})});
+  reject({...publicDiagnostic(),owner:{...publicDiagnostic().owner,counts:proxy}});
+  const counts={browser:0,options:0,responses:0,assertions:0,auxiliary:null};
+  for(const key of Object.keys(counts))reject({...publicDiagnostic(),owner:{...publicDiagnostic().owner,counts:Object.defineProperty({...counts},key,{get:trap})}});
+  reject({...publicDiagnostic(),owner:{...publicDiagnostic().owner,registrations:{valueOf:trap,toString:trap}}});
+  assert.equal(touched,0);
+});
+test('PUBLIC original owner projection validates the entire fixed source shape without source hooks or generic dumps',()=>{
+  const source={schema:1,scope:'OWN_PUBLIC_BROWSER_ONLY',sequenceObserved:false,c3:'INCOMPLETE',passed:false,controlPassed:false,...publicDiagnostic().owner};
+  assert.deepEqual(projectPrivacyPublicOwnerDiagnostic(source),publicDiagnostic().owner);
+  let touched=0;const trap=()=>{touched++;throw new Error('PRIVATE_CANARY');};
+  const proxy=new Proxy({}, {get:trap,ownKeys:trap,getPrototypeOf:trap});
+  const reject=value=>rejected(()=>projectPrivacyPublicOwnerDiagnostic(value));
+  reject(proxy);reject({...source,raw:'PRIVATE_CANARY'});reject({...source,code:'PRIVATE_CANARY'});
+  for(const key of Object.keys(source))reject(Object.defineProperty({...source},key,{get:trap}));
+  assert.equal(touched,0);
+});
+test('PUBLIC diagnostic copies bounded nonnull owner counts without changing either profile traffic contract',()=>{
+  for(const project of [privacyPublicEnd,privacyPublicEndWithInvalid]){
+    const base=project===privacyPublicEnd?terminal():invalidTerminal(),diagnostic=publicDiagnostic();
+    diagnostic.owner.counts={...base.counts};
+    const result=project({...base,publicDiagnostic:diagnostic});diagnostic.owner.counts.browser=99;
+    assert.ok(result.publicDiagnostic.owner.counts.browser===base.counts.browser&&Object.isFrozen(result.publicDiagnostic.owner.counts));
+    assert.deepEqual(result.counts,base.counts);assert.ok(result.publicSequenceObserved&&!result.passed&&!result.privacyVerified);
   }
 });

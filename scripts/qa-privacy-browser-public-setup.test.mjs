@@ -261,3 +261,44 @@ test('PUBLIC WithInvalid setup preserved public shape carries four assertions wi
   need(cap.summary().counts.assertions===4&&old.summary().counts.assertions===3&&cap.summary().code==='OK'&&cap.summary().result==='INCOMPLETE_PRIVACY');
   need(cap.checkPublicOriginals()===true&&cap.summary().publicSequenceObserved&&!cap.summary().privacyVerified);
 });
+
+test('PUBLIC failure diagnostic retains first source stage and original owner summary method through closure',{timeout:3000},async()=>{
+  const f=invalidFixture();let replacements=0;
+  const observed={schema:1,scope:'OWN_PUBLIC_BROWSER_ONLY',code:'AUTH_MAIL_INVALID',cleanupCode:null,state:'CLOSED_PARTIAL',sequenceObserved:false,
+    filesCreating:false,browserCreating:false,browserObserved:false,browserJoined:false,filesJoined:false,closed:true,
+    captureSourceComplete:false,artifactsObserved:false,artifactSafe:false,registrations:0,counts:null,c3:'INCOMPLETE',passed:false,controlPassed:false};
+  f.dep.openOwner=()=>{
+    const owner={close:async()=>{},awaitClosed:async()=>{},summary:()=>observed,checkPublicOriginals:()=>false,
+      ready:Promise.resolve().then(()=>{owner.summary=()=>{replacements++;throw new Error('PRIVATE_CANARY');};throw new Error('PRIVATE_CANARY');})};
+    return owner;
+  };
+  const cap=f.open(),result=await cap.done;
+  need(result.code==='PRIVACY_PUBLIC_SETUP_FAILED'&&result.publicDiagnostic?.stage==='OWNER_READY','SOURCE_STAGE_NOT_RETAINED');
+  need(result.publicDiagnostic.owner.code==='AUTH_MAIL_INVALID'&&result.publicDiagnostic.owner.counts===null&&replacements===0,'ORIGINAL_SUMMARY_NOT_RETAINED');
+  need(result.closed&&!result.publicSequenceObserved&&!result.passed&&!result.privacyVerified&&result.c3==='INCOMPLETE');
+  need(!JSON.stringify(result).includes('PRIVATE_CANARY'));cap.checkPublicOriginals();
+  need(cap.summary().publicDiagnostic.stage==='OWNER_READY','LATE_CHECK_REPLACED_FIRST_FAILURE_STAGE');
+});
+test('PUBLIC stage diagnostic locates index rejection without manufacturing owner state',{timeout:3000},async()=>{
+  const f=invalidFixture(),reference=f.dep.applicationReference;
+  f.dep.applicationReference=(...args)=>({...reference(...args),check:async()=>false});
+  const result=await f.open().done;
+  need(result.publicDiagnostic?.stage==='INDEX_CHECK'&&result.publicDiagnostic.owner===null&&result.indexProbeObserved,'INDEX_FAILURE_NOT_LOCATED');
+  need(result.code==='PRIVACY_PUBLIC_SETUP_FAILED'&&result.counts===null&&!result.browserJoined&&!result.publicSequenceObserved);
+});
+test('PUBLIC diagnostic drops invalid original owner metadata without exporting it or reading diagnostic accessors',{timeout:3000},async()=>{
+  for(const mode of ['unknown','extra','accessor','coercion']){
+    const f=invalidFixture();let touched=0;
+    const observed={schema:1,scope:'OWN_PUBLIC_BROWSER_ONLY',code:'AUTH_MAIL_INVALID',cleanupCode:null,state:'CLOSED_PARTIAL',sequenceObserved:false,
+      filesCreating:false,browserCreating:false,browserObserved:false,browserJoined:false,filesJoined:false,closed:true,
+      captureSourceComplete:false,artifactsObserved:false,artifactSafe:false,registrations:0,counts:null,c3:'INCOMPLETE',passed:false,controlPassed:false};
+    if(mode==='unknown')observed.code='PRIVATE_CANARY';if(mode==='extra')observed.raw='PRIVATE_CANARY';
+    if(mode==='accessor')Object.defineProperty(observed,'cleanupCode',{get(){touched++;throw new Error('PRIVATE_CANARY');}});
+    if(mode==='coercion')observed.registrations={valueOf(){touched++;return 0;}};
+    f.dep.openOwner=()=>({close:async()=>{},awaitClosed:async()=>{},summary:()=>observed,checkPublicOriginals:()=>false,
+      get ready(){return Promise.reject(new Error('PRIVATE_CANARY'));}});
+    const result=await f.open().done;
+    need(result.code==='PRIVACY_PUBLIC_SETUP_FAILED'&&result.publicDiagnostic?.stage==='OWNER_READY'&&result.publicDiagnostic.owner===null);
+    need(touched===0&&!JSON.stringify(result).includes('PRIVATE_CANARY')&&!result.publicSequenceObserved);
+  }
+});

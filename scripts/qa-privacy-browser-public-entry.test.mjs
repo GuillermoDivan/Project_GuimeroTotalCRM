@@ -55,6 +55,22 @@ const terminal=f=>{const line=f.lines.find(value=>value.text.startsWith('CRM_QA_
   return line?privacyPublicEndWithInvalid(JSON.parse(line.text.slice('CRM_QA_PRIVACY_PUBLIC_END '.length))):null;};
 const start=f=>__runPrivacyBrowserPublicEntry(f.runtime,f.dep);
 
+test('PUBLIC entry transports validated optional setup diagnostic without treating it as sequence authority',{timeout:3000},async()=>{
+  const f=fixture();Object.assign(f.summary,{code:'PRIVACY_PUBLIC_SETUP_FAILED',result:'INCOMPLETE',counts:null,
+    publicDiagnostic:{schema:1,stage:'OWNER_READY',owner:null}});
+  await start(f);const outcome=terminal(f);
+  assert.ok(outcome.publicDiagnostic.stage==='OWNER_READY'&&outcome.publicDiagnostic.owner===null&&Object.isFrozen(outcome.publicDiagnostic));
+  assert.ok(outcome.code==='PRIVACY_PUBLIC_SETUP_FAILED'&&outcome.result==='INCOMPLETE'&&!outcome.publicSequenceObserved
+    &&!outcome.originalsVerified&&!outcome.passed&&!outcome.controlPassed&&!outcome.privacyVerified&&outcome.c3==='INCOMPLETE'&&f.runtime.exitCode===1);
+  assert.ok(f.events.indexOf('physicalSettlement')<f.events.indexOf('FDclose')&&f.events.indexOf('FDclose')<f.events.indexOf('END'));
+});
+test('PUBLIC entry rejects malformed optional diagnostic before END without forwarding raw values',{timeout:3000},async()=>{
+  const f=fixture();f.summary.publicDiagnostic={schema:1,stage:'PRIVATE_CANARY',owner:null};
+  await start(f);assert.ok(terminal(f)===null&&f.runtime.exitCode===1);
+  assert.ok(f.events.includes('physicalSettlement')&&f.events.includes('FDclose'));
+  assert.ok(!f.lines.some(line=>line.text.includes('PRIVATE_CANARY')));
+});
+
 // Genuine IPC queue/health algorithm; runtime, receipt, control reader and setup remain explicit fakes.
 function ipcFixture(delivery='validate',variant='valid'){
   const f=fixture(),validate=f.dep.validate,receiver=f.dep.receiver,create=f.dep.createSetup;let wire,reads=0,initialReads=0,peerStage=false;

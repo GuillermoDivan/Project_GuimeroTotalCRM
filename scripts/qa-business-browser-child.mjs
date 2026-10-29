@@ -168,12 +168,45 @@ export function privacyPublicBootstrap(value,expected){try{
 export function privacyPublicEnd(value){return projectPrivacyPublicEnd(value,false);}
 /** Source-fixed negative checkpoint projection. No JSON/IPC/env/CLI profile switch. */
 export function privacyPublicEndWithInvalid(value){return projectPrivacyPublicEnd(value,true);}
+const publicDiagnosticStages=Object.freeze(['BOOTSTRAP','PEER','CHANNEL_CREATE','CHANNEL_READY','AUTH_SESSION','APP_BUILD',
+  'INDEX_PROBE','INDEX_CHECK','OWNER_CREATE','OWNER_READY','OWNER_JOIN','OWNER_CHECK','APP_CLOSE','CHANNEL_END','COMPLETE','ORIGINALS_CHECK']);
+const publicOwnerCodes=Object.freeze(['OK','AUTH_MAIL_STOPPED','AUTH_MAIL_HTTP','AUTH_MAIL_STATUS','AUTH_MAIL_BROKER','AUTH_MAIL_REGISTRATION',
+  'AUTH_MAIL_DENIAL','AUTH_MAIL_MAIL','AUTH_MAIL_LINK','AUTH_MAIL_INVALID','AUTH_MAIL_DETACH','AUTH_MAIL_NEGATIVE_RESPONSE','AUTH_MAIL_NEGATIVE_UI',
+  'PRIVACY_PUBLIC_BRIDGE_REJECTED','PRIVACY_PUBLIC_OWNER_ADMISSION','PRIVACY_PUBLIC_OWNER_STOPPED','PRIVACY_PUBLIC_OWNER_FAILED',
+  'PRIVACY_PUBLIC_OWNER_CLOSE','PRIVACY_PUBLIC_OWNER_CLOSE_TIMEOUT','PRIVACY_PUBLIC_OWNER_SOURCE','PRIVACY_PUBLIC_OWNER_ARTIFACTS','PRIVACY_PUBLIC_OWNER_FILES']);
+const publicOwnerFlags=Object.freeze(['filesCreating','browserCreating','browserObserved','browserJoined','filesJoined','closed',
+  'captureSourceComplete','artifactsObserved','artifactSafe']);
+const publicOwnerFields=Object.freeze(['code','cleanupCode','state',...publicOwnerFlags,'registrations','counts']);
+function publicOwnerDiagnostic(value){
+  const s=setupData(value,publicOwnerFields);
+  if(!publicOwnerCodes.includes(s.code)||![null,'PRIVACY_PUBLIC_OWNER_CLOSE','PRIVACY_PUBLIC_OWNER_ARTIFACTS'].includes(s.cleanupCode)
+    ||!['OPENING_OR_RUNNING','CLOSING','CLOSED_PARTIAL'].includes(s.state)||!publicOwnerFlags.every(key=>typeof s[key]==='boolean')
+    ||!Number.isInteger(s.registrations)||s.registrations<0||s.registrations>4)throw new Error();
+  if(s.counts!==null){const c=setupData(s.counts,['browser','options','responses','assertions','auxiliary']);
+    if(c.auxiliary!==null||!['browser','options','responses','assertions'].every(key=>Number.isInteger(c[key])&&c[key]>=0&&c[key]<=(key==='assertions'?4:100)))throw new Error();
+    s.counts=Object.freeze(c);}
+  return Object.freeze(s);
+}
+/** Original owner data only: exact source shape, descriptors, finite values; never an error object or a summary dump. */
+export function projectPrivacyPublicOwnerDiagnostic(value){try{
+  const s=setupData(value,['schema','scope','sequenceObserved','c3','passed','controlPassed',...publicOwnerFields]);
+  if(s.schema!==1||s.scope!=='OWN_PUBLIC_BROWSER_ONLY'||typeof s.sequenceObserved!=='boolean'||s.c3!=='INCOMPLETE'||s.passed!==false||s.controlPassed!==false)throw new Error();
+  const selected={};for(const key of publicOwnerFields)selected[key]=s[key];return publicOwnerDiagnostic(selected);
+}catch{throw new Error('PRIVACY_PUBLIC_MESSAGE');}}
+/** Optional diagnostic metadata is NOT sequence, ownership, closure or acceptance authority. */
+export function projectPrivacyPublicDiagnostic(value){try{
+  const s=setupData(value,['schema','stage','owner']);
+  if(s.schema!==1||!publicDiagnosticStages.includes(s.stage))throw new Error();
+  if(s.owner!==null)s.owner=publicOwnerDiagnostic(s.owner);return Object.freeze(s);
+}catch{throw new Error('PRIVACY_PUBLIC_MESSAGE');}}
 function projectPrivacyPublicEnd(value,withInvalid){try{
   const requiredAssertions=withInvalid?4:3,minTraffic=withInvalid?5:4;
   const flags=['passed','controlPassed','privacyVerified','sequenceObserved','publicSequenceObserved','indexProbeObserved',
     'appJoined','browserJoined','channelJoined','closed','appCreating','channelCreating','ownerCreating','channelEof','channelFinished',
     'originalsVerified','fdClosed'];
-  const s=setupData(value,['schema','scope','caseId','stage','result','code','c3','standbyProbes','counts','helperJavaHttp',...flags]);
+  const hasDiagnostic=!!value&&typeof value==='object'&&!types.isProxy(value)&&Object.hasOwn(value,'publicDiagnostic');
+  const s=setupData(value,['schema','scope','caseId','stage','result','code','c3','standbyProbes','counts','helperJavaHttp',...flags,...(hasDiagnostic?['publicDiagnostic']:[])]);
+  if(hasDiagnostic)s.publicDiagnostic=projectPrivacyPublicDiagnostic(s.publicDiagnostic);
   if(s.schema!==1||s.scope!=='OWNED_PUBLIC_AUTH_MAIL_PARTIAL'||s.caseId!=='AUTH_MAIL'||s.stage!=='PUBLIC_AUTH_MAIL'
     ||s.c3!=='INCOMPLETE'||s.passed!==false||s.controlPassed!==false||s.privacyVerified!==false
     ||!flags.every(key=>typeof s[key]==='boolean')||s.helperJavaHttp!==null
