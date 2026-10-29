@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, openPrivacyPublicChannel, openPrivacyPublicChannelWithInvalid, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles, __privacyApplicationTree } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, openPrivacyPublicChannel, openPrivacyPublicChannelWithInvalid, openPrivacyAdminChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles, __privacyApplicationTree } from './qa-privacy-browser-e2b-worker.mjs';
 import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
 import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, symlink, open, copyFile } from 'node:fs/promises';
@@ -208,10 +208,14 @@ const channelRejected = async work => { let error; try { await work(); } catch (
   assert.ok(fixed(error, 'PRIVACY_BROWSER_CHANNEL_INVALID'), 'CHANNEL_FAILURE_NOT_FIXED'); };
 async function withPeer(mode, action) {
   const peers = new Set(), closed = new Set(), joins = [], jobs = [], registered = deferred();
-  const stats = { registrations: 0, terminals: 0, auth: 0, listenerClosed: false, registered: registered.promise,connections:0,actionFrames:[] };
+  const stats = { registrations: 0, terminals: 0, auth: 0, listenerClosed: false, registered: registered.promise,connections:0,actionFrames:[],registrationFrames:[] };
   const server = net.createServer({ allowHalfOpen: true }, peer => {
     peers.add(peer);stats.connections++;joins.push(new Promise(resolve => peer.once('close', () => { closed.add(peer); resolve(); })));
-    peer.on('error', () => {}); peer.on('end', () => { if (!['no-terminal-eof','setup-no-eof','public-invalid-no-eof'].includes(mode) && !peer.writableEnded) peer.end(); });
+    peer.on('error', () => {}); peer.on('end', () => {
+      if(mode==='admin-held-eof'){stats.releaseEof=()=>peer.end();return;}
+      if(mode==='admin-extra-eof'){peer.end(packet({schema:1,ok:true}));return;}
+      if (!['no-terminal-eof','setup-no-eof','public-invalid-no-eof','admin-no-eof'].includes(mode) && !peer.writableEnded) peer.end();
+    });
     if (mode === 'reset') { peer.destroy(); return; }
     const frames = privateFrames(peer), counts = Object.fromEntries(keys.map(key => [key, 0]));
     jobs.push((async () => {
@@ -219,7 +223,7 @@ async function withPeer(mode, action) {
         const request = await frames.next(500);
         assert.ok(Object.keys(binding()).every(key => request[key] === binding()[key]), 'NODE_PEER_BINDING_MISMATCH');
         if (Object.keys(request).length === 5) { stats.auth++;
-          if(mode==='public-partial'){
+          if(mode==='public-partial'||mode==='admin-partial-auth'){
             const bytes=packet({schema:1,ok:true});peer.write(bytes.subarray(0,2));
             stats.completeAuth=()=>peer.write(bytes.subarray(2));stats.partialAuth=true;continue;
           }
@@ -228,13 +232,17 @@ async function withPeer(mode, action) {
             if(mode==='setup-partial')peer.write(Buffer.from([0,0]));
             return; // Explicit Node peer emulating PF01, NOT a Java fixture or E2-B.
           }
-          await frames.send({ schema: 1, ok: true }); continue;
+          await frames.send({ schema: 1, ok: true });
+          if(['admin-no-eof','admin-held-eof','admin-extra-eof'].includes(mode))return;
+          continue;
         }
         if (request.op === 'register-known') {
-          stats.registrations++; registered.resolve(); counts[request.kind]++;
+          stats.registrations++;stats.registrationFrames.push({seq:request.seq,kind:request.kind,phase:request.phase}); registered.resolve(); counts[request.kind]++;
           if (mode === 'unexpected-eof') { peer.end(); return; }
           if (mode === 'no-register-ack') continue;
           if (mode === 'oversize') { peer.write(Buffer.from([0,0,16,1])); continue; }
+          if (mode === 'bad-utf8') { peer.write(Buffer.from([0,0,0,1,255])); continue; }
+          if (mode === 'source-overflow') { peer.write(Buffer.alloc(8193)); continue; }
           const ack = { schema: 1, ok: true, seq: request.seq, kind: request.kind, counts: { ...counts } };
           if (mode === 'bad-count') ack.counts[request.kind]++;
           const bytes = packet(ack);
@@ -252,6 +260,14 @@ async function withPeer(mode, action) {
             const bytes=packet(ack);peer.write(bytes.subarray(0,2));stats.partialAction=true;stats.completeAction=()=>peer.write(bytes.subarray(2));continue;
           }
           await frames.send(ack);if(mode==='public-invalid-no-eof')return;continue;
+        }
+        if(mode.startsWith('admin-')&&request.op==='admin-auth-mail'){
+          stats.actions=(stats.actions??0)+1;stats.actionFrames.push({seq:request.seq,action:request.action});
+          const ack={schema:1,ok:true,seq:request.seq,action:request.action};
+          if(mode==='admin-partial-action'){
+            const bytes=packet(ack);peer.write(bytes.subarray(0,2));stats.partialAction=true;stats.completeAction=()=>peer.write(bytes.subarray(2));continue;
+          }
+          await frames.send(ack);continue;
         }
         assert.ok(request.op === 'browser-closed' && Object.keys(request).length === 7, 'NODE_PEER_UNCLOSED_TERMINAL'); stats.terminals++;
         if (mode === 'no-terminal-ack') continue;
@@ -421,6 +437,181 @@ test('PUBLIC WithInvalid forbids browser-closed finish and missing peer EOF cann
     await channelRejected(()=>cap.endIncomplete());await cap.awaitClosed();const state=cap.summary();
     assert.ok(state.socketClosed&&!state.peerEnded&&!state.source.ended&&!state.complete&&!state.terminalAck&&stats.terminals===0);
   });
+});
+
+const adminChannelActions=['inputs-complete','pending','mail','cooldown-unchanged','advance-resend-cooldown','replacement-mail','old-token-unchanged','confirmed','idempotent'];
+const adminChannelAction=(seq,extra={})=>({...binding(),op:'admin-auth-mail',caseId:'AUTH_MAIL',source:'ADMIN',seq,action:adminChannelActions[seq-1],...extra});
+const adminChannelRegister=extra=>({...binding(),op:'register-known',caseId:'AUTH_MAIL',phase:'TOKENS',seq:1,kind:'VERIFICATION',value:'admin-channel-fixture-verification',...extra});
+async function channelObserved(condition){const deadline=performance.now()+1000;while(!condition()){
+  assert.ok(performance.now()<deadline,'ADMIN_CHANNEL_FINITE_OBSERVATION');await new Promise(resolve=>setImmediate(resolve));}}
+
+// Genuine Node TCP/privateFrames/Remember below; Java/backend/browser/CONTROL ownership gates are FAKE adapters.
+test('ADMIN channel seventeen dispatches use genuine Remember eight registrations nine fixed actions and no terminal PASS',{timeout:5000},async()=>{
+  let retained;await withPeer('admin-normal',async({open,stats})=>{
+    let joined=false,checks=0;const cap=open({afterBrowserClosed:async()=>{checks++;return joined;}},openPrivacyAdminChannel);retained={cap,stats};
+    assert.ok(JSON.stringify(cap)==='{}'&&!cap.summary().attempted);await cap.ready;const wire=cap.wire(),capture=new PrivacyBrowserCapture();
+    await wire.send(binding());await wire.next(5000);
+    const remember=createPrivacyBrowserRemember({wire,capture,binding:binding(),flow:'AUTH_MAIL'});
+    const action=async seq=>{await wire.send(adminChannelAction(seq));const ack=await wire.next(5000);assert.ok(ack.seq===seq&&ack.action===adminChannelActions[seq-1],'ADMIN_FAKE_ACTION_ACK');};
+    await remember.remember('email',values.email);await remember.remember('password',values.password);
+    await remember.remember('email','created-admin-channel@example.invalid');await remember.remember('password','Created-admin-channel-password!');
+    await action(1);remember.expectTokens();await remember.remember('access',values.access);await remember.remember('refresh',values.refresh);
+    await action(2);await action(3);await remember.remember('verification',values.verification);
+    await action(4);await action(5);await action(6);await remember.remember('verification','replacement-admin-channel-verification');
+    await action(7);await action(8);await action(9);
+    assert.ok(stats.auth===1&&stats.registrations===8&&stats.actions===9&&stats.terminals===0,'ADMIN_ONE_AUTH_SEVENTEEN_DISPATCHES');
+    assert.ok(stats.registrationFrames.map(f=>f.seq).join()==='1,2,3,4,5,6,7,8'
+      &&stats.registrationFrames.map(f=>f.kind).join()==='EMAIL,PASSWORD,EMAIL,PASSWORD,ACCESS,REFRESH,VERIFICATION,VERIFICATION'
+      &&stats.registrationFrames.map(f=>f.phase).join()==='INPUTS,INPUTS,INPUTS,INPUTS,TOKENS,TOKENS,TOKENS,TOKENS','ADMIN_BROKER_PREFIX_FRAME_SHAPE');
+    assert.ok(stats.actionFrames.every((f,i)=>f.seq===i+1&&f.action===adminChannelActions[i])&&checks===0,'ADMIN_EXACT_ACTION_MAP');
+    assert.ok(capture.secretSummary().counts.body===0&&capture.secretSummary().values===8&&!capture.secretSummary().sealed
+      &&remember.status().seq===8&&!remember.status().complete,'ADMIN_NO_BODY_OR_SIX_KIND_SEAL');
+    joined=true;await cap.endIncomplete();await cap.awaitClosed();const s=cap.summary();
+    assert.ok(checks===1&&s.socketClosed&&s.peerEnded&&s.writeFinished&&s.source.ended&&!s.source.failed&&!s.source.queuedCount
+      &&!s.source.bufferedBytes&&!s.source.pendingRead&&!s.terminalAck&&!s.complete&&s.phase==='CLOSED_INCOMPLETE','ADMIN_ORIGINAL_FIN_EOF_CLOSE_NOT_AUTHORITY');
+  });assert.ok(retained.stats.listenerClosed&&retained.cap.summary().socketClosed,'ADMIN_LISTENER_AND_PEER_JOINED');
+});
+test('ADMIN channel exact action10 grammar rejects source op literal seq case binding and extra fields before ingestion',{timeout:5000},async()=>{
+  for(const extra of [{source:'PUBLIC'},{op:'public-auth-mail'},{caseId:'SESSION'},{seq:0},{seq:10},{seq:1.5},{seq:'1'},{seq:2},
+    {action:'inputsComplete'},{action:'invalid-unchanged'},{action:'foreign'},{phase:'TOKENS'},{extra:true},{nonce:'f'.repeat(43)}]){
+    await withPeer('admin-normal',async({open,stats})=>{const cap=open({},openPrivacyAdminChannel);await cap.ready;
+      await channelRejected(()=>cap.wire().send(adminChannelAction(1,extra)));await cap.awaitClosed();
+      assert.ok(!stats.actions&&stats.auth===0&&stats.registrations===0&&stats.terminals===0&&!cap.summary().complete,'ADMIN_MALFORMED_FRAME_NO_IO');});
+  }
+});
+test('ADMIN channel source factory is isolated from PUBLIC positive negative generic and build milestone grammars',{timeout:5000},async()=>{
+  for(const factory of [openPrivacyPublicChannel,openPrivacyPublicChannelWithInvalid,openPrivacyBrowserChannel,openPrivacyBuildInputChannel])
+    await withPeer('admin-normal',async({open,stats})=>{const cap=open({},factory);await cap.ready;
+      await channelRejected(()=>cap.wire().send(adminChannelAction(1)));assert.ok(!stats.actions&&stats.auth===0&&stats.terminals===0,'NO_LEGACY_ADMIN_EXPANSION');});
+  for(const frame of [publicAction(1,'pending'),publicAction(3,'invalid-unchanged'),{...binding(),op:'inputs-complete',caseId:'AUTH_MAIL'},
+    {...binding(),op:'browser-closed',caseId:'AUTH_MAIL'}])await withPeer('admin-normal',async({open,stats})=>{
+    const cap=open({},openPrivacyAdminChannel);await cap.ready;await channelRejected(()=>cap.wire().send(frame));await cap.awaitClosed();
+    assert.ok(!stats.actions&&stats.terminals===0&&stats.auth===0,'NO_ADMIN_BORROWED_PROFILE');});
+});
+test('ADMIN channel factory rejects profile selectors foreign origins flows getters and Proxy without connection effects',async()=>{
+  let effects=0,reads=0;const dependencies={createConnection(){effects++;throw new Error('ADMIN_UNEXPECTED_CONNECTION');}};
+  const base=channelOptions(),getter={...base};Object.defineProperty(getter,'admitPeer',{get(){reads++;throw new Error('ADMIN_UNEXPECTED_GETTER');}});
+  for(const options of [getter,Object.create(base),new Proxy(base,{ownKeys(){reads++;throw new Error('ADMIN_UNEXPECTED_PROXY');}}),
+    ...[{profile:'ADMIN'},{adminProfile:true},{source:'ADMIN'},{publicProfile:true},{origin:'http://127.0.0.1:45123'},
+      {flow:'SESSION'},{flow:'CONTACT_LIMIT'},{admitPeer:true},{observationMs:0},{observationMs:5001},{port:8080},{port:4200},{port:65536}].map(extra=>({...base,...extra}))])
+    assert.throws(()=>openPrivacyAdminChannel(options,dependencies),error=>fixed(error,'PRIVACY_BROWSER_CHANNEL_ADMISSION'));
+  assert.ok(effects===0&&reads===0,'ADMIN_CLOSED_OPTIONS_BEFORE_EFFECTS');
+});
+test('ADMIN channel register11 preserves six-kind seq256 grammar and exact JSON4096 limit without broadening frames',{timeout:5000},async()=>{
+  await withPeer('admin-normal',async({open,stats})=>{const cap=open({},openPrivacyAdminChannel);await cap.ready;const wire=cap.wire();
+    const base=adminChannelRegister({seq:256,value:''}),length=4096-Buffer.byteLength(JSON.stringify(base));
+    await wire.send({...base,value:'x'.repeat(length)});await wire.next(5000);assert.ok(stats.registrations===1,'ADMIN_JSON4096_ACCEPTED');
+    await channelRejected(()=>wire.send({...base,value:'x'.repeat(length+1)}));await cap.awaitClosed();assert.ok(stats.registrations===1,'ADMIN_JSON4097_BEFORE_INGESTION');
+  });
+  for(const extra of [{seq:257},{seq:'1'},{phase:'UNKNOWN'},{caseId:'SESSION'},{kind:'UNKNOWN'},{value:'short'},
+    {value:'\\'.repeat(2000)},{value:'\ud800'.repeat(8)},{source:'ADMIN'},{action:'pending'},{extra:true}])await withPeer('admin-normal',async({open,stats})=>{
+    const cap=open({},openPrivacyAdminChannel);await cap.ready;await channelRejected(()=>cap.wire().send(adminChannelRegister(extra)));await cap.awaitClosed();
+    assert.ok(stats.registrations===0&&stats.terminals===0,'ADMIN_REGISTER_CLOSED_BEFORE_IO');});
+});
+test('ADMIN channel partial AUTH and action ACK prefixes stay on the original framer healthy before next',{timeout:5000},async()=>{
+  for(const mode of ['admin-partial-auth','admin-partial-action'])await withPeer(mode,async({open,stats})=>{
+    const cap=open({},openPrivacyAdminChannel);await cap.ready;const wire=cap.wire();
+    await wire.send(mode==='admin-partial-auth'?binding():adminChannelAction(7));
+    await channelObserved(()=>mode==='admin-partial-auth'?stats.partialAuth:stats.partialAction);await publicPartialObserved(cap);
+    assert.ok(wire.healthy()&&cap.summary().source.bufferedBytes===2&&cap.summary().transactionPending,'ADMIN_PARTIAL_NOT_FALSE_SOURCE_ERROR');
+    const incoming=wire.next(5000);(mode==='admin-partial-auth'?stats.completeAuth:stats.completeAction)();await incoming;
+    await cap.endIncomplete();await cap.awaitClosed();assert.ok(cap.summary().source.ended&&!cap.summary().source.failed&&!cap.summary().complete,'ADMIN_PARTIAL_REAL_EOF');
+  });
+});
+test('ADMIN channel same peer admission gates deny before and after connect send next and exact next budget',{timeout:5000},async()=>{
+  for(const stage of ['connect-before','connect-after','send-before','send-after','next-before','next-after','next-budget']){
+    let gates=0;const at={'connect-before':1,'connect-after':2,'send-before':3,'send-after':4,'next-before':5,'next-after':6}[stage];
+    await withPeer('admin-normal',async({open,stats})=>{const cap=open({admitPeer:async()=>++gates!==at},openPrivacyAdminChannel);
+      if(stage.startsWith('connect-')){await channelRejected(()=>cap.ready);await cap.awaitClosed();
+        if(stage==='connect-before')assert.ok(!cap.summary().attempted&&stats.connections===0,'ADMIN_ZERO_EFFECT_DENIAL');return;}
+      await cap.ready;const wire=cap.wire();
+      if(stage.startsWith('send-'))await channelRejected(()=>wire.send(binding()));
+      else{await wire.send(binding());await channelRejected(()=>wire.next(stage==='next-budget'?1:5000));}
+      await cap.awaitClosed();assert.ok(!cap.summary().terminalAck&&!cap.summary().complete&&stats.terminals===0,'ADMIN_NO_LATE_ADMISSION');
+    });
+  }
+  for(const at of [3,4,5])await withPeer('admin-normal',async({open,stats})=>{let gates=0;
+    const cap=open({admitPeer:async()=>++gates!==at},openPrivacyAdminChannel);await cap.ready;
+    await channelRejected(()=>cap.endIncomplete());await cap.awaitClosed();
+    assert.ok(!cap.summary().complete&&!cap.summary().terminalAck&&stats.terminals===0,'ADMIN_END_CONTROL_GATES_BEFORE_AND_AFTER_EOF');
+    if(at===5)assert.ok(cap.summary().peerEnded&&cap.summary().writeFinished&&cap.summary().socketClosed,'ADMIN_LATE_STOP_NOT_FAKE_PHYSICAL_CLOSURE');
+  });
+});
+test('ADMIN channel optimistic delayed post IO gate cannot accept stale send or ACK after original close',{timeout:5000},async()=>{
+  for(const boundary of [4,6])await withPeer('admin-normal',async({open})=>{
+    let gates=0;const reached=deferred(),release=deferred();const cap=open({admitPeer:async()=>{
+      if(++gates===boundary){reached.resolve();await release.promise;}return true;}},openPrivacyAdminChannel);
+    await cap.ready;const wire=cap.wire();if(boundary===6)await wire.send(binding());
+    const pending=boundary===4?wire.send(binding()):wire.next(5000),observed=channelRejected(()=>pending);await reached.promise;
+    await cap.close();release.resolve();await observed;await cap.awaitClosed();
+    assert.ok(cap.summary().socketClosed&&!cap.summary().complete&&!cap.summary().terminalAck,'ADMIN_POST_AWAIT_STATE_CURRENT');
+  });
+});
+test('ADMIN channel generic finish is forbidden and incomplete FIN waits its retained caller closure gate',{timeout:5000},async()=>{
+  await withPeer('admin-normal',async({open,stats})=>{const cap=open({},openPrivacyAdminChannel);await cap.ready;
+    await channelRejected(()=>cap.finish());await cap.awaitClosed();assert.ok(stats.terminals===0&&!cap.summary().terminalAck,'ADMIN_NO_BROWSER_CLOSED_TERMINAL');});
+  await withPeer('admin-normal',async({open,stats,client})=>{let checks=0;const release=deferred(),reached=deferred();
+    const cap=open({afterBrowserClosed:async()=>{checks++;reached.resolve();return release.promise;}},openPrivacyAdminChannel);await cap.ready;
+    let done=false;const work=cap.endIncomplete().then(()=>{done=true;});await reached.promise;
+    assert.ok(!done&&!client().writableEnded&&checks===1,'ADMIN_NO_FIN_BEFORE_CALLER_JOIN');release.resolve(true);await work;await cap.awaitClosed();
+    assert.ok(done&&cap.summary().peerEnded&&stats.terminals===0&&!cap.summary().complete,'ADMIN_JOIN_NOT_GLOBAL_PASS');
+  });
+  await withPeer('admin-normal',async({open,client})=>{const cap=open({afterBrowserClosed:async()=>false},openPrivacyAdminChannel);await cap.ready;
+    await channelRejected(()=>cap.endIncomplete());await cap.awaitClosed();assert.ok(client().destroyed&&!cap.summary().terminalAck,'ADMIN_CALLER_DENIAL_CANNOT_FINISH');});
+  await withPeer('admin-normal',async({open,stats})=>{const reached=deferred(),release=deferred();
+    const cap=open({afterBrowserClosed:async()=>{reached.resolve();return release.promise;}},openPrivacyAdminChannel);await cap.ready;const wire=cap.wire();
+    const work=cap.endIncomplete(),observed=channelRejected(()=>work);await reached.promise;
+    assert.ok(cap.summary().phase==='PREPARING_INCOMPLETE','ADMIN_END_SEALS_BEFORE_FIRST_AWAIT');
+    await channelRejected(()=>wire.send(binding()));release.resolve(true);await observed;await cap.awaitClosed();
+    assert.ok(stats.auth===0&&stats.terminals===0&&!cap.summary().complete,'ADMIN_NO_IO_DURING_CALLER_JOIN');
+  });
+});
+test('ADMIN channel incomplete END joins both native FINs original source EOF and close rather than write finish alone',{timeout:5000},async()=>{
+  await withPeer('admin-held-eof',async({open,stats})=>{const cap=open({observationMs:1000},openPrivacyAdminChannel);await cap.ready;
+    const wire=cap.wire();await wire.send(binding());await wire.next(5000);let done=false;
+    const first=cap.endIncomplete();assert.ok(first===cap.endIncomplete(),'ADMIN_SINGLE_EOF_WORK');const waiting=first.then(()=>{done=true;});
+    await channelObserved(()=>stats.releaseEof&&cap.summary().writeFinished);
+    assert.ok(!done&&!cap.summary().peerEnded&&!cap.summary().socketClosed&&!cap.summary().source.ended,'ADMIN_WRITE_FINISH_NOT_EOF');
+    stats.releaseEof();await waiting;await cap.awaitClosed();assert.ok(done&&cap.summary().peerEnded&&cap.summary().socketClosed&&cap.summary().source.ended&&!cap.summary().terminalAck);
+  });
+});
+test('ADMIN channel pending transaction or retained partial prefix cannot be cleared by incomplete END',{timeout:5000},async()=>{
+  for(const mode of ['admin-normal','admin-partial-auth'])await withPeer(mode,async({open,stats})=>{
+    const cap=open({},openPrivacyAdminChannel);await cap.ready;const wire=cap.wire();await wire.send(binding());
+    if(mode==='admin-partial-auth'){await channelObserved(()=>stats.partialAuth);await publicPartialObserved(cap);}
+    await channelRejected(()=>cap.endIncomplete());await cap.awaitClosed();
+    assert.ok(!cap.summary().complete&&!cap.summary().terminalAck&&stats.terminals===0,'ADMIN_PENDING_NOT_END_SUCCESS');
+  });
+});
+test('ADMIN channel duplicate oversized and trailing partial ACK retain bounded failed original source not privacy success',{timeout:5000},async()=>{
+  for(const mode of ['duplicate-register','oversize','bad-utf8','source-overflow','trailing-partial','unexpected-eof'])await withPeer(mode,async({open,stats})=>{
+    const cap=open({},openPrivacyAdminChannel);await cap.ready;const wire=cap.wire();await wire.send(adminChannelRegister());
+    try{await wire.next(5000);}catch(error){assert.ok(fixed(error,'PRIVACY_BROWSER_CHANNEL_INVALID'),'ADMIN_FRAMER_FIXED_ERROR');}
+    await cap.close();await cap.awaitClosed();const s=cap.summary();
+    assert.ok(s.code!=='OK'&&!s.complete&&!s.terminalAck&&s.source.queuedCount<=2&&s.source.bufferedBytes<=8192
+      &&stats.registrations===1&&stats.terminals===0,'ADMIN_ORIGINAL_SOURCE_STICKY_BOUNDED');
+  });
+});
+test('ADMIN channel missing peer EOF and unreturned socket factory preserve UNKNOWN rather than fabricate native closure',{timeout:5000},async()=>{
+  await withPeer('admin-no-eof',async({open})=>{const cap=open({},openPrivacyAdminChannel);await cap.ready;const wire=cap.wire();
+    await wire.send(binding());await wire.next(5000);await channelRejected(()=>cap.endIncomplete());await cap.awaitClosed();const s=cap.summary();
+    assert.ok(s.socketClosed&&!s.peerEnded&&!s.source.ended&&!s.complete&&!s.terminalAck,'ADMIN_MISSING_FIN_NOT_EOF');});
+  let effects=0;const cap=openPrivacyAdminChannel(channelOptions(),{createConnection(){effects++;throw new Error('ADMIN_FAKE_UNRETURNED_FACTORY');}});
+  await channelRejected(()=>cap.ready);await cap.close();assert.ok(effects===1&&cap.summary().creationUnknown&&cap.summary().pending
+    &&!cap.summary().socketClosed&&!cap.summary().peerEnded&&!cap.summary().complete,'ADMIN_UNRETURNED_STAYS_UNKNOWN');
+});
+test('ADMIN channel extra EOF data postclose operations extra method args and late errors never mint a terminal ACK',{timeout:5000},async()=>{
+  await withPeer('admin-extra-eof',async({open})=>{const cap=open({},openPrivacyAdminChannel);await cap.ready;const wire=cap.wire();
+    await wire.send(binding());await wire.next(5000);await channelRejected(()=>cap.endIncomplete());await cap.awaitClosed();
+    assert.ok(!cap.summary().complete&&!cap.summary().terminalAck&&cap.summary().source.queuedCount===1,'ADMIN_EOF_EXTRA_NOT_CLEAN_SOURCE');});
+  for(const method of ['send','next','end'])await withPeer('admin-normal',async({open,stats})=>{const cap=open({},openPrivacyAdminChannel);await cap.ready;const wire=cap.wire();
+    if(method==='send')await channelRejected(()=>wire.send(binding(),'extra'));
+    else if(method==='next'){await wire.send(binding());await channelRejected(()=>wire.next(5000,'extra'));}
+    else await channelRejected(()=>cap.endIncomplete('extra'));
+    await cap.awaitClosed();assert.ok(stats.terminals===0&&!cap.summary().complete,'ADMIN_EXTRA_ARGUMENTS_CLOSED');});
+  await withPeer('admin-normal',async({open,client})=>{const cap=open({},openPrivacyAdminChannel);await cap.ready;const wire=cap.wire();
+    await cap.endIncomplete();await cap.awaitClosed();await channelRejected(()=>wire.send(binding()));await channelRejected(()=>wire.next(5000));
+    client().emit('error',new Error('ADMIN_FAKE_LATE_ERROR'));assert.ok(cap.summary().hadError&&!cap.summary().complete&&!cap.summary().terminalAck,'ADMIN_NO_REOPEN_OR_LATE_PROMOTION');});
 });
 
 test('A5 privateFrames snapshot exposes actual queue buffer EOF and pending read without changing legacy healthy semantics', async () => {

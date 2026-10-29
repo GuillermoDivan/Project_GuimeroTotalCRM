@@ -207,15 +207,21 @@ export function openPrivacyPublicChannel(options, dependencies = {}) {
 export function openPrivacyPublicChannelWithInvalid(options, dependencies = {}) {
   return openPrivacyBrowserChannelInternal(options,dependencies,false,true,true);
 }
-function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, publicProfile=false, publicWithInvalid=false) {
+/** ADMIN-only preparation. Same retained socket/framer; no runtime selection or ownership from peer metadata. */
+export function openPrivacyAdminChannel(options, dependencies = {}) {
+  return openPrivacyBrowserChannelInternal(options,dependencies,false,false,false,true);
+}
+function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, publicProfile=false, publicWithInvalid=false, adminProfile=false) {
   const publicActions=publicWithInvalid?['pending','mail','invalid-unchanged','confirmed','idempotent']:['pending','mail','confirmed','idempotent'];
+  const adminActions=['inputs-complete','pending','mail','cooldown-unchanged','advance-resend-cooldown','replacement-mail','old-token-unchanged','confirmed','idempotent'];
+  const guardedProfile=publicProfile||adminProfile;
   let cfg, binding, createConnection;
   try {
     cfg = data(options, ['binding','flow','port','admitPeer','afterBrowserClosed','observationMs'], ['binding','flow','port','admitPeer','afterBrowserClosed']);
     binding = projectBinding(cfg.binding);
     const dep = data(dependencies, ['createConnection'], []); createConnection = dep.createConnection ?? (options => net.createConnection(options));
     if (!['AUTH_MAIL','SESSION','CONTACT_LIMIT'].includes(cfg.flow) || buildInputs&&cfg.flow!=='AUTH_MAIL' || typeof cfg.admitPeer !== 'function' || typeof cfg.afterBrowserClosed !== 'function'
-      || publicProfile&&cfg.flow!=='AUTH_MAIL' || !Number.isInteger(cfg.port) || cfg.port < 1024 || cfg.port > 65535 || [8080,4200].includes(cfg.port) || typeof createConnection !== 'function') throw new Error();
+      || guardedProfile&&cfg.flow!=='AUTH_MAIL' || !Number.isInteger(cfg.port) || cfg.port < 1024 || cfg.port > 65535 || [8080,4200].includes(cfg.port) || typeof createConnection !== 'function') throw new Error();
     cfg.observationMs ??= 5000;
     if (!Number.isInteger(cfg.observationMs) || cfg.observationMs < 1 || cfg.observationMs > 5000) throw new Error();
   } catch { throw invalid('PRIVACY_BROWSER_CHANNEL_ADMISSION'); }
@@ -262,7 +268,7 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, p
   const healthy = () => {
     const s = source();
     const ok = code === 'OK' && connected && !!s && !s.failed && s.queuedCount <= (transaction ? 1 : 0)
-      && (!s.bufferedBytes || reading || (buildInputs||publicProfile)&&transaction) && (!s.ended || terminalAck || phase === 'FINISHING' && terminalFrame)
+      && (!s.bufferedBytes || reading || (buildInputs||guardedProfile)&&transaction) && (!s.ended || terminalAck || phase === 'FINISHING' && terminalFrame)
       && (!socketClosed || terminalAck || phase === 'FINISHING' && terminalFrame);
     if (!ok && code === 'OK' && phase !== 'CONNECTING') stopOnFailure('SOURCE'); return ok;
   };
@@ -288,17 +294,19 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, p
   });
   void ready.catch(() => {});
   const facade = Object.freeze({
-    send: async frame => {
+    send: async (frame,...extra) => {
       try {
-        if(publicProfile)need(await cfg.admitPeer()===true);
+        if(adminProfile)need(extra.length===0);
+        if(guardedProfile)need(await cfg.admitPeer()===true);
         need(phase === 'OPEN' && !transaction && healthy());
         const names = ['run','resource','operation','session','nonce'];
-        const projected = data(frame, names.concat(['op','caseId','phase','seq','kind','value',...(publicProfile?['source','action']:[])]), names);
+        const projected = data(frame, names.concat(['op','caseId','phase','seq','kind','value',...(guardedProfile?['source','action']:[])]), names);
         need(names.every(key => projected[key] === binding[key]));
-        if (publicProfile&&Object.keys(projected).length===10) {
-          need(projected.op==='public-auth-mail'&&projected.caseId==='AUTH_MAIL'&&projected.source==='PUBLIC'
-            && Number.isInteger(projected.seq)&&projected.seq>=1&&projected.seq<=publicActions.length
-            && projected.action===publicActions[projected.seq-1]);
+        if (guardedProfile&&Object.keys(projected).length===10) {
+          const actions=adminProfile?adminActions:publicActions;
+          need(projected.op===(adminProfile?'admin-auth-mail':'public-auth-mail')&&projected.caseId==='AUTH_MAIL'&&projected.source===(adminProfile?'ADMIN':'PUBLIC')
+            && Number.isInteger(projected.seq)&&projected.seq>=1&&projected.seq<=actions.length
+            && projected.action===actions[projected.seq-1]);
         } else if (buildInputs&&Object.keys(projected).length===7) {
           need(projected.op==='inputs-complete'&&projected.caseId==='AUTH_MAIL');
         } else if (Object.keys(projected).length !== 5) {
@@ -310,20 +318,22 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, p
         need(2 + Object.keys(projected).length - 1 + Object.entries(projected).reduce((sum, [key, value]) => sum + stringBytes(key) + 1
           + (typeof value === 'string' ? stringBytes(value) : String(value).length), 0) <= 4096);
         transaction = true; await frames.send(Object.freeze(projected)); need(code === 'OK');
-        if(publicProfile)need(await cfg.admitPeer()===true);
+        if(guardedProfile)need(await cfg.admitPeer()===true);
+        if(adminProfile)need(phase==='OPEN'&&transaction&&healthy());
       }
       catch { stopOnFailure('TRANSACTION'); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
     },
-    next: async timeout => {
-      try { if(publicProfile)need(await cfg.admitPeer()===true);need(phase === 'OPEN' && transaction && !reading && timeout === 5000); reading = true;
-        const value = await frames.next(5000);if(publicProfile)need(await cfg.admitPeer()===true);transaction = false; reading = false; need(healthy()); return value;
+    next: async (timeout,...extra) => {
+      try { if(adminProfile)need(extra.length===0);if(guardedProfile)need(await cfg.admitPeer()===true);need(phase === 'OPEN' && transaction && !reading && timeout === 5000); reading = true;
+        const value = await frames.next(5000);if(guardedProfile)need(await cfg.admitPeer()===true);
+        if(adminProfile)need(phase==='OPEN'&&code==='OK');transaction = false; reading = false; need(healthy()); return value;
       } catch { reading = false; stopOnFailure('TRANSACTION'); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
     }, healthy,
   });
   const finish = () => finishWork ??= (async () => {
     finishDeadline = performance.now() + cfg.observationMs;
     try {
-      need(!buildInputs&&!publicProfile&&phase === 'OPEN' && !transaction && !reading && healthy()); phase = 'FINISHING';
+      need(!buildInputs&&!guardedProfile&&phase === 'OPEN' && !transaction && !reading && healthy()); phase = 'FINISHING';
       need(await observe(Promise.resolve().then(() => cfg.afterBrowserClosed()), finishDeadline) === true); need(code === 'OK' && cleanSource(false));
       transaction = true;
       await observe(frames.send(Object.freeze(Object.assign(Object.create(null), binding, { op: 'browser-closed', caseId: cfg.flow }))), finishDeadline);
@@ -339,13 +349,21 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, p
   })();
   // Setup-only EOF is NOT the browser-closed protocol. Observe both FINs and the real framer EOF
   // before cleanup may destroy the socket; never manufacture terminalAck/complete from this path.
-  const endIncomplete = () => incompleteWork ??= (async () => {
+  const endIncomplete = (...args) => incompleteWork ??= (async () => {
     const deadline = performance.now() + cfg.observationMs;
     try {
-      need(phase === 'OPEN' && !transaction && !reading && healthy() && cleanSource(false));
+      if(adminProfile){
+        need(args.length===0&&phase==='OPEN'&&!transaction&&!reading&&healthy()&&cleanSource(false));
+        phase='PREPARING_INCOMPLETE'; // Seal new IO BEFORE awaiting the caller's retained physical joins.
+        need(await observe(Promise.resolve().then(()=>cfg.admitPeer()),deadline)===true);
+        need(await observe(Promise.resolve().then(()=>cfg.afterBrowserClosed()),deadline)===true);
+        need(await observe(Promise.resolve().then(()=>cfg.admitPeer()),deadline)===true);
+      }
+      need(phase === (adminProfile?'PREPARING_INCOMPLETE':'OPEN') && !transaction && !reading && healthy() && cleanSource(false));
       phase = 'ENDING_INCOMPLETE';
       socket.end();
       if (!socketClosed) await observe(physicalClose, deadline);
+      if(adminProfile)need(await observe(Promise.resolve().then(()=>cfg.admitPeer()),deadline)===true);
       need(code === 'OK' && connected && writeFinished && peerEnded && socketClosed && !hadError && cleanSource(true));
       fail('CLOSED_EARLY'); phase = 'CLOSED_INCOMPLETE';
     } catch { fail('INCOMPLETE_EOF'); await close(); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
@@ -355,7 +373,7 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, p
     try { need(phase === 'OPEN' && healthy()); return facade; } catch { stopOnFailure('TRANSACTION'); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
   } },
     finish: { value: finish }, endIncomplete: { value: endIncomplete }, close: { value: close }, summary: { value: summary } });
-  if(publicProfile)Object.defineProperty(capability,'awaitClosed',{value:async()=>{
+  if(guardedProfile)Object.defineProperty(capability,'awaitClosed',{value:async()=>{
     void close().catch(()=>{});await ready.catch(()=>{});if(attempted)await physicalClose;return summary();
   }});
   return Object.freeze(capability); // JSON {}; ready is actual TCP connect only. No Java handler/fixture implemented here.
