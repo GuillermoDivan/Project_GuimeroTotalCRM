@@ -4,6 +4,8 @@ import {projectPublicFailureEvidence,classifyPublicIncident} from './qa-privacy-
 import {projectPublicObservation,decodePublicOriginal,cleanNativeDiagnostic,sameClosed} from './qa-privacy-public-observation.mjs';
 
 const run='20261029123456789-12345678-1234-1234-1234-123456789abc';
+const admission=()=>({tests:8,passed:true,scope:'NATIVE_SESSION_ONLY_NO_JUNIT_DOCKER_OR_APP'});
+const admissionLine='CRM-054 admission controls tests=8 result=PASS\n';
 function failure(){const e={schema:1,run,passed:false,controlPassed:false,privacy:{verified:false},c3:'INCOMPLETE',result:'INCOMPLETO',
   setup:{passed:false,controlPassed:false,privacyVerified:false,summary:{schema:1,passed:false,controlPassed:false,privacyVerified:false,c3:'INCOMPLETE',
     code:'PRIVACY_PUBLIC_SETUP_FAILED',result:'INCOMPLETE',counts:null,publicDiagnostic:{schema:1,stage:'OWNER_JOIN',owner:null}}},
@@ -14,6 +16,73 @@ function text(o){const d=o.nativeDiagnostic;return {
   stdout:`CRM-052 privacy-browser-public-auth-mail result=${d.result} tests=${d.tests} failed=${d.failed} stage=${d.stage} cleanup=${d.cleanup} publicSequenceObserved=${d.sequence} report=reports/privacy-browser/${o.run}/summary.json\n`,
   stderr:d.finalization.map(p=>`INCIDENCIA: business finalization failed at ${p}; no raw diagnostic forwarded.\n`).join('')+
     `INCIDENCIA: native validation failed/incomplete; code=${d.code} type=${d.type} bean=${d.bean} line=${d.line} cases=${d.cases}; no raw diagnostics forwarded.\n`};}
+function nominal(){const e=failure();delete e.publicFailure;e.setup.summary.code='OK';e.setup.summary.result='INCOMPLETE_PRIVACY';
+  e.result='INCOMPLETE_PRIVACY';e.publicSequenceObserved=true;e.reportFailures=[];
+  Object.assign(e.summary,{failed:0,failureCode:'NONE',cases:{PF03:'PASS'}});return e;}
+const observeNominal=e=>projectPublicObservation(e,{projectNominal:()=>({finite:true}),cleanNominal:p=>p});
+test('source admission stdout with original exact metadata is classified before the PUBLIC terminal',()=>{
+  const e=nominal();e.admission=admission();const o=observeNominal(e),t=text(o);
+  const decoded=decodePublicOriginal('[INFO] BUILD SUCCESS\n'+admissionLine+t.stdout,'',o);
+  assert.equal(decoded.status,'KNOWN_OUTPUT');assert.equal(decoded.allTokensClassified,true);assert.equal(decoded.acceptedPartialObservation,true);
+  assert.equal(o.rootAcceptance,false);assert.equal(o.global052Acceptance,false);assert.equal(e.c3,'INCOMPLETE');assert.equal(e.passed,false);
+});
+test('admission metadata is an exact frozen own-data clone; absent legacy source gains no admission',()=>{
+  const e=nominal(),legacy=observeNominal(e);assert.equal(Object.hasOwn(legacy.nativeDiagnostic,'admission'),false);
+  e.admission=admission();const o=observeNominal(e);assert.deepEqual(o.nativeDiagnostic.admission,e.admission);assert.notEqual(o.nativeDiagnostic.admission,e.admission);
+  assert.equal(Object.isFrozen(o.nativeDiagnostic.admission),true);assert.deepEqual(cleanNativeDiagnostic(o.nativeDiagnostic),o.nativeDiagnostic);
+  const t=text(o);assert.equal(decodePublicOriginal(admissionLine+t.stdout,'',legacy).status,'UNKNOWN');
+  assert.equal(decodePublicOriginal(text(legacy).stdout,'',legacy).status,'KNOWN_OUTPUT');
+});
+test('present invalid admission never disappears into a usable legacy diagnostic',()=>{
+  for(const value of [null,undefined,{},8,{...admission(),tests:7},{...admission(),tests:9},{...admission(),tests:'8'},
+    {...admission(),passed:false},{...admission(),passed:1},{...admission(),scope:'OTHER'},
+    {...admission(),schema:1},{...admission(),cancelled:false},{...admission(),extra:'PRIVATE'}]){
+    const e=nominal();e.admission=value;const o=observeNominal(e);assert.equal(o.kind,'NOMINAL');assert.equal(o.nativeDiagnostic,null);
+    for(const stdout of [text(legacyObservation()).stdout,admissionLine+text(legacyObservation()).stdout])assert.equal(decodePublicOriginal(stdout,'',o).status,'UNKNOWN');
+    assert.throws(()=>cleanNativeDiagnostic({...legacyObservation().nativeDiagnostic,admission:value}));
+  }
+});
+function legacyObservation(){return observeNominal(nominal());}
+test('admission accessors, symbols and Proxy traps are never invoked or laundered',()=>{let calls=0;
+  const p=new Proxy(admission(),{get(){calls++;throw Error();},getPrototypeOf(){calls++;throw Error();},getOwnPropertyDescriptor(){calls++;throw Error();},ownKeys(){calls++;throw Error();}});
+  for(const value of [p,Object.defineProperty(admission(),'tests',{get(){calls++;return 8;}}),{...admission(),[Symbol('extra')]:true}]){
+    const e=nominal();e.admission=value;assert.equal(observeNominal(e).nativeDiagnostic,null);
+    assert.throws(()=>cleanNativeDiagnostic({...legacyObservation().nativeDiagnostic,admission:value}));
+  }
+  const e=nominal();Object.defineProperty(e,'admission',{get(){calls++;return admission();}});assert.equal(observeNominal(e).nativeDiagnostic,null);
+  const d={...legacyObservation().nativeDiagnostic};Object.defineProperty(d,'admission',{get(){calls++;return admission();}});assert.throws(()=>cleanNativeDiagnostic(d));assert.equal(calls,0);
+});
+test('absent own admission never reads an inherited getter or fabricates a banner requirement',()=>{let calls=0;const previous=Object.getOwnPropertyDescriptor(Object.prototype,'admission');
+  try{Object.defineProperty(Object.prototype,'admission',{configurable:true,get(){calls++;throw Error();}});
+    const o=legacyObservation();assert.equal(Object.hasOwn(o.nativeDiagnostic,'admission'),false);
+    assert.equal(decodePublicOriginal(text(o).stdout,'',o).status,'KNOWN_OUTPUT');
+    assert.equal(decodePublicOriginal(admissionLine+text(o).stdout,'',o).status,'UNKNOWN');assert.equal(calls,0);
+  }finally{if(previous)Object.defineProperty(Object.prototype,'admission',previous);else delete Object.prototype.admission;}
+});
+test('admission stdout requires exactly one own matched banner after compiler banners and before terminal',()=>{
+  const e=nominal();e.admission=admission();const o=observeNominal(e),s=text(o).stdout,b='[INFO] BUILD SUCCESS\n';
+  for(const stdout of [s,admissionLine+admissionLine+s,admissionLine+b+s,s+admissionLine,
+    admissionLine.replace('tests=8','tests=7')+s,admissionLine.replace('tests=8','tests=9')+s,
+    admissionLine.replace('PASS','FAIL_OR_INCOMPLETE')+s,admissionLine.replace('tests=8','tests=08')+s,
+    admissionLine.replace('CRM-054','CRM-052')+s,admissionLine.replace('\n',' extra\n')+s,
+    admissionLine+s.slice(0,-1),admissionLine+s+s]){
+    const d=decodePublicOriginal(stdout,'',o);assert.equal(d.status,'UNKNOWN');assert.equal(d.acceptedPartialObservation,false);
+  }
+  assert.equal(decodePublicOriginal((b+admissionLine+s).replaceAll('\n','\r\n'),'',o).status,'KNOWN_OUTPUT');
+  assert.equal(decodePublicOriginal(b+admissionLine+s.replaceAll('/','\\'),'',o).status,'KNOWN_OUTPUT');
+  assert.equal(decodePublicOriginal(admissionLine+s.replace(run,'20271029123456789-12345678-1234-1234-1234-123456789abc'),'',o).status,'UNKNOWN');
+  assert.equal(decodePublicOriginal(admissionLine+s.replace('privacy-browser','Privacy-browser'),'',o).status,'UNKNOWN');
+});
+test('admission PASS is not business/global PASS and never hides known or unknown stderr',()=>{
+  const e=failure();e.admission=admission();const o=projectPublicObservation(e),t=text(o),s=admissionLine+t.stdout;
+  const d=decodePublicOriginal(s,t.stderr,o);assert.equal(d.status,'KNOWN_FAILURE');assert.equal(d.acceptedPartialObservation,false);
+  assert.equal(decodePublicOriginal(s,t.stderr+'UNKNOWN\n',o).status,'UNKNOWN');assert.equal(decodePublicOriginal(s,'',o).status,'UNKNOWN');
+  const n=nominal();n.admission=admission();n.reportFailures=[{phase:'privacy'}];const no=observeNominal(n),nt=text(no);
+  const known='INCIDENCIA: business finalization failed at privacy; no raw diagnostic forwarded.\n';
+  assert.equal(decodePublicOriginal(admissionLine+nt.stdout,known,no).status,'KNOWN_FAILURE');
+  assert.equal(decodePublicOriginal(admissionLine+nt.stdout,known,no).acceptedPartialObservation,false);
+  assert.equal(no.rootAcceptance,false);assert.equal(no.global052Acceptance,false);assert.equal(n.passed,false);assert.equal(n.controlPassed,false);assert.equal(n.privacy.verified,false);assert.equal(n.c3,'INCOMPLETE');
+});
 test('failed actual flags and original marker cloned, null counts retained; nominal callback never runs',()=>{
   const e=failure(),o=projectPublicObservation(e,{projectNominal:()=>assert.fail('NO_NOMINAL')});
   assert.equal(o.kind,'FAILURE');assert.equal(o.expectedPartial,false);assert.equal(o.publicFailure.counts,null);

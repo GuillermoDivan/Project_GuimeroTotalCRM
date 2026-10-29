@@ -30,6 +30,14 @@ const beans=Object.freeze(['NONE','entityManagerFactory','flyway','flywayInitial
   'jwtDecoder','authService','emailVerificationService','migrationEnvironmentGate','checkedMysqlMigration']);
 const phases=Object.freeze(['cleanup','docker-cleanup','cancel-close','privacy','reservation-release','report-write']);
 const int=(v,max)=>Number.isSafeInteger(v)&&v>=0&&v<=max;
+// Runtime retains exactly these original admission fields (not the admission runner's full report).
+// Absence is legacy-compatible; a present invalid/null/accessor value must invalidate the diagnostic.
+function admissionField(value){
+  need(record(value));const d=Object.getOwnPropertyDescriptor(value,'admission');
+  if(!d)return {};
+  need('value'in d);
+  return {admission:sameClosed(d.value,{tests:8,passed:true,scope:'NATIVE_SESSION_ONLY_NO_JUNIT_DOCKER_OR_APP'})};
+}
 export function cleanNativeDiagnostic(value){
   if(value===null)return null;
   const d=Object.fromEntries(['code','type','bean','line','cases','tests','failed','stage','result','sequence','cleanup','finalization'].map(k=>[k,ownData(value,k)]));
@@ -38,7 +46,7 @@ export function cleanNativeDiagnostic(value){
     &&['INCOMPLETE_PRIVACY','INCOMPLETO','CANCELLED'].includes(d.result)&&typeof d.sequence==='boolean'&&typeof d.cleanup==='boolean');
   need(Array.isArray(d.finalization)&&!types.isProxy(d.finalization)&&d.finalization.length<=8);
   const list=[];for(let i=0;i<d.finalization.length;i++){const descriptor=Object.getOwnPropertyDescriptor(d.finalization,String(i));need(descriptor&&'value'in descriptor&&phases.includes(descriptor.value));list.push(descriptor.value);}
-  return sameClosed(value,{...d,finalization:list});
+  return sameClosed(value,{...d,finalization:list,...admissionField(value)});
 }
 function diagnostic(e){
   const summary=ownData(e,'summary');let code='NONE',type='NONE',bean='NONE',line=0,cases='MISSING',tests=0,failed=0,stage='NO_SUMMARY';
@@ -59,7 +67,7 @@ function diagnostic(e){
   const result=ownData(e,'result'),sequence=ownData(e,'publicSequenceObserved'),cleanup=ownData(e,'cleanup'),docker=ownData(e,'dockerCleanup');
   need(['INCOMPLETE_PRIVACY','INCOMPLETO','CANCELLED'].includes(result)&&typeof sequence==='boolean');
   const a=ownData(cleanup,'verified'),b=ownData(docker,'verified');need(typeof a==='boolean'&&typeof b==='boolean');
-  return Object.freeze({code,type,bean,line,cases,tests,failed,stage,result,sequence,cleanup:a&&b,finalization:Object.freeze(finalization)});
+  return Object.freeze({code,type,bean,line,cases,tests,failed,stage,result,sequence,cleanup:a&&b,finalization:Object.freeze(finalization),...admissionField(e)});
 }
 
 /** Failure is ALWAYS projected from original flags, and compared with the ORIGINAL runtime publicFailure.
@@ -101,11 +109,14 @@ export function decodePublicOriginal(stdout,stderr,observation){
   const out=split(stdout),err=split(stderr);if(!out||!err)return unknown();
   const report='reports/privacy-browser/'+run+'/summary.json';
   const terminal=`CRM-052 privacy-browser-public-auth-mail result=${d.result} tests=${d.tests} failed=${d.failed} stage=${d.stage} cleanup=${d.cleanup} publicSequenceObserved=${d.sequence} report=`;
-  let terminals=0;const banners=new Set();
+  const admitted=ownData(d,'admission');
+  const admission=admitted?`CRM-054 admission controls tests=${admitted.tests} result=PASS`:null;
+  let terminals=0,admissions=0;const banners=new Set();
   for(let i=0;i<out.length;i++){
     const s=out[i];
-    if(['[INFO] BUILD SUCCESS','Apache Maven 3.9.16','Java version: 21.0.12','javac 21.0.12'].includes(s)&&terminals===0&&!banners.has(s)){banners.add(s);continue;}
-    if(!s.startsWith(terminal)||s.slice(terminal.length).replaceAll('\\','/')!==report||++terminals!==1||i!==out.length-1)return unknown();
+    if(['[INFO] BUILD SUCCESS','Apache Maven 3.9.16','Java version: 21.0.12','javac 21.0.12'].includes(s)&&terminals===0&&admissions===0&&!banners.has(s)){banners.add(s);continue;}
+    if(admission!==null&&s===admission&&admissions===0&&terminals===0){admissions++;continue;}
+    if(admissions!==(admission===null?0:1)||!s.startsWith(terminal)||s.slice(terminal.length).replaceAll('\\','/')!==report||++terminals!==1||i!==out.length-1)return unknown();
   }
   const expected=d.finalization.map(phase=>`INCIDENCIA: business finalization failed at ${phase}; no raw diagnostic forwarded.`);
   if(!d.sequence)expected.push(`INCIDENCIA: native validation failed/incomplete; code=${d.code} type=${d.type} bean=${d.bean} line=${d.line} cases=${d.cases}; no raw diagnostics forwarded.`);
