@@ -15,6 +15,7 @@ import { businessApiEntries } from './qa-business.mjs';
 import { startBusinessBrowserChild, startPrivacyBrowserE2BChild, startPrivacyBrowserBuildChild, privacySetupJvmBinding, privacyPublicEndWithInvalid, businessBrowserCases,browserOutcomeAccepted,privacySetupBudgets } from './qa-business-browser-child.mjs';
 import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
+import { projectPublicFailureEvidence } from './qa-privacy-public-failure.mjs';
 import { root, backend, owned, environment, command, wrapper, mavenArgs, sourceSnapshot, treeDigest, safeLine, javaPreflight, shaFile, OriginalOutputCapture } from './qa-runtime.mjs';
 
 function docker(args, env) {
@@ -195,6 +196,25 @@ export function __reconcilePrivacyPublicSequence(value,observations,code) {
 export function __privacyPublicResult(value,observations) {
   if(observations.state.cancelled||value.cancelled||value.timedOut||value.exitCode===130)return 'CANCELLED';
   return value.publicSequenceObserved===true&&__privacyPublicSequenceEligible(value,observations)?'INCOMPLETE_PRIVACY':'INCOMPLETO';
+}
+/** Same PUBLIC persistence/return boundary used below; phase operations remain with the original finalizer.
+ * Observe ORIGINAL flags before the caller's fixed PUBLIC flags/revocation, not a manufactured failed slice.
+ * A rejected source is unavailable, never permission to suppress mandatory reporting or to infer a cause. */
+export async function __finalizePrivacyPublicEvidence(options,finalize=finalizeRun) {
+  const unavailable=Object.freeze({schema:1,status:'UNAVAILABLE'});
+  let rejected=false;
+  const project=value=>{
+    delete value.publicFailure; // Revalidate at each cut: never retain an earlier projection after source promotion.
+    try { const projected=projectPublicFailureEvidence(value);value.publicFailure=rejected?unavailable:projected; }
+    catch(error) {
+      // Only the canonical adapter's explicit nominal rejection omits the optional field.
+      if(error.message!=='PUBLIC_FAILURE_NOT_FAILURE')rejected=true;
+      if(rejected)value.publicFailure=unavailable; // Fixed false flags must not launder an earlier source rejection.
+    }
+  };
+  const code=await finalize({...options,persist:value=>{project(value);return options.persist(value);}});
+  project(options.manifest); // After cancellation/report failures, BEFORE the caller's revocation-only reconciliation.
+  return code;
 }
 export function summaryShape(value, selector) {
   const publicFlow=selector==='privacy-browser-public-auth-mail',build=selector==='privacy-browser-build-register-control',setup = selector === 'privacy-browser-auth-mail'||build, privacy = selector === 'privacy-browser-ready-control';
@@ -625,7 +645,8 @@ async function runSelection(javaHome, selector, controls = null, release = async
   const report = await owned(path.join(directory, 'summary.json'));
   let reportIdentity;
   const finalize=privacySetup?setupParent.finalize:finalizeRun;
-  const code = await finalize({ manifest: evidence, state, originalExitCode: privacyBuild||privacyPublic?1:candidate ? 0 : exit.code || 1,
+  const complete=privacyPublic?options=>__finalizePrivacyPublicEvidence(options,finalize):finalize;
+  const code = await complete({ manifest: evidence, state, originalExitCode: privacyBuild||privacyPublic?1:candidate ? 0 : exit.code || 1,
     cleanup: async () => {
        if(privacySetup){await setupParent.disposeRoots();
           evidence.direct=controller.summary();

@@ -9,7 +9,8 @@ import { options, main, businessControlJavaMethods, preservePureJavaReports } fr
 import { root } from './qa-runtime.mjs';
 import { requireRunnerPhase } from './qa-process-ownership.mjs';
 import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __privacyBuildInfrastructureEligible, __reconcilePrivacyBuildInfrastructure, __privacyBuildResult,
-  runPrivacyBrowserPublicAuthMail, __privacyPublicNodeObserved, __privacyPublicSequenceCandidate, __privacyPublicSequenceEligible, __reconcilePrivacyPublicSequence, __privacyPublicResult } from './qa-business-runtime.mjs';
+  runPrivacyBrowserPublicAuthMail, __privacyPublicNodeObserved, __privacyPublicSequenceCandidate, __privacyPublicSequenceEligible, __reconcilePrivacyPublicSequence, __privacyPublicResult,
+  __finalizePrivacyPublicEvidence } from './qa-business-runtime.mjs';
 import { DirectResources } from './qa-process-effects.mjs';
 import { cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
@@ -235,11 +236,11 @@ async function privacyParentFixture(nodeObservation,selector='privacy-browser-au
   const rootAdapter=Object.assign(new EventEmitter(),{pid:424242}); // NOT ChildProcess; PID/events are explicitly FAKE.
   const launch=()=>parent.launchJvm(()=>{counts.launch++;return rootAdapter;},()=>{});
   const manifest={passed:false,controlPassed:false,expectedIncomplete:false,result:'PASS'};
-  const finalize=()=>parent.finalize({manifest,state,originalExitCode:0,
+  const finalize=(overrides={})=>parent.finalize({manifest,state,originalExitCode:0,
     cleanup:async()=>{await parent.disposeRoots();return {verified:controller.summary().registeredResourcesClosed};},
     dockerCleanup:async()=>{counts.docker++;return {verified:true};},privacy:async()=>({verified:true}),
     release:async()=>{counts.release++;await owner.release(!parent.failed&&controller.summary().registeredResourcesClosed,async handle=>{counts.remove++;await handle.close();});},
-    persist:async()=>{},incident:phase=>incidents.push(phase)});
+    persist:async()=>{},incident:phase=>incidents.push(phase),...overrides});
   return {counts,parent,ready,signals,timers,changes,incidents,controller,capability,rootAdapter,state,owner,manifest,launch,finalize,startArguments,
     advance:(elapsed=240000)=>{now=1000+elapsed;monotonic=elapsed;},regressEpoch:()=>{now=1;},finishNode:(outcome={controlPassed:true})=>{nodeClosed=true;nodeTerminal.resolve(outcome);}};
 }
@@ -591,4 +592,143 @@ test('PF03 epoch regression during timer installation cannot extend retained mon
     {signals,now:()=>reads++===0?1000:1,monotonicNow:()=>0,setTimeout:(fn,ms)=>{timers.push(ms);return 1;},clearTimeout:()=>{}});
   assert.equal(parent.deadlineAt,601000);assert.deepEqual(timers,[600000]);await parent.rollback();
   assert.equal(disposed,1);assert.equal(argsClosed,1);assert.equal(signals.listenerCount('SIGINT'),0);
+});
+
+// PUBLIC reporting SUT + genuine finalizer. All phase IO/Node outcomes below are memory FAKES, not Native proof.
+function publicFailedNodeOutcome() {
+  const value=publicNodeOutcome();value.transportVerified=false;value.publicSequenceObserved=false;
+  Object.assign(value.summary,{code:'PRIVACY_PUBLIC_SETUP_FAILED',result:'INCOMPLETE',counts:null,publicSequenceObserved:false,
+    publicDiagnostic:{schema:1,stage:'OWNER_CHECK',owner:null}});
+  return value;
+}
+async function publicFailureReportFixture({setup=publicFailedNodeOutcome(),before=()=>{},atRelease=()=>{},during=()=>{},after=()=>{},privacyError=false,writeError=false,statError=false}={}) {
+  const state=cancellationState(),setupParent={failed:false},observations={candidate:setup?.publicSequenceObserved===true,state,setupParent};
+  const value={schema:1,passed:false,controlPassed:false,c3:'INCOMPLETE',setup,publicSequenceObserved:false,publicSourcesVerified:true,
+    result:'INCOMPLETO',stable:true,cancelled:false,timedOut:false,nativeFailure:false,unknownOutput:false,direct:{registeredResourcesClosed:true}};
+  const writes=[],incidents=[];let stats=0,disposed=0,cleaned=0,released=0;
+  before(value,state,observations);
+  const code=await __finalizePrivacyPublicEvidence({manifest:value,state,originalExitCode:1,
+    cleanup:async()=>{cleaned++;return {verified:true};},dockerCleanup:async()=>({verified:true}),
+    privacy:async()=>{if(privacyError)throw Object.assign(new Error('FAKE_PRIVATE_EXCEPTION'),{code:'EIO'});return {verified:false,state:'INCOMPLETE'};},
+    release:async()=>{released++;value.reservation={removalVerified:true,fdClosed:true};atRelease(value,state,observations);},
+    persist:async current=>{
+      // Mirrors the production status cut AFTER the wrapper projects, BEFORE serialization/write/poststat.
+      current.cancelled=state.cancelled;current.publicSequenceObserved=__privacyPublicSequenceEligible(current,observations);
+      current.passed=false;current.controlPassed=false;current.result=__privacyPublicResult(current,observations);
+      if(writeError)throw Object.assign(new Error('FAKE_PRIVATE_WRITE'),{code:'EIO'});
+      writes.push(JSON.parse(JSON.stringify(current)));await during(current,state,observations,writes.length);
+      stats++;if(statError)throw Object.assign(new Error('FAKE_PRIVATE_STAT'),{code:'ENOENT'});
+    },dispose:()=>{disposed++;},incident:phase=>incidents.push(phase)},async options=>{
+      const code=await finalizeRun(options);after(value,state,observations);return code;
+    });
+  __reconcilePrivacyPublicSequence(value,observations,code);value.result=__privacyPublicResult(value,observations);
+  return {value,state,observations,code,writes,stats,disposed,cleaned,released,incidents};
+}
+test('PF03 failure runtime persists and returns canonical finite diagnostic from original setup summary, not Java summary or raw extensions',async()=>{
+  const setup=publicFailedNodeOutcome();let rawReads=0;
+  Object.defineProperty(setup.summary,'rawException',{get(){rawReads++;throw new Error('FAKE_PRIVATE_RAW');}});
+  const f=await publicFailureReportFixture({setup});
+  for(const result of [f.writes[0],f.value]){
+    assert.equal(result.publicFailure.status,'FAILURE');assert.equal(result.publicFailure.code,'PRIVACY_PUBLIC_SETUP_FAILED');
+    assert.equal(result.publicFailure.counts,null);assert.deepEqual(result.publicFailure.publicDiagnostic,{schema:1,stage:'OWNER_CHECK',owner:null});
+    assert.equal(result.publicFailure.rootAcceptance,false);assert.equal(result.publicFailure.acceptedPartialObservation,false);
+    assert.equal(result.passed,false);assert.equal(result.controlPassed,false);assert.equal(result.privacy.verified,false);assert.equal(result.c3,'INCOMPLETE');
+  }
+  assert.equal(rawReads,0);assert.equal(f.writes.length,1);assert.equal(f.stats,1);assert.equal(f.cleaned,1);assert.equal(f.released,1);assert.equal(f.disposed,1);
+});
+test('PF03 failure runtime missing Node summary is honest UNKNOWN with no invented code counts or diagnostic',async()=>{
+  for(const summary of [null,undefined]){
+    const setup=publicFailedNodeOutcome();if(summary===undefined)delete setup.summary;else setup.summary=null;
+    const f=await publicFailureReportFixture({setup});
+    for(const result of [f.writes[0],f.value]){
+      assert.equal(result.publicFailure.status,'UNKNOWN');assert.equal(result.publicFailure.code,null);assert.equal(result.publicFailure.codeKnown,false);
+      assert.equal(result.publicFailure.counts,null);assert.equal(Object.hasOwn(result.publicFailure,'publicDiagnostic'),false);
+    }
+    assert.equal(f.value.result,'INCOMPLETO');
+  }
+});
+test('PF03 failure runtime nominal partial Node observation omits field, including unrelated late root failure',async()=>{
+  for(const privacyError of [false,true]){
+    const f=await publicFailureReportFixture({setup:publicNodeOutcome(),privacyError});
+    assert.equal(Object.hasOwn(f.writes[0],'publicFailure'),false);assert.equal(Object.hasOwn(f.value,'publicFailure'),false);
+    assert.equal(f.value.result,privacyError?'INCOMPLETO':'INCOMPLETE_PRIVACY');assert.equal(f.value.publicSequenceObserved,!privacyError);
+    assert.equal(f.value.passed,false);assert.equal(f.value.controlPassed,false);assert.equal(f.code,1);
+  }
+});
+test('PF03 failure runtime privacy catch retains false source flags and report failure without losing Node context',async()=>{
+  const f=await publicFailureReportFixture({privacyError:true});
+  assert.equal(f.value.privacy.verified,false);assert.equal(f.value.publicFailure.code,'PRIVACY_PUBLIC_SETUP_FAILED');
+  assert.equal(f.writes[0].publicFailure.code,f.value.publicFailure.code);assert.equal(f.value.result,'INCOMPLETO');
+  assert.deepEqual(f.value.reportFailures,[{phase:'privacy',code:'EIO'}]);assert.deepEqual(f.incidents,['privacy']);
+});
+test('PF03 failure runtime failed write and poststat remain failed without retries, retaining fresh return diagnostic',async()=>{
+  for(const mode of ['write','stat']){
+    const f=await publicFailureReportFixture({writeError:mode==='write',statError:mode==='stat'});
+    assert.equal(f.value.publicFailure.status,'FAILURE');assert.equal(f.code,1);assert.equal(f.value.result,'INCOMPLETO');
+    assert.equal(f.writes.length,mode==='write'?0:1);assert.equal(f.stats,mode==='write'?0:1);
+    assert.deepEqual(f.value.reportFailures,[{phase:'report-write',code:mode==='write'?'EIO':'ENOENT'}]);
+    assert.equal(f.cleaned,1);assert.equal(f.released,1);assert.equal(f.disposed,1);
+  }
+});
+test('PF03 failure runtime cancellation during persistence writes final cancelled state and preserves diagnostic without restoring sequence',async()=>{
+  const f=await publicFailureReportFixture({during:(_value,state,_observations,count)=>{if(count===1)admitCancellation(state);}});
+  assert.equal(f.writes.length,2);assert.equal(f.writes[0].result,'INCOMPLETO');assert.equal(f.writes[1].result,'CANCELLED');
+  assert.equal(f.code,130);assert.equal(f.value.result,'CANCELLED');assert.equal(f.value.publicSequenceObserved,false);
+  assert.deepEqual(f.writes[1].publicFailure,f.value.publicFailure);assert.equal(f.value.publicFailure.status,'FAILURE');
+  assert.equal(f.state.accepting,false);assert.equal(f.cleaned,1);assert.equal(f.released,1);assert.equal(f.disposed,1);
+});
+test('PF03 failure runtime rejects original root setup summary promotions before fixed flags and never retains stale projected context on return',async()=>{
+  const promotions=[v=>{v.passed=true;},v=>{v.controlPassed=true;},v=>{v.privacy.verified=true;},v=>{v.c3='CLEAN';},
+    v=>{v.rootAcceptance=true;},v=>{v.setup.privacyVerified=true;},v=>{v.setup.summary.passed=true;},v=>{v.setup.summary.global052Acceptance=true;}];
+  for(const promote of promotions){
+    // Before persistence: root flags are selected BEFORE the production-style fixed false assignments.
+    const early=await publicFailureReportFixture({atRelease:promote});
+    assert.deepEqual(early.writes[0].publicFailure,{schema:1,status:'UNAVAILABLE'});
+    assert.deepEqual(early.value.publicFailure,{schema:1,status:'UNAVAILABLE'},'FIXED_FLAGS_LAUNDERED_REJECTION');
+    const late=await publicFailureReportFixture({after:promote});
+    assert.equal(late.writes[0].publicFailure.status,'FAILURE');assert.deepEqual(late.value.publicFailure,{schema:1,status:'UNAVAILABLE'});
+    assert.equal(Object.hasOwn(late.value.publicFailure,'publicDiagnostic'),false);
+  }
+});
+test('PF03 failure runtime rejected getter Proxy prototype and unsafe diagnostic do not execute traps or suppress mandatory report/cleanup',async()=>{
+  let reads=0;const unsafe=[setup=>Object.defineProperty(setup,'summary',{get(){reads++;throw new Error('FAKE_PRIVATE_GETTER');}}),
+    setup=>{setup.summary=new Proxy({}, {get(){reads++;throw new Error('FAKE_PRIVATE_PROXY');},getPrototypeOf(){reads++;throw new Error('FAKE_PRIVATE_PROXY');}});},
+    setup=>{setup.summary=Object.create({passed:false});},
+    setup=>{setup.summary.publicDiagnostic={schema:1,stage:'RAW_PRIVATE_STAGE',owner:null};}];
+  for(const corrupt of unsafe){const setup=publicFailedNodeOutcome();corrupt(setup);
+    // Serialization below models the publicFailure field sink only: arbitrary hostile setup is NOT JSON-dumped.
+    const state=cancellationState(),value={schema:1,passed:false,controlPassed:false,c3:'INCOMPLETE',setup,result:'INCOMPLETO'};
+    let persisted,disposed=0,cleaned=0,released=0;
+    const code=await __finalizePrivacyPublicEvidence({manifest:value,state,originalExitCode:1,
+      cleanup:async()=>{cleaned++;return {verified:true};},privacy:async()=>({verified:false}),release:async()=>{released++;},
+      persist:async current=>{persisted=JSON.parse(JSON.stringify(current.publicFailure));},dispose:()=>{disposed++;}});
+    assert.deepEqual(persisted,{schema:1,status:'UNAVAILABLE'});assert.deepEqual(value.publicFailure,persisted);
+    assert.equal(code,1);assert.equal(cleaned,1);assert.equal(released,1);assert.equal(disposed,1);
+  }
+  assert.equal(reads,0);
+});
+test('PF03 failure runtime boundary uses genuine parent controller terminal cleanup and finalizer persistence before returning failure',async()=>{
+  const f=await privacyParentFixture(__privacyPublicNodeObserved,'privacy-browser-public-auth-mail');
+  f.ready.resolve({schema:1});await f.parent.prepareNode();await f.launch();f.rootAdapter.emit('spawn');
+  const binding=f.controller.binding(f.capability);
+  for(const phase of ['BOUND','CLOSED'])assert.ok(f.controller.acknowledge(f.capability,
+    `CRM_QA_CONTROL run=pf01-parent-fake resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424242 phase=${phase}`));
+  const setup=publicFailedNodeOutcome();f.finishNode(setup);await parentTurn();
+  const value={schema:1,passed:false,controlPassed:false,c3:'INCOMPLETE',result:'INCOMPLETO',setup};let persisted;
+  let returned=false;const work=__finalizePrivacyPublicEvidence({manifest:value,originalExitCode:1,
+    privacy:async()=>({verified:false}),persist:async current=>{persisted=JSON.parse(JSON.stringify(current.publicFailure));}},options=>f.finalize(options)).then(code=>{returned=true;return code;});
+  await parentTurn();assert.equal(returned,false);assert.equal(persisted,undefined);assert.equal(f.counts.docker,0);
+  f.rootAdapter.emit('exit',1,null);await parentTurn();assert.equal(returned,false);
+  f.rootAdapter.emit('close',1,null);assert.equal(await work,1);
+  assert.equal(persisted.code,'PRIVACY_PUBLIC_SETUP_FAILED');assert.deepEqual(value.publicFailure,persisted);
+  assert.equal(f.parent.failed,true);assert.equal(f.counts.nodeDispose,1);assert.equal(f.counts.jvmDispose,1);
+  assert.equal(f.counts.docker,1);assert.equal(f.counts.release,1);assert.equal(f.counts.remove,0);assert.equal(f.signals.listenerCount('SIGTERM'),0);
+  await f.owner.close();
+});
+test('PF03 failure runtime production call routes PUBLIC finalization through canonical reporting boundary only',async()=>{
+  const source=await readFile(path.join(root,'scripts/qa-business-runtime.mjs'),'utf8');
+  assert.ok(source.includes("import { projectPublicFailureEvidence } from './qa-privacy-public-failure.mjs'"));
+  assert.ok(source.includes('const complete=privacyPublic?options=>__finalizePrivacyPublicEvidence(options,finalize):finalize;'));
+  assert.ok(source.includes('const code = await complete({ manifest: evidence, state,'));
+  assert.ok(source.indexOf('project(options.manifest)')<source.indexOf('export function summaryShape'));
 });
