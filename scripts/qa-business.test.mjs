@@ -10,7 +10,8 @@ import { root } from './qa-runtime.mjs';
 import { requireRunnerPhase } from './qa-process-ownership.mjs';
 import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __privacyBuildInfrastructureEligible, __reconcilePrivacyBuildInfrastructure, __privacyBuildResult,
   runPrivacyBrowserPublicAuthMail, __privacyPublicNodeObserved, __privacyPublicSequenceCandidate, __privacyPublicSequenceEligible, __reconcilePrivacyPublicSequence, __privacyPublicResult,
-  __finalizePrivacyPublicEvidence } from './qa-business-runtime.mjs';
+  __finalizePrivacyPublicEvidence, runPrivacyBrowserAdminAuthMail, __privacyAdminNodeObserved, __privacyAdminSequenceCandidate,
+  __privacyAdminSequenceEligible, __reconcilePrivacyAdminSequence, __privacyAdminResult, __privacyAdminRuntimeBootstrap } from './qa-business-runtime.mjs';
 import { DirectResources } from './qa-process-effects.mjs';
 import { cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
@@ -136,7 +137,7 @@ test('Java literal bindings equal Node and JSON; technical selector is separate 
   assert.equal(rows.some(row => row.className.endsWith('BusinessApiContractTest')), false);
 });
 test('native case inventories and deadlines are closed and cancellation is not business success', () => {
-  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control','privacy-browser-ready-control','privacy-browser-auth-mail','privacy-browser-build-register-control','privacy-browser-public-auth-mail']);
+  assert.deepEqual(Object.keys(businessNativeSelections), ['fixture-controls', 'fixture-ready-control', 'fixture-stop-control', 'fixture-restart-stop-control', 'business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api', 'business-constraints-api', 'business-users-queries-api', 'business-uniqueness-api', 'business-concurrency-api','business-browser-fixture','business-browser-failure-control','business-browser-cancel-control','privacy-browser-ready-control','privacy-browser-auth-mail','privacy-browser-build-register-control','privacy-browser-public-auth-mail','privacy-browser-admin-auth-mail']);
   assert.deepEqual(businessNativeSelections['fixture-controls'].ids, ['BC01', 'BC02', 'BC03', 'BC05','BC07','BC08']);
   assert.deepEqual(businessNativeSelections['fixture-restart-stop-control'].ids, ['BC06']);
   assert.deepEqual(businessNativeSelections['business-api'].ids, ['BA01', 'BA02', 'BA03']);
@@ -154,7 +155,7 @@ test('native case inventories and deadlines are closed and cancellation is not b
         privacySetup:{functionalRegistrations:0,setupObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}}:{}),
       ...(selector==='privacy-browser-build-register-control'?{scope:'BUILD_REGISTER_INFRA_NOT_AUTH_MAIL',stage:'FLOW_NOT_IMPLEMENTED',bootstrapStage:'ASSERTION',passed:false,controlPassed:false,
          result:'INCOMPLETE_PRIVACY',c3:'INCOMPLETE',javaInfrastructureObserved:true,privacyBuild:{inputs:3,tokenRegistrations:0,functionalRegistrations:0,phaseObserved:true,peerEof:true,brokerClosed:true,backendClosed:true}}:{}),
-       ...(selector==='privacy-browser-public-auth-mail'?publicJavaSummary():{}) };
+        ...(selector==='privacy-browser-public-auth-mail'?publicJavaSummary():{}),...(selector==='privacy-browser-admin-auth-mail'?adminJavaSummary():{}) };
     assert.equal(summaryShape(summary, selector), true);
     for (const ids of [[], [...selection.ids, 'FOREIGN'], selection.ids.slice(1), ['BA99'], [...selection.ids].reverse()]) {
       if (ids.join() === selection.ids.join()) continue;
@@ -232,7 +233,7 @@ async function privacyParentFixture(nodeObservation,selector='privacy-browser-au
     assert.equal(signals.listenerCount('SIGINT'),1,'HANDLER_AFTER_NODE');assert.equal(signals.listenerCount('SIGTERM'),1,'HANDLER_AFTER_NODE');
     assert.equal(timers.size,1,'DEADLINE_AFTER_NODE');return fakeNode;
   },argumentFile:{close:async()=>{counts.argsClose++;}},changed:kind=>changes.push(kind),incident:phase=>incidents.push(phase)},
-  {signals,now:()=>now,monotonicNow:()=>monotonic,setTimeout:(callback,ms)=>{assert.equal(ms,['privacy-browser-build-register-control','privacy-browser-public-auth-mail'].includes(selector)?600000:240000,'DEADLINE_CHANGED');timers.set(1,callback);return 1;},clearTimeout:id=>timers.delete(id)});
+  {signals,now:()=>now,monotonicNow:()=>monotonic,setTimeout:(callback,ms)=>{assert.equal(ms,['privacy-browser-build-register-control','privacy-browser-public-auth-mail','privacy-browser-admin-auth-mail'].includes(selector)?600000:240000,'DEADLINE_CHANGED');timers.set(1,callback);return 1;},clearTimeout:id=>timers.delete(id)});
   const rootAdapter=Object.assign(new EventEmitter(),{pid:424242}); // NOT ChildProcess; PID/events are explicitly FAKE.
   const launch=()=>parent.launchJvm(()=>{counts.launch++;return rootAdapter;},()=>{});
   const manifest={passed:false,controlPassed:false,expectedIncomplete:false,result:'PASS'};
@@ -445,6 +446,139 @@ function publicNodeOutcome() {
     channelEof:true,channelFinished:true,originalsVerified:true,fdClosed:true,standbyProbes:1,
     counts:{browser:6,options:2,responses:7,assertions:4,auxiliary:null},helperJavaHttp:null}};
 }
+// PF04 model exactly follows stable BusinessFixtureMain/PrivacyAdminBrowserFixtureIT literals.
+// These summaries are FAKE metadata, not Java execution or socket/controller ownership proof.
+function adminJavaSummary(){
+  const shared={schema:1,scope:'OWNED_ADMIN_AUTH_MAIL_PARTIAL',caseId:'AUTH_MAIL',stage:'ADMIN_AUTH_MAIL',result:'INCOMPLETE_PRIVACY',c3:'INCOMPLETE',passed:false,controlPassed:false,adminSequenceObserved:true};
+  return {...shared,selector:'privacy-browser-admin-auth-mail',tests:1,failed:0,skipped:0,complete:true,resourcesClosed:true,captureSafe:true,cancelled:false,
+    expectedStatus:0,observedStatus:0,failureCode:'NONE',failureLine:0,failureCategory:0,failureType:'NONE',failureBean:'NONE',cases:{PF04:'PASS'},
+    privacyAdmin:{...shared,peerEof:true,brokerClosed:true,backendClosed:true,registrySixKindsObserved:true,helperHttp:0}};
+}
+function adminNodeOutcome(){return {passed:false,controlPassed:false,privacyVerified:false,transportVerified:true,adminSequenceObserved:true,exit:{code:0,signal:null},summary:{
+  schema:1,scope:'OWNED_ADMIN_AUTH_MAIL_PARTIAL',caseId:'AUTH_MAIL',stage:'ADMIN_AUTH_MAIL',result:'INCOMPLETE_PRIVACY',code:'OK',c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false,
+  sequenceObserved:true,adminSequenceObserved:true,captureComplete:true,originalsVerified:true,fdClosed:true,standbyProbes:1,indexProbeObserved:true,
+  appJoined:true,browserJoined:true,channelJoined:true,closed:true,appCreating:false,channelCreating:false,ownerCreating:false,channelEof:true,channelFinished:true,
+  counts:{browser:11,options:2,responses:13,functional:9,assertions:7,auxiliary:null},helperJavaHttp:null}};}
+const adminScopePrivacy=()=>({verified:false,state:'INCOMPLETE',scope:'OWNED_ADMIN_AUTH_MAIL_PARTIAL',reason:'ADMIN_SCOPE_NOT_GLOBAL_PRIVACY',sourceComplete:true,kindsComplete:true,captureComplete:true});
+const adminCandidate=()=>({summary:adminJavaSummary(),setupOutcome:adminNodeOutcome(),exit:{code:0,signal:null},brokerReady:true,stdinFinished:true,stdinClosed:true});
+test('PF04 fixed programmatic API and exact stable Java profile do not expand CLI or cross PF00 to PF03',async()=>{
+  const base=adminJavaSummary(),selector=base.selector;assert.equal(typeof runPrivacyBrowserAdminAuthMail,'function');assert.deepEqual(businessNativeSelections[selector],{ids:['PF04'],deadlineMs:600000,cancellation:false});assert.throws(()=>options([selector]));assert.ok(summaryShape(base,selector));
+  for(const legacy of ['privacy-browser-ready-control','privacy-browser-auth-mail','privacy-browser-build-register-control','privacy-browser-public-auth-mail'])assert.equal(summaryShape(base,legacy),false);
+  const [main,fixture,launcher,source]=await Promise.all(['backend/src/test/java/com/Guimero/GestionTotal/BusinessFixtureMain.java','backend/src/test/java/com/Guimero/GestionTotal/PrivacyAdminBrowserFixtureIT.java','backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java','scripts/qa-business-runtime.mjs'].map(file=>readFile(path.join(root,file),'utf8')));
+  assert.ok(main.includes('privacy-browser-admin-auth-mail')&&main.includes('PrivacyAdminBrowserFixtureIT.adminSummaryJson(javaInfrastructureObserved)'));
+  assert.ok(fixture.includes('registrySixKindsObserved')&&fixture.includes('for(int i=0;i<18;i++)')&&fixture.includes('exchange.authenticateAndWrite(auth,output)'));
+  assert.ok(launcher.includes('new Selection("PF04",PrivacyAdminBrowserFixtureIT.class.getName(),"adminAuthMailEndsPartialAfterOwnedCleanup")'));
+  assert.ok(source.includes("retainPrivacyBrowserLifetime(runPrivacyBrowserSelection(javaHome,'privacy-browser-admin-auth-mail',dockerOptions))")
+    &&source.includes("const startAdmin=privacyAdmin?(await import('./qa-privacy-browser-admin-child.mjs')).startPrivacyBrowserAdminChild:null"));
+  assert.ok(source.includes('privacyAdmin?startAdmin:privacyPublic?startPublic')&&source.includes('privacyAdmin?__privacyAdminNodeObserved(outcome)')
+    &&source.includes('if(privacyAdmin)setupBootstrap=__privacyAdminRuntimeBootstrap(')&&source.includes('privacyAdmin ? __privacyAdminSequenceCandidate('));
+  assert.ok(source.includes('const complete=privacyPublic?options=>__finalizePrivacyPublicEvidence(options,finalize):finalize;'),'ADMIN_MUST_NOT_USE_PUBLIC_FAILURE_ADAPTER');
+  const postFence=source.indexOf('if(privacyAdmin){try{setupParent.gate();'),postReconcile=source.indexOf('__reconcilePrivacyAdminSequence(evidence,',postFence);
+  assert.ok(postFence>0&&postReconcile>postFence&&source.includes("reason:'ADMIN_SCOPE_NOT_GLOBAL_PRIVACY',sourceComplete:true,kindsComplete:true,captureComplete:true"));
+});
+test('PF04 summary rejects missing extra mixed source stale full6 and unsafe descriptor fields without coercion',()=>{
+  for(const delta of [{selector:'privacy-browser-public-auth-mail'},{scope:'OWNED_PUBLIC_AUTH_MAIL_PARTIAL'},{stage:'PUBLIC_AUTH_MAIL'},{adminSequenceObserved:1},{cases:{PF03:'PASS'}},{passed:true},{controlPassed:true},{privacyAdmin:{...adminJavaSummary().privacyAdmin,registrySixKindsObserved:1}},
+    {privacyAdmin:{...adminJavaSummary().privacyAdmin,frameCount:18}},{privacyAdmin:{...adminJavaSummary().privacyAdmin,helperHttp:'0'}},{extra:true},{failureCode:{toString(){throw new Error('PRIVATE_RAW');}}}])assert.equal(summaryShape({...adminJavaSummary(),...delta},'privacy-browser-admin-auth-mail'),false);
+  for(const key of Object.keys(adminJavaSummary())){const value=adminJavaSummary();delete value[key];assert.equal(summaryShape(value,'privacy-browser-admin-auth-mail'),false);}
+  let touched=0;const trap=()=>{touched++;throw new Error('PRIVATE_RAW');};const proxy=new Proxy({},{get:trap,ownKeys:trap,getPrototypeOf:trap});
+  for(const value of [proxy,Object.defineProperty(adminJavaSummary(),'privacyAdmin',{get:trap}),{...adminJavaSummary(),privacyAdmin:proxy},Object.create(adminJavaSummary())])assert.equal(summaryShape(value,'privacy-browser-admin-auth-mail'),false);
+  assert.equal(touched,0);
+});
+test('PF04 candidate requires original Node full6 END Java PF04 and every distinct closure and no helper HTTP',()=>{
+  assert.equal(__privacyAdminSequenceCandidate(adminCandidate()),true);assert.equal(__privacyAdminNodeObserved(adminNodeOutcome()),true);
+  for(const key of ['brokerReady','stdinFinished','stdinClosed']){const o=adminCandidate();o[key]=false;assert.equal(__privacyAdminSequenceCandidate(o),false);}
+  for(const delta of [{tests:0},{failed:1},{skipped:1},{cancelled:true},{complete:false},{captureSafe:false},{resourcesClosed:false},{failureCode:'BUSINESS_ASSERTION_FAILED'},{cases:{PF04:'FAIL'}}]){
+    const o=adminCandidate();Object.assign(o.summary,delta);assert.equal(__privacyAdminSequenceCandidate(o),false);}
+  for(const key of ['peerEof','brokerClosed','backendClosed','registrySixKindsObserved']){const o=adminCandidate();o.summary.privacyAdmin[key]=false;assert.equal(__privacyAdminSequenceCandidate(o),false);}
+  const helper=adminCandidate();helper.summary.privacyAdmin.helperHttp=1;assert.equal(__privacyAdminSequenceCandidate(helper),false);
+  for(const key of ['captureComplete','originalsVerified','fdClosed','browserJoined','channelEof','adminSequenceObserved']){const o=adminCandidate();o.setupOutcome.summary[key]=false;assert.equal(__privacyAdminSequenceCandidate(o),false);}
+  for(const delta of [{transportVerified:1},{transportVerified:false},{adminSequenceObserved:false},{summary:publicNodeOutcome().summary},{passed:true},{exit:{code:1,signal:null}}]){
+    const o=adminCandidate();Object.assign(o.setupOutcome,delta);assert.equal(__privacyAdminNodeObserved(o.setupOutcome),false);assert.equal(__privacyAdminSequenceCandidate(o),false);}
+  for(const counts of [null,{browser:8,options:100,responses:100,functional:9,assertions:7,auxiliary:null},{browser:9,options:0,responses:9,functional:9,assertions:6,auxiliary:null}]){
+    const o=adminCandidate();o.setupOutcome.summary.counts=counts;assert.equal(__privacyAdminSequenceCandidate(o),false);}
+  const extras=adminCandidate();extras.setupOutcome.summary.counts={browser:15,options:3,responses:18,functional:9,assertions:7,auxiliary:null};assert.equal(__privacyAdminSequenceCandidate(extras),true);
+});
+test('PF04 runtime bootstrap uses genuine controller Node BOUND and JVM PREPARED records not claimed resource IDs',async()=>{
+  const run='20261030010000000-11111111-1111-4111-8111-111111111111',operation='22222222-2222-4222-8222-222222222222';let serial=0;
+  const controller=new DirectResources({runId:run,paused:()=>false,guard:async()=>{},openFile:async()=>{const ino=BigInt(++serial),fd={text:'',stat:async()=>({dev:1n,ino,size:BigInt(Buffer.byteLength(fd.text))}),
+    write:async(bytes,offset,length,position)=>{fd.text=fd.text.slice(0,position)+bytes.subarray(offset,offset+length).toString();return {bytesWritten:length};},sync:async()=>{},close:async()=>{}};return fd;}});
+  const jvm=await controller.prepare(path.join(root,'reports','pf04-jvm-fake.ctl')),node=await controller.prepare(path.join(root,'reports','pf04-node-fake.ctl')),child=Object.assign(new EventEmitter(),{pid:424243});
+  const launched=await controller.launch(node,()=>child),binding=controller.binding(node),jvmBinding=controller.binding(jvm);
+  assert.ok(controller.acknowledge(node,`CRM_QA_CONTROL run=${run} resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424243 phase=BOUND`));
+  const frame={schema:1,run,operation,nodeResource:binding.CRM_QA_CONTROL_RESOURCE,jvmResource:jvmBinding.CRM_QA_CONTROL_RESOURCE,caseId:'AUTH_MAIL',stage:'ADMIN_AUTH_MAIL',nonce:'Q'.repeat(43),origin:'http://127.0.0.1:14567',deadlineEpoch:1600000};
+  const expected={controller,jvmCapability:jvm,run,operation,deadlineEpoch:1600000};assert.equal(__privacyAdminRuntimeBootstrap(frame,expected).nonce.length,43);
+  for(const delta of [{nodeResource:frame.jvmResource},{nodeResource:'33333333-3333-4333-8333-333333333333'},{deadlineEpoch:1600001},{stage:'PUBLIC_AUTH_MAIL'}])assert.throws(()=>__privacyAdminRuntimeBootstrap({...frame,...delta},expected));
+  assert.throws(()=>__privacyAdminRuntimeBootstrap(frame,{...expected,jvmCapability:{}}));
+  controller.acknowledge(node,`CRM_QA_CONTROL run=${run} resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424243 phase=CLOSED`);child.emit('exit',0,null);child.emit('close',0,null);await launched.done;await controller.dispose(node);await controller.dispose(jvm);
+});
+test('PF04 parent source family keeps original monotonic 600s before Node and seals late preparation through epoch regression',async()=>{
+  const f=await privacyParentFixture(__privacyAdminNodeObserved,'privacy-browser-admin-auth-mail'),deadline=f.parent.deadlineAt;const work=f.parent.prepareNode();assert.deepEqual(f.startArguments,[[deadline]]);
+  f.advance(600000);f.regressEpoch();assert.throws(()=>f.parent.admit(()=>{}),/ADMISSION_SEALED/);f.ready.resolve({});await assert.rejects(work);f.finishNode(adminNodeOutcome());await f.parent.rollback();assert.equal(f.parent.failed,true);assert.equal(f.counts.jvmDispose,1);assert.equal(f.counts.nodeDispose,1);await f.owner.close();
+});
+test('PF04 genuine parent and finalizer wait both roots and source scope stays partial after cleanup release and persistence',async()=>{
+  const f=await privacyParentFixture(__privacyAdminNodeObserved,'privacy-browser-admin-auth-mail');f.ready.resolve({});await f.parent.prepareNode();await f.launch();
+  const binding=f.controller.binding(f.capability);for(const phase of ['BOUND','CLOSED'])assert.ok(f.controller.acknowledge(f.capability,`CRM_QA_CONTROL run=pf01-parent-fake resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424242 phase=${phase}`));
+  f.finishNode(adminNodeOutcome());await parentTurn();Object.assign(f.manifest,{adminSequenceObserved:false,adminSourcesVerified:false,stable:true,cancelled:false,nativeFailure:false,timedOut:false,unknownOutput:false});
+  const observations={candidate:true,state:f.state,setupParent:f.parent};let writes=0;
+  const finishing=f.finalize({originalExitCode:1,privacy:async()=>{f.manifest.adminSourcesVerified=true;return adminScopePrivacy();},persist:async value=>{writes++;value.direct=f.controller.summary();value.reservation=f.owner.snapshot();
+    value.adminSequenceObserved=__privacyAdminSequenceEligible(value,observations);value.result=__privacyAdminResult(value,observations);}});
+  await parentTurn();assert.equal(f.counts.docker,0);assert.equal(f.counts.remove,0);f.rootAdapter.emit('exit',0,null);await parentTurn();assert.equal(f.counts.jvmDispose,0);
+  f.rootAdapter.emit('close',0,null);const code=await finishing;__reconcilePrivacyAdminSequence(f.manifest,observations,code);f.manifest.result=__privacyAdminResult(f.manifest,observations);
+  assert.equal(code,1);assert.equal(writes,1);assert.equal(f.manifest.adminSequenceObserved,true);assert.equal(f.manifest.result,'INCOMPLETE_PRIVACY');assert.equal(f.manifest.passed,false);assert.equal(f.manifest.controlPassed,false);assert.equal(f.manifest.privacy.verified,false);await f.owner.close();
+});
+test('PF04 finalizer cancellation write poststat source and owner failures never recover from optimistic metadata',async()=>{
+  for(const mode of ['nominal','deadline','source','owner','write','stat','unstable','docker','reservation']){
+    const state=cancellationState(),parent={failed:mode==='owner'},observations={candidate:true,state,setupParent:parent};if(mode==='deadline')admitCancellation(state);
+    const value={passed:false,controlPassed:false,adminSequenceObserved:false,adminSourcesVerified:false,c3:'INCOMPLETE',stable:mode!=='unstable',cancelled:false,nativeFailure:false,timedOut:mode==='deadline',unknownOutput:false,direct:{registeredResourcesClosed:true}};
+    let writes=0,stats=0;const code=await finalizeRun({manifest:value,state,originalExitCode:1,cleanup:async()=>({verified:true}),dockerCleanup:async()=>({verified:mode!=='docker'}),
+      privacy:async()=>{if(mode==='source')throw Object.assign(new Error('PRIVATE_SOURCE'),{code:'EIO'});value.adminSourcesVerified=true;return adminScopePrivacy();},
+      release:async()=>{value.reservation={removalVerified:mode!=='reservation',fdClosed:true};},persist:async v=>{v.cancelled=state.cancelled;v.adminSequenceObserved=__privacyAdminSequenceEligible(v,observations);v.result=__privacyAdminResult(v,observations);writes++;
+        if(mode==='write')throw Object.assign(new Error('PRIVATE_WRITE'),{code:'EIO'});stats++;if(mode==='stat')throw Object.assign(new Error('PRIVATE_STAT'),{code:'ENOENT'});},dispose:()=>{},incident:()=>{}});
+    __reconcilePrivacyAdminSequence(value,observations,code);value.result=__privacyAdminResult(value,observations);assert.equal(value.adminSequenceObserved,mode==='nominal');assert.equal(value.result,mode==='nominal'?'INCOMPLETE_PRIVACY':mode==='deadline'?'CANCELLED':'INCOMPLETO');
+    assert.equal(code,mode==='deadline'?130:1);assert.equal(writes,1);assert.equal(stats,mode==='write'?0:1);assert.equal(value.passed,false);assert.equal(value.controlPassed,false);assert.equal(value.privacy.verified,false);
+  }
+});
+test('PF04 revocation needs every source cleanup reservation finalizer field and never promotes historical false',()=>{
+  const make=()=>({value:{adminSequenceObserved:true,adminSourcesVerified:true,stable:true,cancelled:false,nativeFailure:false,timedOut:false,unknownOutput:false,cleanup:{verified:true},direct:{registeredResourcesClosed:true},dockerCleanup:{verified:true},reservation:{removalVerified:true,fdClosed:true},reportFailures:[],exitCode:1,privacy:adminScopePrivacy()},observations:{candidate:true,state:cancellationState(),setupParent:{failed:false}}});
+  for(const key of ['adminSourcesVerified','stable','cleanup.verified','direct.registeredResourcesClosed','dockerCleanup.verified','reservation.removalVerified','reservation.fdClosed','privacy.sourceComplete','privacy.kindsComplete','privacy.captureComplete']){
+    const f=make(),parts=key.split('.');if(parts.length===1)f.value[key]=false;else f.value[parts[0]][parts[1]]=false;assert.equal(__reconcilePrivacyAdminSequence(f.value,f.observations,1),false,key);}
+  for(const mutate of [f=>{f.value.reportFailures=[{phase:'report-write',code:'EIO'}];},f=>{f.value.adminSequenceObserved=false;},f=>{f.observations.setupParent.failed=true;},f=>{f.observations.candidate=false;},f=>{f.value.privacy.reason='PARTIAL_REGISTRY_NO_GLOBAL_SEAL';}]){
+    const f=make();mutate(f);assert.equal(__reconcilePrivacyAdminSequence(f.value,f.observations,1),false);assert.equal(__privacyAdminResult(f.value,f.observations),'INCOMPLETO');}
+  const f=make();assert.equal(__reconcilePrivacyAdminSequence(f.value,f.observations,0),false);assert.equal(__reconcilePrivacyAdminSequence(f.value,f.observations,1),false);
+});
+test('PF04 final source gate observes original parent deadline even after disarmed finalizer and cannot preserve a prior nominal',async()=>{
+  const f=await privacyParentFixture(__privacyAdminNodeObserved,'privacy-browser-admin-auth-mail');f.ready.resolve({});await f.parent.prepareNode();await f.launch();
+  const binding=f.controller.binding(f.capability);for(const phase of ['BOUND','CLOSED'])assert.ok(f.controller.acknowledge(f.capability,`CRM_QA_CONTROL run=pf01-parent-fake resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424242 phase=${phase}`));
+  f.finishNode(adminNodeOutcome());f.rootAdapter.emit('exit',0,null);f.rootAdapter.emit('close',0,null);await f.parent.settleJvm();
+  const value={adminSequenceObserved:true,adminSourcesVerified:true,stable:true,cancelled:false,nativeFailure:false,timedOut:false,unknownOutput:false,cleanup:{verified:true},direct:{registeredResourcesClosed:true},dockerCleanup:{verified:true},reservation:{removalVerified:true,fdClosed:true},reportFailures:[],exitCode:1,privacy:adminScopePrivacy()};
+  await f.finalize({originalExitCode:1});f.advance(600000);f.regressEpoch();const observations={candidate:true,state:f.state,setupParent:f.parent};
+  assert.equal(__reconcilePrivacyAdminSequence(value,observations,1),false);assert.equal(f.parent.failed,true);assert.ok(f.changes.includes('timedOut'));assert.equal(value.adminSourcesVerified,false);assert.equal(value.passed,false);
+  assert.equal(value.exitCode,130);assert.equal(__privacyAdminResult(value,observations),'CANCELLED');
+  await f.owner.close();
+});
+test('PF04 AR167 F1 last result cut revokes both success flags after prior valid reconcile for expiry cancellation and report uncertainty',async()=>{
+  const make=()=>({adminSequenceObserved:true,adminSourcesVerified:true,stable:true,cancelled:false,nativeFailure:false,timedOut:false,unknownOutput:false,cleanup:{verified:true},direct:{registeredResourcesClosed:true},dockerCleanup:{verified:true},reservation:{removalVerified:true,fdClosed:true},reportFailures:[],exitCode:1,privacy:adminScopePrivacy()});
+  const f=await privacyParentFixture(__privacyAdminNodeObserved,'privacy-browser-admin-auth-mail');
+  try{f.ready.resolve({});await f.parent.prepareNode();await f.launch();const binding=f.controller.binding(f.capability);
+    for(const phase of ['BOUND','CLOSED'])assert.ok(f.controller.acknowledge(f.capability,`CRM_QA_CONTROL run=pf01-parent-fake resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=424242 phase=${phase}`));
+    f.finishNode(adminNodeOutcome());f.rootAdapter.emit('exit',0,null);f.rootAdapter.emit('close',0,null);await f.parent.settleJvm();await f.finalize({originalExitCode:1});
+    const value=make(),observations={candidate:true,state:f.state,setupParent:f.parent};assert.equal(__reconcilePrivacyAdminSequence(value,observations,1),true);
+    f.advance(600000);f.regressEpoch(); // Expiry ONLY between successful reconcile and the final result read.
+    value.result=__privacyAdminResult(value,observations);assert.equal(value.result,'CANCELLED');assert.equal(value.exitCode,130);
+    assert.equal(value.adminSequenceObserved,false,'LAST_RESULT_MUST_REVOKE_SEQUENCE');assert.equal(value.adminSourcesVerified,false,'LAST_RESULT_MUST_REVOKE_SOURCES');
+    const persisted=JSON.parse(JSON.stringify(value));assert.equal(persisted.adminSequenceObserved,false);assert.equal(persisted.adminSourcesVerified,false);
+  }finally{await f.owner.close();}
+  for(const mode of ['cancel-last-check','exit130','literal-cancelled','report-failed','late-admission','exit0']){
+    const state=cancellationState();let flip=false;const parent={gate(){if(flip&&mode==='late-admission')throw new Error('PRIVATE_ADMISSION');},get failed(){if(flip&&mode==='cancel-last-check')admitCancellation(state);return false;},timedOut:false};
+    const value=make(),observations={candidate:true,state,setupParent:parent};assert.equal(__reconcilePrivacyAdminSequence(value,observations,1),true);flip=true;
+    if(mode==='exit130')value.exitCode=130;if(mode==='literal-cancelled')value.result='CANCELLED';if(mode==='report-failed')value.reportFailures.push({phase:'report-write',code:'EIO'});if(mode==='exit0')value.exitCode=0;
+    value.result=__privacyAdminResult(value,observations);assert.equal(value.result,['report-failed','late-admission','exit0'].includes(mode)?'INCOMPLETO':'CANCELLED');
+    assert.equal(value.adminSequenceObserved,false,mode);assert.equal(value.adminSourcesVerified,false,mode);
+    if(value.result==='CANCELLED')assert.equal(value.exitCode,130);
+    flip=false;state.cancelled=false;value.cancelled=false;value.timedOut=false;value.exitCode=1;value.result='INCOMPLETO';value.reportFailures=[];
+    assert.equal(__reconcilePrivacyAdminSequence(value,observations,1),false,'NO_FALSE_TO_TRUE_RESTORE');
+  }
+});
 test('PF03 literal selector and exact Java summary remain separate from PF01/PF02 and CLI, without importing preparing adapters',async()=>{
   const base=publicJavaSummary(),selector=base.selector;assert.equal(typeof runPrivacyBrowserPublicAuthMail,'function');
   assert.deepEqual(businessNativeSelections[selector],{ids:['PF03'],deadlineMs:600000,cancellation:false});assert.throws(()=>options([selector]));
