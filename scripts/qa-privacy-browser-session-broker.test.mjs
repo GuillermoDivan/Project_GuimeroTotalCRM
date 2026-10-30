@@ -2,7 +2,7 @@ import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
-import { createPrivacySessionBroker } from './qa-privacy-browser-session-broker.mjs';
+import { createPrivacySessionBroker, openPrivacyUserSession, claimPrivacyUserSession } from './qa-privacy-browser-session-broker.mjs';
 import { runPrivacyBrowserSession } from './qa-privacy-browser-session.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 
@@ -21,10 +21,8 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const binding = () => ({ run: '20261030040000000-11111111-1111-4111-8111-111111111111', resource: '22222222-2222-4222-8222-222222222222', operation: '33333333-3333-4333-8333-333333333333', session: '44444444-4444-4444-8444-444444444444', nonce: 'Q'.repeat(43) });
 const fixtures = [];
-afterEach(async () => { for (const f of fixtures.splice(0)) { for (const restore of f.restore) restore(); await f.attachment.close(); check(f.capture.captureSummary().sourceComplete, 'FAKE_CAPTURE_SOURCE_CLOSED'); } });
+afterEach(async () => { for (const f of fixtures.splice(0)) { for (const restore of f.restore) restore(); if (f.attachment) { await f.attachment.close(); check(f.capture.captureSummary().sourceComplete, 'FAKE_CAPTURE_SOURCE_CLOSED'); } } });
 function fixture(config = {}) {
-  const capture = new PrivacyBrowserCapture(), context = new EventEmitter(); context.pages = () => []; context.close = async () => context.emit('close'); const attachment = capture.attach(context);
-  context.emit('console', { args: () => [], text: () => 'ordinary session broker diagnostic', type: () => 'log', location: () => ({ url: '', line: 0, column: 0 }) });
   const state = { alive: true, healthy: true, frames: [], replies: 0, last: null, phase: 'INPUTS', registerSeq: 0, actionSeq: 0, events: [], oracle: null, onSend: null, beforeReply: null };
   const counts = Object.fromEntries(kinds.map(k => [k, 0])), assigned = config.account ?? account, negative = config.invalidPassword ?? invalidPassword, verif = config.verification ?? verification;
   const originalBinding = binding();
@@ -49,8 +47,17 @@ function fixture(config = {}) {
       if (state.beforeReply) await state.beforeReply(frame);
       if (config.transform) ack = config.transform(ack, frame); state.events.push('reply'); return ack;
     }, healthy: () => state.healthy };
-  const options = { wire, binding: originalBinding, origin, capture, active: () => state.alive };
-  const f = { state, capture, context, attachment, options, restore: [], open: overrides => createPrivacySessionBroker({ ...options, ...overrides }) }; fixtures.push(f); return f;
+  const options = { wire, binding: originalBinding, origin, capture: undefined, active: () => state.alive };
+  const authOptions = () => ({ wire, binding: originalBinding, origin, active: options.active });
+  const f = { state, capture: undefined, context: undefined, attachment: undefined, options, restore: [],
+    open: overrides => createPrivacySessionBroker({ ...options, ...overrides }),
+    session: overrides => openPrivacyUserSession({ ...authOptions(), ...overrides }),
+    claim: (session, overrides) => claimPrivacyUserSession({ session, ...authOptions(), ...overrides }),
+    makeCapture() { check(!f.capture, 'ONE_LATE_BROWSER_CAPTURE_IN_FAKE_OWNER');
+      f.capture = new PrivacyBrowserCapture(); f.context = new EventEmitter(); f.context.pages = () => []; f.context.close = async () => f.context.emit('close'); f.attachment = f.capture.attach(f.context); options.capture = f.capture;
+      f.context.emit('console', { args: () => [], text: () => 'ordinary session broker diagnostic', type: () => 'log', location: () => ({ url: '', line: 0, column: 0 }) }); return f.capture;
+    } };
+  if (!config.deferCapture) f.makeCapture(); fixtures.push(f); return f;
 }
 function sequence(cap, tokens = [a1, r1, a2, r2]) {
   return [() => cap.remember.remember('email', cap.account.email), () => cap.remember.remember('password', cap.account.password),
@@ -115,8 +122,8 @@ function pageModel(f, config = {}) {
     remember: cap.remember, broker: cap.broker, active: () => p.alive && f.state.alive }); } };
 }
 
-test('SESSION broker import is inert with one creator and no runtime ownership socket or early privacy evaluation', async () => {
-  const mod = await import('./qa-privacy-browser-session-broker.mjs?inert'); check(Object.keys(mod).join() === 'createPrivacySessionBroker');
+test('SESSION broker import is inert with exactly direct open claim exports and no runtime ownership or early privacy evaluation', async () => {
+  const mod = await import('./qa-privacy-browser-session-broker.mjs?inert'); check(Object.keys(mod).sort().join() === 'claimPrivacyUserSession,createPrivacySessionBroker,openPrivacyUserSession');
   const source = await readFile(new URL('./qa-privacy-browser-session-broker.mjs', import.meta.url), 'utf8'); check(!/process\.|spawn|createServer|createConnection|writeFile|console\.|\.seal\(|\.evaluate\(|localStorage/.test(source));
 });
 test('SESSION broker nominal AUTH separate thirteen dispatches nine registrations four actions independent sequences remain OPEN capture', async () => {
@@ -293,4 +300,87 @@ test('SESSION contract source pins preserve Java registration frames writer pari
   check(protocol.includes('enum PrivacyFlow { AUTH_MAIL, SESSION, CONTACT_LIMIT }') && protocol.includes('"op","caseId","phase","seq","kind","value"') && protocol.includes('registry.register(kind, value)'));
   check(bridge.includes('without(com.fasterxml.jackson.core.json.JsonWriteFeature.WRITE_HEX_UPPER_CASE)') && core.includes('counts.assertions===4') && core.includes("await register('body',negativeBody)"));
   check(jwt.includes('now.plusMillis(expiration)') && props.includes('access-token-expiration=7200000') && props.includes('refresh-token-expiration=172800000'));
+});
+test('SESSION staging opens AUTH without any capture Remember or exposed credentials and returns only private PREPARED metadata', async () => {
+  const f = fixture({ deferCapture: true }), session = await f.session();
+  check(!f.capture && !f.attachment && f.state.frames.length === 1 && f.state.registerSeq === 0 && session.apiOrigin() === apiOrigin);
+  check(Object.isFrozen(session) && JSON.stringify(session) === '{}' && Object.getOwnPropertyNames(session).sort().join() === 'apiOrigin,status,stop');
+  check(session.status().state === 'PREPARED' && session.status().c3 === 'INCOMPLETE' && material.every(v => !JSON.stringify(session.status()).includes(v)));
+});
+test('SESSION staging reserves original wire before AUTH await rejects duplicate attempts and detects binding mutation before ACK read', async () => {
+  const f = fixture({ deferCapture: true }), hold = deferred(), entered = deferred(); f.state.onSend = async () => { entered.resolve(); await hold.promise; };
+  const work = rejected(() => f.session());
+  try { await entered.promise; await rejected(() => f.session()); f.options.binding.nonce = 'R'.repeat(43); hold.resolve(); await work;
+    check(f.state.frames.length === 1 && f.state.replies === 0 && !f.capture); } finally { hold.resolve(); await work; }
+});
+test('SESSION claim requires original WeakMap capability wire binding origin identity and cannot clone or consume twice', async () => {
+  for (const make of [() => ({ session: {} }), f => ({ wire: { ...f.options.wire } }), f => ({ binding: { ...f.options.binding } }), () => ({ origin: origin + '/' })]) {
+    const f = fixture({ deferCapture: true }), session = await f.session(); await rejected(() => f.claim(session, make(f))); check(!f.capture && f.state.frames.length === 1);
+  }
+  const f = fixture({ deferCapture: true }), session = await f.session(), claim = f.claim(session); await rejected(() => f.claim(session)); await rejected(() => claim.apiOrigin());
+  check(session.status().state === 'INVALID' && f.state.frames.length === 1);
+});
+test('SESSION claim consumes proof before source callback and exposes only private apiOrigin stop attachCapture', async () => {
+  const f = fixture({ deferCapture: true }), session = await f.session(); let observed;
+  const claim = f.claim(session, { active: () => { observed = session.status().state; return true; } });
+  check(observed === 'CONSUMED' && Object.isFrozen(claim) && JSON.stringify(claim) === '{}' && Object.getOwnPropertyNames(claim).sort().join() === 'apiOrigin,attachCapture,stop');
+  check(claim.apiOrigin() === apiOrigin && !f.capture && f.state.registerSeq === 0);
+  const reentrant = fixture({ deferCapture: true }), original = await reentrant.session(); let cycle = false, calls = 0, guarded;
+  guarded = reentrant.claim(original, { active: () => { calls++; if (cycle) { try { guarded.apiOrigin(); } catch {} } return true; } });
+  const before = calls; cycle = true; await rejected(() => guarded.apiOrigin());
+  check(calls === before + 1 && original.status().state === 'INVALID' && reentrant.state.frames.length === 1, 'ABSORBED_REENTRY_NEVER_INVOKES_NEXT_ACTIVITY');
+});
+test('SESSION attachment reservation precedes its await and repeated attach cannot create another Remember or reauthenticate', async () => {
+  const f = fixture({ deferCapture: true }), session = await f.session(), claim = f.claim(session), capture = f.makeCapture();
+  const first = rejected(() => claim.attachCapture(capture)); await rejected(() => claim.attachCapture(capture)); await first;
+  check(f.state.frames.length === 1 && f.state.registerSeq === 0 && f.capture.secretSummary().values === 0 && session.status().state === 'INVALID');
+});
+test('SESSION attach rejects forged nonfresh or overridden genuine captures and never permits a replacement after failure', async () => {
+  for (const mode of ['clone', 'proxy', 'nonempty', 'override']) {
+    const f = fixture({ deferCapture: true }), session = await f.session(), claim = f.claim(session), cap = f.makeCapture(); let supplied = cap;
+    if (mode === 'clone') supplied = Object.create(cap); if (mode === 'proxy') supplied = new Proxy({}, {});
+    if (mode === 'nonempty') cap.registerSecret('email', account.email);
+    if (mode === 'override') { Object.defineProperty(cap, 'captureSummary', { value: () => ({}), configurable: true }); f.restore.push(() => { delete cap.captureSummary; }); }
+    await rejected(() => claim.attachCapture(supplied)); if (mode === 'override') delete cap.captureSummary;
+    await rejected(() => claim.attachCapture(cap)); check(f.state.frames.length === 1 && f.state.registerSeq === 0);
+  }
+});
+test('SESSION staged capture cannot be stolen by another direct wire and direct pre AUTH capture race remains exclusive', async () => {
+  const f = fixture({ deferCapture: true }), session = await f.session(), claim = f.claim(session), capture = f.makeCapture(), cap = await claim.attachCapture(capture);
+  const other = fixture(); await rejected(() => other.open({ capture })); check(other.state.frames.length === 0); await prefix(cap); check(cap.status().state === 'OBSERVED');
+  const direct = fixture(), hold = deferred(), entered = deferred(); direct.state.onSend = async frame => { if (!frame.op) { entered.resolve(); await hold.promise; } };
+  const work = direct.open(); try { await entered.promise; const race = fixture(); await rejected(() => race.open({ capture: direct.capture })); check(race.state.frames.length === 0);
+    hold.resolve(); await prefix(await work); } finally { hold.resolve(); await work; }
+});
+test('SESSION staged AUTH before late capture composes same genuine core six four and identical thirteen dispatch protocol as direct API', async () => {
+  const staged = fixture({ deferCapture: true }), session = await staged.session(), claim = staged.claim(session); check(!staged.capture);
+  const capture = staged.makeCapture(), cap = await claim.attachCapture(capture), page = pageModel(staged), result = await page.run(cap);
+  check(capture === staged.capture && result.counts.functional === 6 && result.counts.assertions === 4 && cap.status().registrations === 9 && staged.state.frames.length === 14 && !capture.secretSummary().sealed);
+  const direct = fixture(), directCap = await direct.open(); await prefix(directCap);
+  check(JSON.stringify(staged.state.frames) === JSON.stringify(direct.state.frames), 'SAME_AUTH_PLUS_THIRTEEN_EXACT_FRAME_SEQUENCE_NO_PHASE_DRIFT');
+});
+test('SESSION staged STOP during original AUTH ACK waits settlement without a capture then old proof cannot reactivate', async () => {
+  const f = fixture({ deferCapture: true }), hold = deferred(), entered = deferred(); let done = false;
+  f.state.beforeReply = async () => { entered.resolve(); await hold.promise; };
+  const work = rejected(() => f.session()).then(() => { done = true; });
+  try { await entered.promise; f.state.alive = false; await tick(); check(!done && !f.capture); hold.resolve(); await work; f.state.alive = true; await rejected(() => f.session()); check(f.state.frames.length === 1); }
+  finally { hold.resolve(); await work; }
+  const stopped = fixture({ deferCapture: true }), session = await stopped.session(); session.stop(); check(session.status().state === 'STOPPED'); await rejected(() => stopped.claim(session));
+});
+test('SESSION STOP during attachment microtask settles creation without registering inputs or allowing UI and keeps claim consumed', async () => {
+  const f = fixture({ deferCapture: true }), session = await f.session(); let stopOnAttach = false, claim;
+  claim = f.claim(session, { active: () => { if (stopOnAttach) queueMicrotask(() => claim.stop()); return true; } }); stopOnAttach = true;
+  const capture = f.makeCapture(); let done = false; const work = rejected(() => claim.attachCapture(capture)).then(() => { done = true; });
+  check(!done); await work; stopOnAttach = false; await rejected(() => claim.apiOrigin()); await rejected(() => f.claim(session));
+  check(done && capture.secretSummary().values === 0 && f.state.frames.length === 1 && session.status().state === 'INVALID');
+});
+test('SESSION staging enforces anti getter Proxy functions and retains pre registration sink data without sealing or claiming source completeness', async () => {
+  let reads = 0; const trap = () => { reads++; throw rawError(); }, proxy = new Proxy(() => true, { apply: trap, get: trap });
+  const bad = fixture({ deferCapture: true }); await rejected(() => bad.session({ active: proxy })); check(bad.state.frames.length === 0);
+  const wire = { next: async () => ({}), healthy: () => true, send: proxy }; await rejected(() => fixture({ deferCapture: true }).session({ wire }));
+  const f = fixture({ deferCapture: true }), session = await f.session(); await rejected(() => f.claim(session, { active: proxy })); check(reads === 0);
+  const retained = fixture({ deferCapture: true }), s = await retained.session(), claim = retained.claim(s), capture = retained.makeCapture();
+  retained.context.emit('console', { args: () => [], text: () => account.email, type: () => 'error', location: () => ({ url: '', line: 0, column: 0 }) });
+  const cap = await claim.attachCapture(capture); await prefix(cap); const summary = capture.captureSummary();
+  check(summary.events.console.count === 2 && summary.sourceComplete === false && capture.secretSummary().counts.email === 1 && !capture.secretSummary().sealed && !capture.secretSummary().complete, 'RETAINED_ORIGINAL_RAM_NOT_SEALED_OR_SOURCE_VERIFIED');
 });
