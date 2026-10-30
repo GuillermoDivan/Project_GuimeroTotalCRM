@@ -359,6 +359,16 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         var observed=smtp.observation();active();check(observed.consumed()==privacyConfirmationAttempt);return observed;
     }
     String apiOrigin() throws Exception { active();return "http://127.0.0.1:"+httpPort; }
+    /** Fixed test-only JWT/decoder/effective-TTL access; no arbitrary bean, configuration or secret selector. */
+    PrivacySessionOracle.Security privacySessionSecurity() throws Exception {
+        active();check(privacyBrowser&&context!=null&&context.isActive());
+        var jwt=context.getBean(com.Guimero.GestionTotal.Security.JwtService.class);
+        var decoder=context.getBean(org.springframework.security.oauth2.jwt.JwtDecoder.class);
+        check(context.getBean(java.time.Clock.class)==clock&&jwt.getClock()==clock);
+        long access=context.getEnvironment().getRequiredProperty("security.jwt.access-token-expiration",Long.class);
+        long refresh=context.getEnvironment().getRequiredProperty("security.jwt.refresh-token-expiration",Long.class);
+        var result=new PrivacySessionOracle.Security(jwt,decoder,access,refresh);active();return result;
+    }
     synchronized void registerBrowserBroker(AutoCloseable broker) throws Exception { active();check(browserBroker==null);browserBroker=Objects.requireNonNull(broker); }
     record ConcurrentCall(String method, String path, Object body, String access) { }
     record ConcurrentResult(int status, String code) { }
