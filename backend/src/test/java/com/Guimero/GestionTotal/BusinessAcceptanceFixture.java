@@ -114,8 +114,9 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         return open(FailurePoint.NONE,null,true);
     }
     static BusinessAcceptanceFixture openPrivacyBrowser(String origin) throws Exception {
-        check(BusinessFixtureMain.privacyBrowserSetup()||BusinessFixtureMain.privacyBrowserBuild()||BusinessFixtureMain.privacyBrowserPublic());
-        PrivacyBrowserFixtureIT.admitPreparedOrigin(origin); // Bound stdin + live JVM receiver, never an origin regex as authority.
+        check(BusinessFixtureMain.privacyBrowserSetup()||BusinessFixtureMain.privacyBrowserBuild()||BusinessFixtureMain.privacyBrowserPublic()||BusinessFixtureMain.privacyBrowserAdmin());
+        if(BusinessFixtureMain.privacyBrowserAdmin())PrivacyAdminBrowserFixtureIT.admitPreparedOrigin(origin);
+        else PrivacyBrowserFixtureIT.admitPreparedOrigin(origin); // Bound stdin + live JVM receiver, never an origin regex as authority.
         return open(FailurePoint.NONE,origin,true);
     }
     private static BusinessAcceptanceFixture open(FailurePoint failurePoint,String frontendOrigin) throws Exception {
@@ -284,7 +285,8 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
                 }).build();
         if(privacyBrowser)privacyClientReturns++;return client;
     }
-    void active() throws Exception { check(!closed); owner.active(true);if(BusinessFixtureMain.privacyBrowserPublic())PrivacyBrowserFixtureIT.publicActive(owner); }
+    void active() throws Exception { check(!closed); owner.active(true);if(BusinessFixtureMain.privacyBrowserAdmin())PrivacyAdminBrowserFixtureIT.adminActive(owner);
+        else if(BusinessFixtureMain.privacyBrowserPublic())PrivacyBrowserFixtureIT.publicActive(owner); }
     Account account() {
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
         var account = new Account("u" + id, id + "@example.invalid", "Pwd-" + id + "!");

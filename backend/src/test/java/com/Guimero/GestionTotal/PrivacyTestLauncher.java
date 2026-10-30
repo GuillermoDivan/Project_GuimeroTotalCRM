@@ -194,6 +194,12 @@ public final class PrivacyTestLauncher {
     static Outcome executePrivacyBrowserPublic(Map<String,String> results) {
         BusinessFixtureSession.current();return executeSelections(privacyBrowserPublicSelections(),null,false,results);
     }
+    static List<Selection> privacyBrowserAdminSelections() {
+        return List.of(new Selection("PF04",PrivacyAdminBrowserFixtureIT.class.getName(),"adminAuthMailEndsPartialAfterOwnedCleanup"));
+    }
+    static Outcome executePrivacyBrowserAdmin(Map<String,String> results) {
+        BusinessFixtureSession.current();return executeSelections(privacyBrowserAdminSelections(),null,false,results);
+    }
     static Outcome discoveryFailureControl() {
         return execute(PrivacyCanaryTest.BenignControl.class, List.of("exercise"), null, true);
     }
