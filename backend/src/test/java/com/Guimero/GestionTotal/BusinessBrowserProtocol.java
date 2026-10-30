@@ -2,6 +2,8 @@ package com.Guimero.GestionTotal;
 
 import java.io.*;
 import java.net.*;
+import java.nio.ByteBuffer;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.*;
@@ -43,7 +45,7 @@ final class BusinessBrowserProtocol {
     private static JsonNode readFrame(InputStream input,Socket socket,int idle,LongSupplier remaining,LongSupplier clock) throws Exception {
         // Idle between UI operations is not a partly received frame. Once a frame starts it has 5s.
         int wait=boundedTimeout(idle,remaining);if(socket!=null)socket.setSoTimeout(wait);
-        int first=input.read();boundedTimeout(idle,remaining);if(first<0)return null;
+        int first=input.read();boundedTimeout(idle,remaining);if(first<0){check(first==-1);return null;}
         wait=boundedTimeout(5000,remaining);if(socket!=null)socket.setSoTimeout(wait);
         // PF02's absolute budget also bounds every partial read; frame progress cannot renew either clock.
         final long frameDeadline=clock==null?0:clock.getAsLong()+5000000000L;
@@ -56,7 +58,12 @@ final class BusinessBrowserProtocol {
         var data=new DataInputStream(framed);
         int length=(first<<24)|(data.readUnsignedByte()<<16)|(data.readUnsignedByte()<<8)|data.readUnsignedByte();
         check(length>0 && length<=4096);byte[] bytes=data.readNBytes(length);check(bytes.length==length);
-        var node=JSON.readTree(bytes);boundedTimeout(5000,remaining);return node;
+        // Decode exactly UTF-8 before parsing: byte[] autodetection would also accept NUL-interleaved UTF-16/32.
+        String text=StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString();
+        // Preserve the original reader's single leading UTF-8 BOM; no trim, normalization or other byte elision.
+        if(!text.isEmpty()&&text.charAt(0)=='\ufeff')text=text.substring(1);
+        var node=JSON.readTree(text);check(node!=null);boundedTimeout(5000,remaining);return node;
     }
     static void write(OutputStream output,Object value) throws Exception {
         byte[] bytes=JSON.writeValueAsBytes(value);check(bytes.length>0 && bytes.length<=4096);
