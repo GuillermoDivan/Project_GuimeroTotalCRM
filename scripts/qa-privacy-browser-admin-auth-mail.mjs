@@ -149,7 +149,13 @@ export async function runPrivacyBrowserAdminAuthMail(options) {
     need(await step(() => broker[name](), 'BROKER') === true, 'BROKER'); counts.assertions++;
   };
   const fill = async (scope, key, value) => step(() => scope.locator(`[formcontrolname="${key}"]`).fill(value, { timeout: 15000 }), 'FORM');
-  const button = (scope, name) => step(() => scope.getByRole('button', { name, exact: true }).click({ timeout: 15000 }), 'SUBMIT');
+  const button = (scope, name) => step(() => {
+    need(['Iniciar Sesión', 'Nuevo Usuario', 'Crear Usuario', 'Cerrar sesión', 'Reenviar correo de confirmación'].includes(name), 'SUBMIT');
+    // CSS-generated icon content may enter accessible names, but is NOT DOM full text.
+    // Keep SDK strict uniqueness/actionability; no count snapshot, first(), force or fallback.
+    const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    return scope.getByRole('button').filter({ hasText: new RegExp('^\\s*' + literal + '\\s*$') }).click({ timeout: 15000 });
+  }, 'SUBMIT');
   const goto = url => step(() => page.goto(url, { timeout: 15000 }), 'NAVIGATION');
   const urlIs = url => step(() => page.waitForURL(url, { timeout: 15000 }), 'NAVIGATION');
   const noTokens = body => need(!Object.hasOwn(body, 'access') && !Object.hasOwn(body, 'refresh'), 'RESPONSE');

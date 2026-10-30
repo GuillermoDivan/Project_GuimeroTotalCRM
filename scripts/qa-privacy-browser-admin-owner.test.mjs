@@ -72,11 +72,15 @@ function fixture(config={}){
   else if(name==='Cerrar sesión'){route='/iniciar-sesion';response('/api/auth/logout',204,{});}
   else if(name==='Reenviar correo de confirmación'){resends++;if(resends===2){need(graph.clock===61);graph.mails++;graph.token=newToken;}response('/api/auth/resend-verification',200,{message:resendMessage});}
   else need(false,'CLOSED_BUTTON');}});
+  const buttonLocator=(role,settings,names)=>{need(role==='button'&&settings===undefined,'ROLE_ONLY_NO_ACCESSIBLE_NAME');return {filter(value){
+    need(Object.keys(value).join()==='hasText'&&value.hasText instanceof RegExp&&value.hasText.flags===''&&value.hasText.source.startsWith('^\\s*')&&value.hasText.source.endsWith('\\s*$'),'ANCHORED_DOM_TEXT');
+    const matches=names.filter(name=>value.hasText.test('\n '+name.replaceAll(' ',' \n ')+' '));need(matches.length===1&&!value.hasText.test('No '+matches[0])&&!value.hasText.test(matches[0]+' extra'),'EXACT_SOURCE_LABEL');
+    return {async click(args){need(matches.length===1&&args.timeout===15000,'STRICT_CLICK_BOUND');await button(matches[0]).click(args);}};}};};
   const locator=selector=>({async fill(value){mark('fill');if(selector.includes('email'))email=value;},async waitFor(){},
     async textContent(){return selector.includes('status')?resendMessage:oldMessage;},async count(){return dom==='success'?1:0;}});
-  const form={locator,getByRole:(_,cfg)=>button(cfg.name),async waitFor(cfg){need(modal===(cfg.state==='visible'));}};
+  const form={locator,getByRole:(role,cfg)=>buttonLocator(role,cfg,['Crear Usuario']),async waitFor(cfg){need(modal===(cfg.state==='visible'));}};
   const page={on:(...args)=>http.on(...args),off:(...args)=>http.off(...args),locator,
-    getByRole:(role,cfg)=>role==='dialog'?form:role==='heading'?{async waitFor(){need(dom==='success');},async count(){return dom==='success'?1:0;}}:button(cfg.name),
+    getByRole:(role,cfg)=>role==='dialog'?form:role==='heading'?{async waitFor(){need(dom==='success');},async count(){return dom==='success'?1:0;}}:buttonLocator(role,cfg,['Iniciar Sesión','Nuevo Usuario','Cerrar sesión','Reenviar correo de confirmación']),
     async waitForURL(value){need(value===origin+route);},async goto(value){mark('goto');if(config.goto)await config.goto(state);route=new URL(value).pathname;
       if(route==='/verificar-email'){verifies++;const token=new URL(value).searchParams.get('token');
         if(verifies===1){need(token===oldToken&&graph.token===newToken);dom='error';response('/api/auth/verify-email',400,denial(400,'EMAIL_VERIFICATION_FAILED',oldMessage));}

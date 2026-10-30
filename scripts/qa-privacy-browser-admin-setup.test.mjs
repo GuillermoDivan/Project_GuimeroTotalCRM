@@ -53,8 +53,12 @@ async function withSetup(config,action){
     else if(name==='Nuevo Usuario')modal=true;else if(name==='Crear Usuario'){modal=false;graph.created=true;graph.mails=1;const {password,...fields}=account;respond('/api/users',201,{id:'fixture-id',...fields,role:'USER',enabled:true,createdAt:null,updatedAt:null});}
     else if(name==='Cerrar sesión'){route='/iniciar-sesion';respond('/api/auth/logout',204,{});}else if(name==='Reenviar correo de confirmación'){resends++;if(resends===2){check(graph.clock===61);graph.mails++;graph.token=newToken;}respond('/api/auth/resend-verification',200,{message:resendMessage});}}});
   const locator=selector=>({async fill(value){if(selector.includes('email'))email=value;},async waitFor(){},async textContent(){return selector.includes('status')?resendMessage:oldMessage;},async count(){return dom==='success'?1:0;}});
-  const form={locator,getByRole:(_,s)=>button(s.name),async waitFor(s){check(modal===(s.state==='visible'));}};
-  const page={on:(...args)=>http.on(...args),off:(...args)=>http.off(...args),locator,getByRole:(role,s)=>role==='dialog'?form:role==='heading'?{async waitFor(){check(dom==='success');},async count(){return dom==='success'?1:0;}}:button(s.name),
+  const buttonLocator=(role,settings,names)=>{check(role==='button'&&settings===undefined,'ROLE_ONLY_NO_NAME');return {filter(value){
+    check(Object.keys(value).join()==='hasText'&&value.hasText instanceof RegExp&&value.hasText.flags===''&&value.hasText.source.startsWith('^\\s*')&&value.hasText.source.endsWith('\\s*$'),'ANCHORED_DOM_LABEL');
+    const matches=names.filter(name=>value.hasText.test('\n '+name.replaceAll(' ',' \n ')+' '));check(matches.length===1&&!value.hasText.test('No '+matches[0])&&!value.hasText.test(matches[0]+' extra'),'ONLY_LITERAL_LABEL');
+    return {async click(args){check(matches.length===1&&args.timeout===15000,'SDK_STRICT_CLICK');await button(matches[0]).click(args);}};}};};
+  const form={locator,getByRole:(role,s)=>buttonLocator(role,s,['Crear Usuario']),async waitFor(s){check(modal===(s.state==='visible'));}};
+  const page={on:(...args)=>http.on(...args),off:(...args)=>http.off(...args),locator,getByRole:(role,s)=>role==='dialog'?form:role==='heading'?{async waitFor(){check(dom==='success');},async count(){return dom==='success'?1:0;}}:buttonLocator(role,s,['Iniciar Sesión','Nuevo Usuario','Cerrar sesión','Reenviar correo de confirmación']),
     async waitForURL(value){check(value===origin+route);},async goto(value){events.push('UI');route=new URL(value).pathname;if(route==='/verificar-email'){verifies++;
       if(verifies===1){check(new URL(value).searchParams.get('token')===oldToken);dom='error';respond('/api/auth/verify-email',400,denial(400,'EMAIL_VERIFICATION_FAILED',oldMessage));}
       else{dom='success';graph.verified=true;graph.consumed=1;respond('/api/auth/verify-email',200,{message:'Correo confirmado. Ya podés iniciar sesión.'});}}}};

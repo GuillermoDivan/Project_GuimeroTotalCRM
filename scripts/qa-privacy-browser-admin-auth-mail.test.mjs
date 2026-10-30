@@ -94,9 +94,35 @@ function fixture(options = {}) {
     } else check(false, 'CLOSED_BUTTON_SET');
     await mark('action:' + phase);
   } });
+  // FAKE locator model: generated CSS content affects accessibleName, NOT DOM full text.
+  const buttonLocator = (scope, settings) => {
+    const names = scope === 'modal' ? ['Crear Usuario'] : ['Iniciar Sesión', 'Nuevo Usuario', 'Cerrar sesión', 'Reenviar correo de confirmación'];
+    const rowsNow = () => { const rows = names.map(name => ({ name, text: options.buttonText?.[name] ?? '\n  ' + name.replaceAll(' ', ' \n ') + '  ',
+      accessible: (options.generatedIcon && name !== 'Crear Usuario' ? String.fromCodePoint(0xe000) + ' ' : '') + (options.buttonText?.[name] ?? name) }));
+      if (options.duplicateButton) { const row = rows.find(r => r.name === options.duplicateButton); if (row) rows.push({ ...row }); } return rows;
+    };
+    const selected = matcher => ({ async click(args) {
+      if (options.beforeButtonClick) options.beforeButtonClick(); const matches = rowsNow().filter(matcher);
+      check(matches.length === 1, 'FAKE_SDK_STRICT_UNIQUE_BUTTON'); check(options.disabledButton !== matches[0].name, 'FAKE_SDK_DISABLED_BUTTON');
+      check(Object.keys(args).join() === 'timeout', 'NO_FORCE_OR_EXTRA_CLICK_OPTIONS');
+      await button(scope, matches[0].name).click(args);
+    } });
+    if (settings !== undefined) {
+      check(settings.exact === true && names.includes(settings.name), 'LEGACY_EXACT_ROLE_QUERY');
+      return selected(row => row.accessible === settings.name);
+    }
+    return { filter(filter) {
+      check(Object.keys(filter).join() === 'hasText' && filter.hasText instanceof RegExp && filter.hasText.flags === '', 'ONLY_LITERAL_DOM_REGEX');
+      const regex = filter.hasText;
+      check(regex.source.startsWith('^\\s*') && regex.source.endsWith('\\s*$'), 'FULL_DOM_TEXT_ANCHORS');
+      const intended = names.filter(name => regex.test(name)); check(intended.length === 1, 'EXACT_SOURCE_LABEL');
+      check(!regex.test('No ' + intended[0]) && !regex.test(intended[0] + ' extra'), 'NO_PREFIX_OR_SUFFIX_ALIAS');
+      return selected(row => regex.test(row.text));
+    } };
+  };
   function accountWithoutPassword() { const { password, ...rest } = account; return rest; }
   const form = { locator: selector => fill('modal', selector), getByRole(role, settings) {
-    check(role === 'button' && settings.name === 'Crear Usuario' && settings.exact === true, 'FIXED_MODAL_BUTTON'); return button('modal', settings.name);
+    check(role === 'button', 'FIXED_MODAL_BUTTON'); return buttonLocator('modal', settings);
   }, async waitFor(settings) {
     check(settings.timeout === 15000 && (settings.state === 'visible' ? modalOpen : !modalOpen), 'MODAL_STATE'); await mark('modal:' + settings.state);
   } };
@@ -143,7 +169,7 @@ function fixture(options = {}) {
         return { async waitFor(bound) { check(bound.timeout === 15000 && dom === 'success', 'SUCCESS_DOM_REQUIRED'); await mark('heading:' + phase); },
           async count() { check(settings.includeHidden === true, 'HIDDEN_HEADING_COUNTED'); await mark('count:heading'); return options.headingVisible || dom === 'success' ? 1 : 0; } };
       }
-      check(role === 'button' && settings.exact === true, 'FIXED_BUTTON'); return button('page', settings.name);
+      check(role === 'button', 'FIXED_BUTTON'); return buttonLocator('page', settings);
     },
   };
   const remember = {
@@ -504,4 +530,23 @@ test('functional BODY checks only the first ADMIN transaction and never demands 
 test('functional BODY original request observation rechecks STOP synchronously and cannot resume through an optimistic caller', async () => {
   let f; f = fixture({ postData: () => { f.stop(); return adminBody; }, touch: async event => { if (event === 'action:admin') f.resume(); } });
   await rejects(f, {}, 'STOPPED'); check(!f.events.includes('json:admin') && !f.events.includes('click:Nuevo Usuario'), 'NO_LATE_BODY_OR_RESPONSE_ACCEPTANCE');
+});
+test('B2 DOM locator accepts actual-label text despite FAKE generated accessible-name prefix and preserves full flow', async () => {
+  const f = fixture({ generatedIcon: true }); const result = await f.run();
+  check(result.state === 'ADMIN_RESEND_SEQUENCE_OBSERVED' && result.counts.functional === 9 && result.counts.assertions === 7, 'DOM_LABEL_NOT_PSEUDO_ACCESSIBLE_NAME');
+  check(f.events.includes('postData:admin') && f.events.includes('idempotent') && f.emitter.listenerCount('request') + f.emitter.listenerCount('response') === 0, 'BODY_AND_DETACH_UNCHANGED');
+});
+test('B2 DOM locator rejects prefix suffix aliases duplicate loading and disabled targets without sending the next request', async () => {
+  for (const text of ['No Iniciar Sesión', 'Iniciar Sesión extra', 'Iniciar Sesion', 'iniciar sesión', 'Iniciando sesión...']) {
+    const f = fixture({ buttonText: { 'Iniciar Sesión': text } }); await rejects(f, {}, 'SUBMIT');
+    check(!f.events.includes('json:admin') && !f.events.includes('click:Nuevo Usuario'), 'NO_WRONG_LABEL_REQUEST');
+  }
+  for (const options of [{ duplicateButton: 'Iniciar Sesión' }, { disabledButton: 'Iniciar Sesión' }]) {
+    const f = fixture(options); await rejects(f, {}, 'SUBMIT'); check(!f.events.includes('json:admin'), 'SDK_STRICT_OR_DISABLED_REJECTS');
+  }
+  const dynamic = { buttonText: {}, beforeButtonClick() { dynamic.buttonText['Iniciar Sesión'] = 'Iniciando sesión...'; } };
+  const changed = fixture(dynamic); await rejects(changed, {}, 'SUBMIT'); check(!changed.events.includes('json:admin'), 'NO_STALE_LOCATOR_SNAPSHOT_AUTHORITY');
+  const source = await readFile(new URL('./qa-privacy-browser-admin-auth-mail.mjs', import.meta.url), 'utf8');
+  const helper = source.slice(source.indexOf('const button ='), source.indexOf('const goto ='));
+  check(helper.includes("scope.getByRole('button').filter({ hasText:") && !/\.first\(|force\s*:|\.count\(/.test(helper), 'SDK_UNIQUENESS_NOT_FIRST_FORCE_OR_COUNT');
 });

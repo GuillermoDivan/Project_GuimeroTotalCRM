@@ -384,11 +384,18 @@ function domFixture(f, options = {}) {
       response('/api/auth/resend-verification', options.rateLimit ? 429 : 200, { message: resendMessage });
     } else check(false, 'CLOSED_DOM_BUTTON');
   } });
+  const buttonLocator = (role, settings, names) => { check(role === 'button' && settings === undefined, 'ROLE_ONLY_NO_ACCESSIBLE_NAME'); return { filter(value) {
+    check(Object.keys(value).join() === 'hasText' && value.hasText instanceof RegExp && value.hasText.flags === ''
+      && value.hasText.source.startsWith('^\\s*') && value.hasText.source.endsWith('\\s*$'), 'ANCHORED_LITERAL_DOM_FILTER');
+    const matches = names.filter(name => value.hasText.test('\n ' + name.replaceAll(' ', ' \n ') + ' '));
+    check(matches.length === 1 && !value.hasText.test('No ' + matches[0]) && !value.hasText.test(matches[0] + ' extra'), 'ONLY_SOURCE_FULL_LABEL');
+    return { async click(args) { check(matches.length === 1 && args.timeout === 15000, 'SDK_STRICT_CLICK_BOUND'); await button(matches[0]).click(args); } };
+  } }; };
   const locator = selector => ({ async fill(value) { check(f.capture.secretSummary().counts.email === 2 && f.capture.secretSummary().counts.body === 1 && f.state.phase === 'TOKENS', 'INPUTS_BEFORE_UI');
     if (selector.includes('email')) email = value; }, async waitFor() {}, async textContent() { return selector.includes('status') ? resendMessage : oldMessage; }, async count() { return dom === 'success' ? 1 : 0; } });
-  const form = { locator, getByRole: (_, cfg) => button(cfg.name), async waitFor(cfg) { check(modal === (cfg.state === 'visible'), 'MODAL_STATE'); } };
+  const form = { locator, getByRole: (role, cfg) => buttonLocator(role, cfg, ['Crear Usuario']), async waitFor(cfg) { check(modal === (cfg.state === 'visible'), 'MODAL_STATE'); } };
   const page = { on: (name, fn) => events.on(name, fn), off: (name, fn) => events.off(name, fn), locator,
-    getByRole(role, cfg) { return role === 'dialog' ? form : role === 'heading' ? { async waitFor() { check(dom === 'success'); }, async count() { return dom === 'success' ? 1 : 0; } } : button(cfg.name); },
+    getByRole(role, cfg) { return role === 'dialog' ? form : role === 'heading' ? { async waitFor() { check(dom === 'success'); }, async count() { return dom === 'success' ? 1 : 0; } } : buttonLocator(role, cfg, ['Iniciar Sesión', 'Nuevo Usuario', 'Cerrar sesión', 'Reenviar correo de confirmación']); },
     async goto(value) {
       route = new URL(value).pathname;
       if (route === '/verificar-email') {
