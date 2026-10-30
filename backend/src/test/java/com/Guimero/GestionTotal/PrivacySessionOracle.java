@@ -64,6 +64,8 @@ final class PrivacySessionOracle {
     }
     private static IllegalStateException rejected(){return new IllegalStateException(CODE);}
     private static void require(boolean value){if(!value)throw rejected();}
+    /** Revocation only: no IO, callback, reset or release of an admitted outer operation. */
+    synchronized void invalidate(){failed=true;}
     /** Source activity cannot revive a locally failed/reentrant operation. busy=true is the admitted outer scope. */
     private void gate(){require(!failed&&busy);}
     private void active() throws Exception {gate();data.active();gate();}

@@ -219,6 +219,38 @@ class PrivacySessionOracleTest {
             terminalWithoutData(s);
         }
     }
+    @Test void invalidationIsIdempotentBeforeFirstIoAndCannotGrantAuthority() throws Exception {
+        var s=new Session();s.oracle.invalidate();s.oracle.invalidate();
+        need(s.data.calls==0&&s.data.activeCalls==0&&s.data.advances==0&&s.data.aux.isEmpty());
+        terminalWithoutData(s);s.oracle.invalidate();terminalWithoutData(s);
+    }
+    @Test void invalidationBetweenAdmittedDataCallsCutsEveryFollowingCallback() throws Exception {
+        for(int stage:List.of(0,1,2,3)){
+            var nominal=new Session();reach(nominal,stage);int before=nominal.data.calls;run(nominal,stage);int count=nominal.data.calls-before;
+            for(int index=1;index<=count;index++){
+                var s=new Session();reach(s,stage);int target=s.data.calls+index;int[] at={-1,-1,-1};String[] original={null};
+                s.data.after=()->{if(s.data.calls==target){original[0]=s.data.lastCall;at[0]=s.data.activeCalls;at[1]=s.data.advances;at[2]=s.data.aux.size();s.oracle.invalidate();s.oracle.invalidate();}};
+                reject(()->run(s,stage));need(s.data.calls==target&&s.data.activeCalls==at[0]
+                        &&s.data.advances==at[1]+("advance".equals(original[0])?1:0)&&s.data.aux.size()==at[2]+("http".equals(original[0])?1:0));
+                terminalWithoutData(s);
+            }
+        }
+    }
+    @Test void invalidationDuringOriginalClockReadLetsItSettleWithoutStartingAnEffect() throws Exception {
+        var s=new Session();s.first();int reads=s.data.clock.reads;boolean[] settled={false};int[] active={-1};
+        s.data.clock.onInstant=()->{active[0]=s.data.activeCalls;s.oracle.invalidate();settled[0]=true;};
+        reject(s.oracle::advanceAccessExpiry);need(settled[0]&&s.data.clock.reads==reads+1&&s.data.activeCalls==active[0]&&s.data.advances==0&&s.data.aux.isEmpty());
+        terminalWithoutData(s);
+    }
+    @Test void invalidationInsideStartedAdvanceOrAuxPreservesOnlyOriginalCompletion() throws Exception {
+        for(int stage:List.of(1,2,3)){
+            var s=new Session();reach(s,stage);int advances=s.data.advances,aux=s.data.aux.size();int[] at={-1,-1};
+            s.data.after=()->{if((stage==1?"advance":"http").equals(s.data.lastCall)){at[0]=s.data.calls;at[1]=s.data.activeCalls;s.oracle.invalidate();}};
+            reject(()->run(s,stage));need(at[0]>0&&s.data.calls==at[0]&&s.data.activeCalls==at[1]
+                    &&s.data.advances==advances+(stage==1?1:0)&&s.data.aux.size()==aux+(stage==1?0:1));
+            terminalWithoutData(s);
+        }
+    }
     private static final List<String> METHODS=List.of(
         "nominalFourHooksUseOnlyOneFixedClockAdvanceAndTwoExactOriginalAuxRefreshes","opaqueAndDuplicateOriginalStringsAreRetainedUntilNominalValidationNotPrefiltered",
         "authRetentionIsClosedOrderedAndInvalidValuesCannotBeUsedAsSourceAuthority","partialPairAndUnexpectedFifthAuthNeverAdvanceOrCallAux",
@@ -234,7 +266,9 @@ class PrivacySessionOracleTest {
         "auxCannotMutateClockUserSqlSmtpOrExpireTheOriginalWithoutDetection","everyIoPostGateStopAndNativeFailureAreStickyAndBusyCallbacksCannotResume",
         "realJwtCodecWithRamClockConfirmsExistingSkewAndRefreshLifetimeWithoutSpringOrUi","factoryAndFixedFixtureSecuritySeamStayInactiveAndPrivateRecordsNeverDumpPayload",
         "f1SwallowedReentryInsideActivePreventsAnyReaderOrEffectAndRemainsTerminal","f1EverySwallowedReaderReentryStopsNextIoWhileAlreadyStartedEffectMayFinish",
-        "f1ClockReaderAndStartedAdvanceReentryDoNotPermitFurtherValidationOrAux","f1SwallowedReentryInsideOriginalAuxAllowsItsCompletionButNoLaterIoOrSecondAux");
+        "f1ClockReaderAndStartedAdvanceReentryDoNotPermitFurtherValidationOrAux","f1SwallowedReentryInsideOriginalAuxAllowsItsCompletionButNoLaterIoOrSecondAux",
+        "invalidationIsIdempotentBeforeFirstIoAndCannotGrantAuthority","invalidationBetweenAdmittedDataCallsCutsEveryFollowingCallback",
+        "invalidationDuringOriginalClockReadLetsItSettleWithoutStartingAnEffect","invalidationInsideStartedAdvanceOrAuxPreservesOnlyOriginalCompletion");
     /** Existing package-private launcher API; no reflection into private application or launcher state. */
     public static void main(String[] args){
         var output=System.out;var capture=new PrivacyCanaries.Capture(Set.of());var outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);boolean safe=false,identities=false,privateCode=false;
