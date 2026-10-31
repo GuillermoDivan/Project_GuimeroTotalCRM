@@ -106,3 +106,22 @@ test('ADMIN application diagnostic nested accessors malformed shapes or secret f
     const source=failure();source.setup.summary.adminDiagnostic.applicationDiagnostic=value;assert.throws(()=>projectAdminObservation(source));}
   const source=failure();Object.defineProperty(source.setup.summary.adminDiagnostic,'applicationDiagnostic',{get:trap});assert.throws(()=>projectAdminObservation(source));assert.equal(reads,0);
 });
+const progressOwner=()=>({schema:1,scope:'OWN_ADMIN_BROWSER_ONLY',code:'ADMIN_AUTH_MAIL_BROKER',cleanupCode:null,state:'CLOSED_PARTIAL',sequenceObserved:false,
+  filesCreating:false,browserCreating:false,browserObserved:true,browserJoined:true,filesJoined:true,closed:true,artifactsObserved:true,artifactSafe:true,captureSourceComplete:true,
+  captureComplete:false,originalsVerified:false,registrations:9,counts:null,c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false});
+test('ADMIN broker progress legacy NULL or exact seven field DATA survives END JSON Root clean and KNOWN_FAILURE without promotion',()=>{
+  for(const form of ['absent','null','busy','observed']){const source=failure(),owner=progressOwner();source.setup.summary.captureComplete=source.setup.summary.originalsVerified=false;
+    if(form!=='absent')owner.brokerProgress=form==='null'?null:{schema:1,state:form==='observed'?'OBSERVED':'INVALID',actions:form==='observed'?9:8,registrations:9,phase:'TOKENS',busy:form==='busy',c3:'INCOMPLETE'};
+    source.setup.summary.adminDiagnostic.owner=owner;source.setup.summary=privacyAdminEnd(JSON.parse(JSON.stringify(source.setup.summary)));const p=projectAdminObservation(source),clean=cleanAdminObservation(p);
+    assert.equal(clean.kind,'FAILURE');assert.equal(Object.hasOwn(clean.node.adminDiagnostic.owner,'brokerProgress'),form!=='absent');assert.equal(clean.node.adminSequenceObserved,false);
+    assert.equal(clean.node.captureComplete,false);assert.equal(clean.node.originalsVerified,false);assert.equal(clean.acceptedPartialObservation,false);assert.equal(clean.rootAcceptance,false);assert.equal(clean.global052Acceptance,false);
+    if(form==='busy'||form==='observed'){assert.equal(clean.node.adminDiagnostic.owner.brokerProgress.registrations,9);assert.equal(Object.keys(clean.node.adminDiagnostic.owner.brokerProgress).length,7);}
+    const d=clean.nativeDiagnostic,stderr=`INCIDENCIA: native validation failed/incomplete; code=${d.code} type=${d.type} bean=${d.bean} line=${d.line} cases=${d.cases}; no raw diagnostics forwarded.\n`;
+    assert.equal(decodeAdminOriginal(banner+terminal(clean),stderr,clean).status,'KNOWN_FAILURE');assert.equal(decodeAdminOriginal(banner+terminal(clean),stderr,clean).acceptedPartialObservation,false);
+  }
+});
+test('ADMIN broker progress malformed secret or accessor DATA cannot enter the Root projection or invoke callbacks',()=>{
+  let reads=0;const trap=()=>{reads++;throw Error('PRIVATE_RAW');};for(const value of [Error('PRIVATE_RAW'),{raw:'PRIVATE_RAW'},new Proxy({},{get:trap,ownKeys:trap,getPrototypeOf:trap})]){
+    const source=failure();source.setup.summary.adminDiagnostic.owner={...progressOwner(),brokerProgress:value};assert.throws(()=>projectAdminObservation(source));}
+  const source=failure();source.setup.summary.adminDiagnostic.owner=Object.defineProperty(progressOwner(),'brokerProgress',{get:trap});assert.throws(()=>projectAdminObservation(source));assert.equal(reads,0);
+});

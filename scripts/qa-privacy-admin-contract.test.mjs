@@ -112,3 +112,26 @@ test('ADMIN application diagnostic survives failed END JSON roundtrip without ch
     rejected(()=>privacyAdminEnd({...end(),adminDiagnostic:diagnostic}));
   }
 });
+const brokerProgress=()=>({schema:1,state:'OPEN',actions:1,registrations:5,phase:'INPUTS',busy:false,c3:'INCOMPLETE'});
+test('ADMIN owner broker progress optional closed seven fields preserves legacy NULL and genuine transitional bounds without ownership',()=>{
+  const legacy=projectAdminOwnerDiagnostic(owner());check(!Object.hasOwn(legacy,'brokerProgress'));check(projectAdminOwnerDiagnostic({...owner(),brokerProgress:null}).brokerProgress===null);
+  for(const state of ['OPEN','OBSERVED','STOPPED','INVALID'])for(const phase of ['INPUTS','TOKENS'])for(const busy of [true,false]){
+    const source={...brokerProgress(),state,phase,busy},result=projectAdminOwnerDiagnostic({...owner(),sequenceObserved:false,captureComplete:false,originalsVerified:false,brokerProgress:source});
+    source.actions=9;check(result.brokerProgress.actions===1&&Object.isFrozen(result.brokerProgress)&&!result.sequenceObserved&&!result.captureComplete&&!result.originalsVerified&&!result.passed&&!result.controlPassed&&!result.privacyVerified);
+  }
+  rejected(()=>projectAdminOwnerDiagnostic({...owner(),captureComplete:false,brokerProgress:{...brokerProgress(),state:'OBSERVED',actions:9,registrations:9}}));
+});
+test('ADMIN owner broker progress rejects unknown types bounds keys getters Proxy errors and native diagnostic values without access',()=>{
+  let reads=0;const trap=()=>{reads++;throw new Error('PRIVATE_RAW');},good=brokerProgress();
+  for(const value of [undefined,[],()=>{},new Error('PRIVATE_RAW'),Object.create(good),new Proxy(good,{ownKeys:trap,get:trap,getPrototypeOf:trap}),{...good,url:'PRIVATE_RAW'},
+    ...Object.keys(good).map(k=>{const v={...good};delete v[k];return v;}),Object.defineProperty({...good},'actions',{get:trap})])rejected(()=>projectAdminOwnerDiagnostic({...owner(),brokerProgress:value}));
+  for(const delta of [{schema:2},{state:'PRIVATE_RAW'},{phase:'NEXT'},{busy:1},{c3:'CLEAN'},{actions:'1'},{actions:-1},{actions:10},{actions:1.5},{actions:NaN},{registrations:10},{registrations:-1},{registrations:'9'},{registrations:Infinity}])
+    rejected(()=>projectAdminOwnerDiagnostic({...owner(),brokerProgress:{...good,...delta}}));
+  rejected(()=>projectAdminOwnerDiagnostic(Object.defineProperty(owner(),'brokerProgress',{get:trap})));check(reads===0);
+});
+test('ADMIN negative owner broker progress survives END JSON with only ACK metadata and cannot rescue missing source proofs',()=>{
+  const sourceOwner={...owner(),sequenceObserved:false,captureComplete:false,originalsVerified:false,brokerProgress:{...brokerProgress(),state:'INVALID',actions:8,registrations:9,phase:'TOKENS',busy:true}};
+  const source={...end(),code:'PRIVACY_ADMIN_SETUP_FAILED',result:'INCOMPLETE',sequenceObserved:false,adminSequenceObserved:false,captureComplete:false,originalsVerified:false,adminDiagnostic:{schema:1,stage:'OWNER_READY',owner:sourceOwner}};
+  const result=privacyAdminEnd(JSON.parse(JSON.stringify(source)));check(result.adminDiagnostic.owner.brokerProgress.actions===8&&result.adminDiagnostic.owner.brokerProgress.busy&&!result.adminSequenceObserved&&!result.captureComplete&&!result.originalsVerified&&!result.passed&&!result.controlPassed&&!result.privacyVerified);
+  rejected(()=>privacyAdminEnd({...source,sequenceObserved:true,adminSequenceObserved:true}));
+});

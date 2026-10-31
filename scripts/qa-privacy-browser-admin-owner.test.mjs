@@ -58,7 +58,7 @@ function fixture(config={}){
       if(action==='replacement-mail'){need(graph.mails===2);baseline=snapshot();ack.mail={to:account.email,url:link(newToken)};}
       if(action==='confirmed'){ack.ok=graph.verified&&graph.consumed===1;confirmed=snapshot();}
       if(action==='idempotent')ack.ok=confirmed===snapshot();}
-    if(config.reply)await config.reply(frame,state);return ack;},healthy:()=>true};
+    if(config.reply)await config.reply(frame,state);if(config.badActionAck===frame.seq&&frame.op==='admin-auth-mail')ack.ok=false;return ack;},healthy:()=>true};
   const response=(endpoint,status,data)=>{const request={url:()=>apiOrigin+endpoint,method:()=> 'POST',postData:()=>config.badBody?body+' ':body};
     http.emit('request',request);http.emit('response',{url:request.url,request:()=>request,status:()=>status,json:async()=>data});};
   const denial=(status,code,message)=>({status,code,message,errors:{}}),oldMessage='El enlace de confirmación no es válido o ya venció';
@@ -264,4 +264,36 @@ test('ADMIN owner full checker includes genuine collector builder EOF and browse
 test('ADMIN owner absent capture source or found artifacts cannot certify full capture or seal a partial result',async()=>{
   for(const config of [{noSource:true},{artifactFound:true}]){const {f,cap}=await complete(config);f.endWrapper();
     need(!cap.checkOriginals()&&!cap.summary().sequenceObserved&&!cap.summary().captureComplete&&!f.capture.secretSummary().sealed&&cap.summary().code!=='OK');}
+});
+test('ADMIN owner broker progress is NULL when first failure precedes genuine bridge creation',async()=>{
+  for(const config of [{readyError:true},{fakeCapture:{}},{missingChecker:true}]){const {f,cap}=await prepared(config);await rejected(cap.ready);await cap.awaitClosed();need(cap.summary().brokerProgress===null);await f.releaseFake();}
+});
+test('ADMIN owner nominal close summary and failed checker never capture broker progress as a new negative',async()=>{
+  const good=await complete();good.f.endWrapper();need(good.cap.summary().brokerProgress===null&&good.cap.checkOriginals()&&good.cap.summary().sequenceObserved&&good.cap.summary().brokerProgress===null);
+  try{good.f.baseOriginals.writeWrapper('stderr',access);}catch{}need(!good.cap.summary().sequenceObserved&&good.cap.summary().brokerProgress===null);
+  const empty=await complete({empty:true});empty.f.endWrapper();need(!empty.cap.checkOriginals()&&empty.cap.summary().brokerProgress===null);
+});
+test('ADMIN owner captures pending original action ACK progress once and never updates it after ACK stop or cleanup',async()=>{
+  const entered=deferred(),release=deferred(),f=fixture({reply:async frame=>{if(frame.op==='admin-auth-mail'&&frame.seq===3){entered.resolve();await release.promise;}}});await f.prepare();
+  f.browser.close=()=>{throw rawError();};const cap=f.open();let closing;
+  try{await entered.promise;closing=cap.close();await pending(cap.ready);const first=cap.summary().brokerProgress;
+    need(first&&first.actions===2&&first.registrations===7&&first.phase==='TOKENS'&&first.busy&&first.state==='STOPPED'&&first.c3==='INCOMPLETE','ORIGINAL_PENDING_ACTION_ACK_PROGRESS');
+    need(cap.summary().code==='PRIVACY_ADMIN_OWNER_CLOSE'&&cap.summary().cleanupCode==='PRIVACY_ADMIN_OWNER_CLOSE'&&!cap.summary().closed,'PRIMARY_CLOSE_FAULT_WHILE_ACK_PENDING');
+    const frames=f.state.frames.length;release.resolve();await rejected(cap.ready,'PRIVACY_ADMIN_OWNER_CLOSE');await cap.awaitClosed();await closing;
+    need(cap.summary().brokerProgress===first&&first.busy&&Object.isFrozen(first)&&f.state.frames.length===frames,'ACK_SETTLEMENT_CANNOT_REWRITE_FIRST_PROGRESS');
+    need(!cap.checkOriginals()&&cap.summary().brokerProgress===first&&!cap.summary().sequenceObserved&&!cap.summary().captureComplete&&!cap.summary().originalsVerified);safe(cap.summary());
+  }finally{release.resolve();if(closing)await closing;await f.releaseFake();}
+});
+test('ADMIN owner records actual busy false and last completed ACK after broker rejection rather than fabricating in flight',async()=>{
+  const {f,cap}=await prepared({badActionAck:9});await rejected(cap.ready,'ADMIN_AUTH_MAIL_BROKER');await cap.awaitClosed();const s=cap.summary(),p=s.brokerProgress;
+  need(p&&p.state==='INVALID'&&p.actions===8&&p.registrations===9&&p.phase==='TOKENS'&&p.busy===false&&s.counts===null,'COMPLETED_ACKS_NOT_REQUESTS_OR_FORCED_BUSY');
+  need(!s.sequenceObserved&&!s.originalsVerified&&!s.captureComplete&&!s.passed&&!s.controlPassed&&!s.privacyVerified&&s.c3==='INCOMPLETE');
+  cap.summary();await cap.close();need(cap.summary().brokerProgress===p&&cap.summary().code==='ADMIN_AUTH_MAIL_BROKER');safe(s);
+});
+test('ADMIN owner first failure is latched before genuine status gate so no reentrant provider or extra action can replace it',async()=>{
+  const f=fixture();await f.prepare();let failing=false,gateCalls=0,atFault=0,reentered=0,cap;
+  f.options.stopGate=()=>{gateCalls++;if(failing){reentered++;cap.summary();cap.checkOriginals();}return true;};
+  f.browser.page=()=>{failing=true;atFault=gateCalls;throw new Error('ADMIN_AUTH_MAIL_BROKER');};cap=f.open();await rejected(cap.ready,'PRIVACY_ADMIN_OWNER_FAILED');await cap.awaitClosed();
+  const s=cap.summary(),p=s.brokerProgress;need(p&&p.state==='INVALID'&&p.actions===0&&p.registrations===0&&p.phase==='INPUTS'&&!p.busy,'STATUS_AFTER_FAILURE_MAY_REVOKE_NOT_PROMOTE');
+  need(reentered===0&&gateCalls===atFault&&f.state.frames.length===1&&s.code==='PRIVACY_ADMIN_OWNER_FAILED'&&!s.sequenceObserved,'NO_CALLBACK_ACTION_AFTER_PRIMARY_FAILURE');safe(s);
 });
