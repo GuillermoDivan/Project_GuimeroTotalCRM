@@ -4,7 +4,8 @@ import { EventEmitter } from 'node:events';
 import net from 'node:net';
 import { PassThrough } from 'node:stream';
 import { PrivacyBrowserCapture, knownSecretVariants } from './qa-privacy-browser-capture.mjs';
-import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, openPrivacyPublicChannel, openPrivacyPublicChannelWithInvalid, openPrivacyAdminChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles, __privacyApplicationTree } from './qa-privacy-browser-e2b-worker.mjs';
+import { createPrivacyBrowserRemember, createPrivacyBuildInputControl, createPrivacyApplicationDiagnostic, openPrivacyBrowserChannel, openPrivacyBuildInputChannel, openPrivacyPublicChannel, openPrivacyPublicChannelWithInvalid, openPrivacyAdminChannel, openPrivacySessionChannel, createPrivacyBrowserApplication, createPrivacyBrowserSetup, createPrivacyBrowserBuildRegistration, watchPrivacySetupControl, __privacyApplicationFile, __privacyCopyApplicationFiles, __privacyApplicationTree } from './qa-privacy-browser-e2b-worker.mjs';
+import { openPrivacyUserSession, claimPrivacyUserSession } from './qa-privacy-browser-session-broker.mjs';
 import { privateFrames, privacyBuildEnd, projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 import { createPrivacyApplicationBuild, privacyBuildWorkerMode, snapshotPrivacyBuildInputs, createPrivacyOutputObserver } from './qa-business-browser-build.mjs';
 import { readFile, mkdir, writeFile, lstat, realpath, readdir, rm, link, symlink, open, copyFile } from 'node:fs/promises';
@@ -612,6 +613,137 @@ test('ADMIN channel extra EOF data postclose operations extra method args and la
   await withPeer('admin-normal',async({open,client})=>{const cap=open({},openPrivacyAdminChannel);await cap.ready;const wire=cap.wire();
     await cap.endIncomplete();await cap.awaitClosed();await channelRejected(()=>wire.send(binding()));await channelRejected(()=>wire.next(5000));
     client().emit('error',new Error('ADMIN_FAKE_LATE_ERROR'));assert.ok(cap.summary().hadError&&!cap.summary().complete&&!cap.summary().terminalAck,'ADMIN_NO_REOPEN_OR_LATE_PROMOTION');});
+});
+
+// SESSION tests: genuine Node TCP/framer/Remember/capture; Java/backend/SQL/SMTP/control admission are FAKE.
+const sessionChannelActions=['inputs-complete','advance-access-expiry','old-refresh-rejected-unchanged','logout-refresh-rejected-unchanged'];
+const sessionChannelAction=(seq,extra={})=>({...binding(),op:'session',caseId:'SESSION',source:'USER',seq,action:sessionChannelActions[seq-1],...extra});
+const sessionChannelRegister=extra=>({...binding(),op:'register-known',caseId:'SESSION',phase:'TOKENS',seq:1,kind:'VERIFICATION',value:'session-channel-original-verification',...extra});
+const sessionPeerClosures=[];
+async function withSessionPeer(mode,action){
+  const peers=new Set(),closed=new Set(),joins=[],jobs=[];let channel,client,clientClosed;
+  const stats={auth:0,registrations:0,actions:0,terminals:0,connections:0,listenerClosed:false,registrationFrames:[],actionFrames:[]};
+  const server=net.createServer({allowHalfOpen:true},peer=>{
+    peers.add(peer);stats.connections++;joins.push(new Promise(resolve=>peer.once('close',()=>{closed.add(peer);resolve();})));peer.on('error',()=>{});
+    peer.on('end',()=>{if(mode==='held-eof'){stats.releaseEof=()=>peer.end();return;}if(mode==='no-eof')return;
+      if(mode==='extra-eof'){peer.end(packet({schema:1,ok:true}));return;}if(!peer.writableEnded)peer.end();});
+    const frames=privateFrames(peer),counts=Object.fromEntries(keys.map(k=>[k,0]));
+    jobs.push((async()=>{for(;;){const request=await frames.next(1000);assert.ok(Object.keys(binding()).every(k=>request[k]===binding()[k]),'SESSION_PEER_BOUND_ORIGINALS');
+      let ack;if(Object.keys(request).length===5){stats.auth++;ack={schema:1,ok:true,caseId:'SESSION',source:'USER',account:{email:values.email,password:values.password},invalidPassword:'Session-channel-negative-password!',verification:values.verification,apiOrigin:'http://127.0.0.1:45891'};
+        if(mode==='partial-auth'){const b=packet(ack);peer.write(b.subarray(0,2));stats.partialAuth=true;stats.completeAuth=()=>peer.write(b.subarray(2));continue;}}
+      else if(request.op==='register-known'){stats.registrations++;stats.registrationFrames.push({seq:request.seq,kind:request.kind,phase:request.phase});counts[request.kind]++;ack={schema:1,ok:true,seq:request.seq,kind:request.kind,counts:{...counts}};
+        if(mode==='no-register-ack')continue;if(mode==='oversize'){peer.write(Buffer.from([0,0,16,1]));continue;}
+        if(mode==='bad-utf8'){peer.write(Buffer.from([0,0,0,1,255]));continue;}
+        if(mode==='duplicate'){const b=packet(ack);peer.write(Buffer.concat([b,b]));continue;}
+        if(mode==='trailing-partial'){peer.write(Buffer.concat([packet(ack),Buffer.from([0,0])]));continue;}}
+      else{assert.ok(request.op==='session'&&request.caseId==='SESSION'&&request.source==='USER','SESSION_PEER_FIXED_ACTION');stats.actions++;stats.actionFrames.push({seq:request.seq,action:request.action});ack={schema:1,ok:true,seq:request.seq,action:request.action};
+        if(mode==='partial-action'){const b=packet(ack);peer.write(b.subarray(0,2));stats.partialAction=true;stats.completeAction=()=>peer.write(b.subarray(2));continue;}}
+      await frames.send(ack);
+    }})().catch(error=>{if(error?.code==='ERR_ASSERTION'){stats.assertionFailed=true;peer.destroy();}else if(!peer.readableEnded)peer.destroy();}));
+  });
+  server.on('error',()=>{});await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  const open=(extra={})=>channel=openPrivacySessionChannel({binding:binding(),flow:'SESSION',port:server.address().port,admitPeer:async()=>true,afterBrowserClosed:async()=>true,observationMs:150,...extra},
+    {createConnection(options){client=net.createConnection(options);clientClosed=new Promise(resolve=>client.once('close',resolve));return client;}});
+  try{await action({open,stats,client:()=>client});}
+  finally{if(channel)await channel.close();if(clientClosed)await clientClosed;for(const peer of peers)if(!closed.has(peer))peer.destroy();await Promise.all(joins);await Promise.all(jobs);
+    await new Promise((resolve,reject)=>server.close(error=>error?reject(error):resolve()));stats.listenerClosed=true;
+    const verified=closed.size===peers.size&&!server.listening&&!stats.assertionFailed&&(!client||client.closed===true)&&(!channel||!channel.summary().socketObserved||channel.summary().socketClosed);
+    sessionPeerClosures.push({listenerClosed:!server.listening,peers:peers.size,peersClosed:closed.size,clientObserved:!!client,clientClosed:!client||client.closed===true,verified});
+    assert.ok(verified,'SESSION_ORIGINAL_TCP_REFS_CLEANUP');}
+}
+test('SESSION channel staged AUTH then late genuine capture uses nine registrations four actions thirteen dispatches over original TCP without terminal PASS',{timeout:5000},async()=>{
+  let retained;await withSessionPeer('normal',async({open,stats})=>{
+    let joined=false;const cap=open({afterBrowserClosed:async()=>joined});retained={cap,stats};await cap.ready;const wire=cap.wire(),b=binding();
+    const session=await openPrivacyUserSession({wire,binding:b,origin:'http://127.0.0.1:45890',active:()=>true});const claim=claimPrivacyUserSession({session,wire,binding:b,origin:'http://127.0.0.1:45890',active:()=>true});
+    const source=sourceFixture();try{const broker=await claim.attachCapture(source.capture);
+      await broker.remember.remember('email',broker.account.email);await broker.remember.remember('password',broker.account.password);await broker.remember.remember('password',broker.invalidPassword);
+      await broker.remember.remember('body',JSON.stringify({email:broker.account.email,password:broker.invalidPassword}));await broker.broker.inputsComplete();broker.remember.expectTokens();
+      await broker.remember.remember('verification',broker.verification);await broker.remember.remember('access',values.access);await broker.remember.remember('refresh',values.refresh);await broker.broker.advanceAccessExpiry();
+      await broker.remember.remember('access','session-channel-access-rotated-original');await broker.remember.remember('refresh','session-channel-refresh-rotated-original');await broker.broker.oldRefreshRejectedUnchanged();await broker.broker.logoutRefreshRejectedUnchanged();
+      assert.ok(stats.auth===1&&stats.registrations===9&&stats.actions===4&&stats.terminals===0&&broker.status().registrations===9,'SESSION_AUTH_SEPARATE_THIRTEEN_DISPATCHES');
+      assert.ok(stats.registrationFrames.every((f,i)=>f.seq===i+1&&f.phase===(i<4?'INPUTS':'TOKENS'))&&Object.values(source.capture.secretSummary().counts).every(n=>n>0)&&!source.capture.secretSummary().sealed,'SESSION_SAME_REGISTRY_OPEN_NOT_FULL6');
+      joined=true;await cap.endIncomplete();await cap.awaitClosed();const s=cap.summary();assert.ok(s.code==='CLOSED_EARLY'&&s.scope==='OWN_NODE_CHANNEL_ONLY'&&s.peerEnded&&s.writeFinished&&s.socketClosed&&s.source.ended&&!s.source.pendingRead&&!s.terminalAck&&!s.complete,'SESSION_PHYSICAL_FIN_EOF_CLOSE_ONLY');
+    }finally{await source.close();}
+  });assert.ok(retained.stats.listenerClosed&&retained.cap.summary().socketClosed,'SESSION_ORIGINAL_LISTENER_CLOSED');
+});
+test('SESSION channel source factory has exact SESSION flow and rejects selectors getters Proxy functions and foreign options before connection',async()=>{
+  let effects=0,reads=0;const deps={createConnection(){effects++;throw new Error('SESSION_UNEXPECTED_CREATE');}},base=channelOptions({flow:'SESSION'}),getter={...base};
+  Object.defineProperty(getter,'admitPeer',{get(){reads++;throw new Error('PRIVATE_RAW');}});const fn=new Proxy(()=>true,{apply(){reads++;return true;}});
+  for(const cfg of [getter,new Proxy(base,{ownKeys(){reads++;return[];}}),Object.create(base),...[{flow:'AUTH_MAIL'},{flow:'CONTACT_LIMIT'},{profile:'SESSION'},{sessionProfile:true},{mode:'SESSION'},{maxDispatches:13},{source:'USER'},{origin:'http://127.0.0.1:45890'},{port:8080},{port:4200},{observationMs:0},{observationMs:5001},{admitPeer:fn},{afterBrowserClosed:fn}].map(e=>({...base,...e}))])
+    assert.throws(()=>openPrivacySessionChannel(cfg,deps),error=>fixed(error,'PRIVACY_BROWSER_CHANNEL_ADMISSION'));
+  assert.ok(effects===0&&reads===0,'SESSION_NO_ADMISSION_EFFECTS');
+});
+test('SESSION channel exact action10 rejects wrong source op case seq name binding aliases and fields before peer ingestion',{timeout:5000},async()=>{
+  for(const delta of [{source:'ADMIN'},{source:'PUBLIC'},{op:'admin-auth-mail'},{op:'public-auth-mail'},{caseId:'AUTH_MAIL'},{seq:0},{seq:5},{seq:1.5},{seq:'1'},{seq:2},{action:'advanceAccessExpiry'},{action:'pending'},{nonce:'x'.repeat(43)},{phase:'TOKENS'},{extra:true}])
+    await withSessionPeer('normal',async({open,stats})=>{const cap=open();await cap.ready;await channelRejected(()=>cap.wire().send(sessionChannelAction(1,delta)));await cap.awaitClosed();assert.ok(stats.auth===0&&stats.actions===0&&stats.registrations===0,'SESSION_BAD_ACTION_NO_INGESTION');});
+});
+test('SESSION actions never become admissible on ADMIN PUBLIC negative generic or build factories including generic SESSION enum',{timeout:5000},async()=>{
+  for(const factory of [openPrivacyAdminChannel,openPrivacyPublicChannel,openPrivacyPublicChannelWithInvalid,openPrivacyBrowserChannel,openPrivacyBuildInputChannel])
+    await withPeer('ordinary',async({open,stats})=>{const cap=open({flow:factory===openPrivacyBrowserChannel?'SESSION':'AUTH_MAIL'},factory);await cap.ready;await channelRejected(()=>cap.wire().send(sessionChannelAction(1)));assert.ok(stats.auth===0&&!stats.actions&&stats.terminals===0,'SESSION_NO_OTHER_FACTORY_EXPANSION');});
+});
+test('SESSION channel rejects all crossed ADMIN PUBLIC milestone and browser closed frames without borrowing their grammar',{timeout:5000},async()=>{
+  for(const frame of [adminChannelAction(1),publicAction(1,'pending'),publicAction(3,'invalid-unchanged'),{...binding(),op:'inputs-complete',caseId:'AUTH_MAIL'},{...binding(),op:'browser-closed',caseId:'SESSION'}])
+    await withSessionPeer('normal',async({open,stats})=>{const cap=open();await cap.ready;await channelRejected(()=>cap.wire().send(frame));assert.ok(stats.auth===0&&stats.actions===0&&stats.terminals===0,'SESSION_NOT_BORROWED_FLOW');});
+});
+test('SESSION register11 retains exact JSON4096 UTF8 boundary seq256 and rejects overflow escaped values malformed kinds or extra action fields',{timeout:5000},async()=>{
+  await withSessionPeer('normal',async({open,stats})=>{const cap=open();await cap.ready;const wire=cap.wire(),frame=sessionChannelRegister({seq:256,value:''});const n=4096-Buffer.byteLength(JSON.stringify(frame));
+    await wire.send({...frame,value:'x'.repeat(n)});await wire.next(5000);assert.ok(stats.registrations===1);await channelRejected(()=>wire.send({...frame,value:'x'.repeat(n+1)}));});
+  for(const delta of [{seq:257},{phase:'UNKNOWN'},{caseId:'AUTH_MAIL'},{kind:'UNKNOWN'},{value:'short'},{value:'\\'.repeat(2000)},{value:'\ud800'.repeat(8)},{source:'USER'},{action:'inputs-complete'},{extra:true}])
+    await withSessionPeer('normal',async({open,stats})=>{const cap=open();await cap.ready;await channelRejected(()=>cap.wire().send(sessionChannelRegister(delta)));assert.ok(stats.registrations===0,'SESSION_BAD_REGISTER_NO_IO');});
+});
+test('SESSION partial AUTH and action ACK bytes remain on original healthy framer until exact next consumes the original reply',{timeout:5000},async()=>{
+  for(const mode of ['partial-auth','partial-action'])await withSessionPeer(mode,async({open,stats})=>{const cap=open();await cap.ready;const wire=cap.wire();await wire.send(mode==='partial-auth'?binding():sessionChannelAction(2));
+    await channelObserved(()=>mode==='partial-auth'?stats.partialAuth:stats.partialAction);await publicPartialObserved(cap);assert.ok(wire.healthy()&&cap.summary().source.bufferedBytes===2&&cap.summary().transactionPending);
+    const incoming=wire.next(5000);(mode==='partial-auth'?stats.completeAuth:stats.completeAction)();await incoming;await cap.endIncomplete();await cap.awaitClosed();assert.ok(cap.summary().source.ended&&!cap.summary().source.failed&&!cap.summary().complete);
+  });
+});
+test('SESSION source admission before after connect send next and exact next budget revoke without retry or terminal authority',{timeout:5000},async()=>{
+  for(const boundary of ['connect-before','connect-after','send-before','send-after','next-before','next-after','next-budget']){let gates=0;const at={'connect-before':1,'connect-after':2,'send-before':3,'send-after':4,'next-before':5,'next-after':6}[boundary];
+    await withSessionPeer('normal',async({open,stats})=>{const cap=open({admitPeer:async()=>++gates!==at});if(boundary.startsWith('connect-')){await channelRejected(()=>cap.ready);await cap.awaitClosed();if(boundary==='connect-before')assert.ok(!cap.summary().attempted&&stats.connections===0);return;}
+      await cap.ready;const wire=cap.wire();if(boundary.startsWith('send-'))await channelRejected(()=>wire.send(binding()));else{await wire.send(binding());await channelRejected(()=>wire.next(boundary==='next-budget'?1:5000));}
+      await cap.awaitClosed();assert.ok(!cap.summary().complete&&!cap.summary().terminalAck&&stats.terminals===0,'SESSION_SOURCE_GATE_NO_PASS');});
+  }
+});
+test('SESSION optimistic post IO gate cannot accept stale send or ACK after its original socket was closed',{timeout:5000},async()=>{
+  for(const boundary of [4,6])await withSessionPeer('normal',async({open})=>{let gates=0;const reached=deferred(),release=deferred();const cap=open({admitPeer:async()=>{if(++gates===boundary){reached.resolve();await release.promise;}return true;}});await cap.ready;const wire=cap.wire();if(boundary===6)await wire.send(binding());
+    const pending=boundary===4?wire.send(binding()):wire.next(5000),observed=channelRejected(()=>pending);await reached.promise;await cap.close();release.resolve();await observed;await cap.awaitClosed();assert.ok(cap.summary().socketClosed&&!cap.summary().complete);
+  });
+});
+test('SESSION incomplete FIN waits original caller closure and generic browser closed finish is forbidden',{timeout:5000},async()=>{
+  await withSessionPeer('normal',async({open,stats})=>{const cap=open();await cap.ready;await channelRejected(()=>cap.finish());await cap.awaitClosed();assert.ok(stats.terminals===0&&!cap.summary().terminalAck);});
+  await withSessionPeer('normal',async({open,client})=>{const reached=deferred(),release=deferred();let done=false;const cap=open({afterBrowserClosed:async()=>{reached.resolve();return release.promise;}});await cap.ready;
+    const work=cap.endIncomplete().then(()=>{done=true;});await reached.promise;assert.ok(!done&&!client().writableEnded,'SESSION_NO_FIN_BEFORE_REAL_CALLER_JOIN');release.resolve(true);await work;await cap.awaitClosed();assert.ok(done&&cap.summary().peerEnded);
+  });
+});
+test('SESSION endIncomplete single work needs both original FINs source EOF and native close not write finish alone',{timeout:5000},async()=>{
+  await withSessionPeer('held-eof',async({open,stats})=>{const cap=open({observationMs:1000});await cap.ready;let done=false;const work=cap.endIncomplete();assert.ok(work===cap.endIncomplete());const observed=work.then(()=>{done=true;});
+    await channelObserved(()=>stats.releaseEof&&cap.summary().writeFinished);assert.ok(!done&&!cap.summary().peerEnded&&!cap.summary().source.ended&&!cap.summary().socketClosed);stats.releaseEof();await observed;await cap.awaitClosed();assert.ok(done&&cap.summary().source.ended&&cap.summary().socketClosed&&!cap.summary().terminalAck&&!cap.summary().complete);
+  });
+});
+test('SESSION pending transaction partial ACK duplicate oversized bad UTF8 and trailing prefix cannot be cleared into complete EOF',{timeout:5000},async()=>{
+  await withSessionPeer('partial-auth',async({open,stats})=>{const cap=open();await cap.ready;await cap.wire().send(binding());await channelObserved(()=>stats.partialAuth);await publicPartialObserved(cap);await channelRejected(()=>cap.endIncomplete());await cap.awaitClosed();assert.ok(!cap.summary().terminalAck&&!cap.summary().complete);});
+  for(const mode of ['duplicate','oversize','bad-utf8','trailing-partial'])await withSessionPeer(mode,async({open,stats})=>{const cap=open();await cap.ready;const wire=cap.wire();await wire.send(sessionChannelRegister());try{await wire.next(5000);}catch(error){assert.ok(fixed(error,'PRIVACY_BROWSER_CHANNEL_INVALID'));}
+    await cap.close();await cap.awaitClosed();assert.ok(stats.registrations===1&&cap.summary().code!=='OK'&&!cap.summary().complete&&!cap.summary().terminalAck&&cap.summary().source.bufferedBytes<=8192);
+  });
+});
+test('SESSION missing peer EOF or extra EOF data never fabricate clean source complete or terminal ACK',{timeout:5000},async()=>{
+  for(const mode of ['no-eof','extra-eof'])await withSessionPeer(mode,async({open})=>{const cap=open({observationMs:75});await cap.ready;await channelRejected(()=>cap.endIncomplete());await cap.awaitClosed();const s=cap.summary();assert.ok(s.socketClosed&&!s.complete&&!s.terminalAck&&(mode==='no-eof'?!s.peerEnded:s.source.queuedCount===1));});
+});
+test('SESSION unreturned creator stays UNKNOWN and extra method args postclose or late errors never acquire closure authority',{timeout:5000},async()=>{
+  let calls=0;const unknown=openPrivacySessionChannel(channelOptions({flow:'SESSION'}),{createConnection(){calls++;throw new Error('SESSION_UNRETURNED_FAKE');}});await channelRejected(()=>unknown.ready);await unknown.close();assert.ok(calls===1&&unknown.summary().creationUnknown&&unknown.summary().pending&&!unknown.summary().socketClosed&&!unknown.summary().complete);
+  for(const which of ['send','next','end'])await withSessionPeer('normal',async({open})=>{const cap=open();await cap.ready;const wire=cap.wire();if(which==='send')await channelRejected(()=>wire.send(binding(),'extra'));else if(which==='next'){await wire.send(binding());await channelRejected(()=>wire.next(5000,'extra'));}else await channelRejected(()=>cap.endIncomplete('extra'));await cap.awaitClosed();assert.ok(!cap.summary().complete);});
+  await withSessionPeer('normal',async({open,client})=>{const cap=open();await cap.ready;const wire=cap.wire();await cap.endIncomplete();await cap.awaitClosed();await channelRejected(()=>wire.send(binding()));client().emit('error',new Error('SESSION_LATE_FAKE_ERROR'));assert.ok(cap.summary().hadError&&!cap.summary().complete&&!cap.summary().terminalAck);});
+});
+test('SESSION preparation phase seals new IO while caller join is pending and denied join never yields EOF success',{timeout:5000},async()=>{
+  await withSessionPeer('normal',async({open,stats})=>{const reached=deferred(),release=deferred();const cap=open({afterBrowserClosed:async()=>{reached.resolve();return release.promise;}});await cap.ready;const wire=cap.wire(),work=cap.endIncomplete(),observed=channelRejected(()=>work);await reached.promise;
+    assert.ok(cap.summary().phase==='PREPARING_INCOMPLETE');await channelRejected(()=>wire.send(binding()));release.resolve(true);await observed;await cap.awaitClosed();assert.ok(stats.auth===0&&!cap.summary().complete);
+  });
+  await withSessionPeer('normal',async({open})=>{const cap=open({afterBrowserClosed:async()=>false});await cap.ready;await channelRejected(()=>cap.endIncomplete());await cap.awaitClosed();assert.ok(!cap.summary().complete&&!cap.summary().terminalAck);});
+});
+test('SESSION channel checks grammar only and does not invent broker Oracle phase counters or global source proof',{timeout:5000},async()=>{
+  await withSessionPeer('normal',async({open,stats})=>{const cap=open();await cap.ready;const wire=cap.wire();for(const seq of [4,2,1,3]){await wire.send(sessionChannelAction(seq));await wire.next(5000);}assert.ok(stats.auth===0&&stats.actions===4&&stats.actionFrames.map(f=>f.seq).join()==='4,2,1,3');
+    await cap.endIncomplete();await cap.awaitClosed();assert.ok(cap.summary().scope==='OWN_NODE_CHANNEL_ONLY'&&!cap.summary().complete&&!cap.summary().terminalAck);
+  });assert.ok(sessionPeerClosures.every(v=>v.verified),'SESSION_ALL_OBSERVED_PEERS_AND_LISTENERS_CLOSED');
 });
 
 test('A5 privateFrames snapshot exposes actual queue buffer EOF and pending read without changing legacy healthy semantics', async () => {
