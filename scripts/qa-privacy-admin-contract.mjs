@@ -1,5 +1,6 @@
 // Closed ADMIN metadata only. Parsing never grants FD/process/socket/browser ownership or Native admission.
 import { types } from 'node:util';
+import { projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 const fail=()=>{throw new Error('PRIVACY_ADMIN_MESSAGE');};
 const need=value=>{if(!value)fail();};
 function data(value,keys){need(value&&typeof value==='object'&&!types.isProxy(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value)));
@@ -39,8 +40,11 @@ export function projectAdminOwnerDiagnostic(value,...extra){need(extra.length===
   if(s.sequenceObserved)need(s.code==='OK'&&s.closed&&s.browserJoined&&s.filesJoined&&s.captureSourceComplete&&s.captureComplete&&s.originalsVerified
     &&s.artifactsObserved&&s.artifactSafe&&!s.filesCreating&&!s.browserCreating&&nominalCounts(s.counts));return Object.freeze(s);
 }
-export function projectAdminDiagnostic(value,...extra){need(extra.length===0);const s=data(value,['schema','stage','owner']);
-  need(s.schema===1&&stages.includes(s.stage));s.owner=s.owner===null?null:projectAdminOwnerDiagnostic(s.owner);return Object.freeze(s);}
+export function projectAdminDiagnostic(value,...extra){need(extra.length===0&&value&&typeof value==='object'&&!types.isProxy(value));
+  const optional=Object.hasOwn(value,'applicationDiagnostic'),s=data(value,['schema','stage','owner',...(optional?['applicationDiagnostic']:[])]);
+  need(s.schema===1&&stages.includes(s.stage));s.owner=s.owner===null?null:projectAdminOwnerDiagnostic(s.owner);
+  if(optional&&s.applicationDiagnostic!==null)try{s.applicationDiagnostic=projectPrivacyApplicationDiagnostic(s.applicationDiagnostic);}catch{fail();}
+  return Object.freeze(s);}
 export function privacyAdminEnd(value,...extra){need(extra.length===0);
   need(value&&typeof value==='object'&&!types.isProxy(value));const optional=Object.hasOwn(value,'adminDiagnostic');
   const bools=['sequenceObserved','adminSequenceObserved','indexProbeObserved','appJoined','browserJoined','channelJoined','closed',

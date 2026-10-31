@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {projectAdminObservation,cleanAdminObservation,decodeAdminOriginal} from './qa-privacy-admin-observation.mjs';
 import {privacyAdminEnd} from './qa-privacy-admin-contract.mjs';
+import {privacyApplicationStages} from './qa-business-browser-child.mjs';
 const run='20261030123456789-12345678-1234-1234-1234-123456789abc',h='a'.repeat(64);
 function evidence(){const flags={passed:false,controlPassed:false,privacyVerified:false};return {schema:1,run,selector:'privacy-browser-admin-auth-mail',scope:'OWNED_ADMIN_AUTH_MAIL_PARTIAL',caseId:'AUTH_MAIL',stage:'ADMIN_AUTH_MAIL',
   passed:false,controlPassed:false,privacy:{verified:false,state:'INCOMPLETE',scope:'OWNED_ADMIN_AUTH_MAIL_PARTIAL',reason:'ADMIN_SCOPE_NOT_GLOBAL_PRIVACY',sourceComplete:true,kindsComplete:true,captureComplete:true},
@@ -86,4 +87,22 @@ test('ADMIN AR169 F1 failed blocked privacy stays nonnominal without fabricated 
     assert.equal(Object.hasOwn(p.root.privacy,'scope'),false);assert.equal(Object.hasOwn(p.root.privacy,'state'),false);assert.equal(p.acceptedPartialObservation,false);assert.equal(p.root.c3,'INCOMPLETE');cleanAdminObservation(p);
     if(!missingSummary){assert.equal(p.node.code,'PRIVACY_ADMIN_SETUP_FAILED');assert.equal(p.node.counts,null);}
   }
+});
+test('ADMIN original application diagnostic legacy NULL and typed16 or20 survive END JSON Root clean and KNOWN_FAILURE without promotion',()=>{
+  const snapshot=legacy=>({schema:1,trigger:'CLOSE_REQUESTED',stage:legacy?'RECEIPT':'CLOSE_VERIFY',operation:legacy?'RECEIPT':'VERIFY',pending:true,
+    elapsedMs:20,operationMs:5,completedOperations:1,sourceFiles:0,sourceBytes:0,copiedFiles:0,copiedBytes:0,filesRead:0,bytesRead:0,errorCode:'UNKNOWN',waitMsByStage:Object.fromEntries(privacyApplicationStages.slice(0,legacy?16:20).map(k=>[k,0]))});
+  for(const form of ['absent','null','legacy16','current20']){const source=failure();source.setup.summary.captureComplete=source.setup.summary.originalsVerified=false;source.setup.summary.adminDiagnostic.stage='APP_CLOSE_JOIN';
+    if(form!=='absent')source.setup.summary.adminDiagnostic.applicationDiagnostic=form==='null'?null:snapshot(form==='legacy16');
+    source.setup.summary=privacyAdminEnd(JSON.parse(JSON.stringify(source.setup.summary)));const projected=projectAdminObservation(source),clean=cleanAdminObservation(projected);
+    assert.equal(clean.kind,'FAILURE');assert.equal(clean.node.adminDiagnostic.stage,'APP_CLOSE_JOIN');assert.equal(Object.hasOwn(clean.node.adminDiagnostic,'applicationDiagnostic'),form!=='absent');
+    if(form==='legacy16'||form==='current20'){assert.equal(clean.node.adminDiagnostic.applicationDiagnostic.pending,true);assert.equal(Object.keys(clean.node.adminDiagnostic.applicationDiagnostic.waitMsByStage).length,form==='legacy16'?16:20);}
+    assert.equal(clean.acceptedPartialObservation,false);assert.equal(clean.rootAcceptance,false);assert.equal(clean.global052Acceptance,false);assert.equal(clean.node.captureComplete,false);assert.equal(clean.node.originalsVerified,false);
+    const d=clean.nativeDiagnostic,stderr=`INCIDENCIA: native validation failed/incomplete; code=${d.code} type=${d.type} bean=${d.bean} line=${d.line} cases=${d.cases}; no raw diagnostics forwarded.\n`;
+    assert.equal(decodeAdminOriginal(banner+terminal(clean),stderr,clean).status,'KNOWN_FAILURE');assert.equal(decodeAdminOriginal(banner+terminal(clean),stderr,clean).acceptedPartialObservation,false);
+  }
+});
+test('ADMIN application diagnostic nested accessors malformed shapes or secret fields are rejected at Root without invocation',()=>{
+  let reads=0;const trap=()=>{reads++;throw Error('PRIVATE_RAW');};for(const value of [Error('PRIVATE_RAW'),{raw:'PRIVATE_RAW'},new Proxy({},{get:trap,ownKeys:trap,getPrototypeOf:trap})]){
+    const source=failure();source.setup.summary.adminDiagnostic.applicationDiagnostic=value;assert.throws(()=>projectAdminObservation(source));}
+  const source=failure();Object.defineProperty(source.setup.summary.adminDiagnostic,'applicationDiagnostic',{get:trap});assert.throws(()=>projectAdminObservation(source));assert.equal(reads,0);
 });

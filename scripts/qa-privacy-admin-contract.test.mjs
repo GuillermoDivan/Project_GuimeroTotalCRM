@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { privacyAdminBootstrap,privacyAdminEnd,projectAdminOwnerDiagnostic,projectAdminDiagnostic } from './qa-privacy-admin-contract.mjs';
-import { privacyPublicBootstrap,privacyPublicEndWithInvalid } from './qa-business-browser-child.mjs';
+import { privacyPublicBootstrap,privacyPublicEndWithInvalid,privacyApplicationStages } from './qa-business-browser-child.mjs';
 const check=(value,label='ADMIN_CONTRACT')=>assert.ok(value,label);
 const bound=()=>({run:'20261028090000000-11111111-1111-4111-8111-111111111111',operation:'22222222-2222-4222-8222-222222222222',
   nodeResource:'33333333-3333-4333-8333-333333333333',jvmResource:'44444444-4444-4444-8444-444444444444',deadlineEpoch:1793190000000});
@@ -86,5 +86,29 @@ test('ADMIN contract new close labels cannot replace bootstrap or terminal profi
     rejected(()=>privacyAdminBootstrap({...boot(),stage},bound()));rejected(()=>privacyAdminEnd({...end(),stage}));
     const diagnostic={schema:1,stage,owner:null},negative={...end(),code:'PRIVACY_ADMIN_SETUP_FAILED',result:'INCOMPLETE',sequenceObserved:false,adminSequenceObserved:false,captureComplete:false,originalsVerified:false,adminDiagnostic:diagnostic};
     rejected(()=>privacyAdminEnd({...negative,result:'INCOMPLETE_PRIVACY'}));rejected(()=>privacyAdminEnd({...negative,code:'PRIVATE_RAW'}));rejected(()=>privacyAdminEnd({...end(),adminDiagnostic:diagnostic}));
+  }
+});
+const applicationDiagnostic=legacy=>({schema:1,trigger:'CLOSE_REQUESTED',stage:legacy?'RECEIPT':'CLOSE_VERIFY',operation:legacy?'RECEIPT':'VERIFY',pending:true,
+  elapsedMs:10,operationMs:3,completedOperations:1,sourceFiles:0,sourceBytes:0,copiedFiles:0,copiedBytes:0,filesRead:0,bytesRead:0,errorCode:'UNKNOWN',
+  waitMsByStage:Object.fromEntries(privacyApplicationStages.slice(0,legacy?16:20).map(stage=>[stage,0]))});
+test('ADMIN application diagnostic optional field preserves legacy absence NULL and exact legacy16 or current20 immutable snapshots',()=>{
+  const base={schema:1,stage:'APP_CLOSE_REQUEST',owner:null},old=projectAdminDiagnostic(base);check(Object.keys(old).length===3&&!Object.hasOwn(old,'applicationDiagnostic'));
+  check(projectAdminDiagnostic({...base,applicationDiagnostic:null}).applicationDiagnostic===null);
+  for(const legacy of [true,false]){const original=applicationDiagnostic(legacy),result=projectAdminDiagnostic({...base,applicationDiagnostic:original});original.pending=false;
+    check(Object.keys(result).length===4&&result.applicationDiagnostic.pending&&Object.keys(result.applicationDiagnostic.waitMsByStage).length===(legacy?16:20)&&Object.isFrozen(result.applicationDiagnostic.waitMsByStage));
+  }
+});
+test('ADMIN application diagnostic rejects getters Proxy errors extras paths URLs functions and partial wait dictionaries without raw access',()=>{
+  let reads=0;const trap=()=>{reads++;throw new Error('PRIVATE_RAW');},base={schema:1,stage:'APP_CLOSE_JOIN',owner:null},valid=applicationDiagnostic(false);
+  for(const value of [undefined,()=>{},[],new Error('PRIVATE_RAW'),new Proxy(valid,{get:trap,ownKeys:trap,getPrototypeOf:trap}),Object.create(valid),{...valid,path:'PRIVATE_RAW'},
+    {...valid,url:'http://private.invalid'},{...valid,waitMsByStage:{...valid.waitMsByStage,extra:0}},Object.defineProperty({...valid},'pending',{get:trap})])rejected(()=>projectAdminDiagnostic({...base,applicationDiagnostic:value}));
+  rejected(()=>projectAdminDiagnostic(Object.defineProperty({...base},'applicationDiagnostic',{get:trap})));rejected(()=>projectAdminDiagnostic({...base,applicationDiagnostic:valid,raw:'PRIVATE_RAW'}));
+  rejected(()=>projectAdminDiagnostic({...base,applicationDiagnostic:{...applicationDiagnostic(true),stage:'CLOSE_VERIFY'}}));check(reads===0);
+});
+test('ADMIN application diagnostic survives failed END JSON roundtrip without changing case counts flags or granting a nominal END',()=>{
+  for(const value of [null,applicationDiagnostic(true),applicationDiagnostic(false)]){const diagnostic={schema:1,stage:'APP_CLOSE_JOIN',owner:null,applicationDiagnostic:value};
+    const negative={...end(),code:'PRIVACY_ADMIN_SETUP_STOPPED',result:'INCOMPLETE',sequenceObserved:false,adminSequenceObserved:false,captureComplete:false,originalsVerified:false,fdClosed:false,adminDiagnostic:diagnostic};
+    const result=privacyAdminEnd(JSON.parse(JSON.stringify(negative)));check(result.caseId==='AUTH_MAIL'&&result.stage==='ADMIN_AUTH_MAIL'&&result.counts.functional===9&&result.counts.assertions===7&&!result.adminSequenceObserved&&!result.captureComplete&&!result.originalsVerified&&!result.fdClosed&&!result.passed&&!result.controlPassed&&!result.privacyVerified&&result.c3==='INCOMPLETE');
+    rejected(()=>privacyAdminEnd({...end(),adminDiagnostic:diagnostic}));
   }
 });
