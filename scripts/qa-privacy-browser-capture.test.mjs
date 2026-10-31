@@ -314,6 +314,115 @@ const fakeConsole = (handles = [], text = 'synthetic-console', url = 'http://127
 });
 const fakeFailure = () => ({ failure: () => ({ errorText: 'synthetic-cancelled' }), url: () => 'http://127.0.0.1/?token=synthetic-failed' });
 
+test('console metadata SDK Chromium verbose level retains original type text and owned arguments', async () => {
+  // Playwright 1.62.1 CR Log.entryAdded forwards protocol LogEntry.level, including verbose, unchanged.
+  for (const material of ['type', 'text', 'argument']) {
+    const context = new FakeBrowserContext(), capture = registeredFixture(), owner = capture.attach(context);
+    const borrowed = fakeHandle(material === 'argument' ? registryFixtures.password : 'ordinary-sdk-argument');
+    const event = fakeConsole([borrowed], material === 'text' ? registryFixtures.body : 'ordinary-sdk-text');
+    event.type = () => 'verbose';
+    context.emit('console', event); await owner.close();
+    if (material === 'type') capture.registerSecret('body', 'verbose');
+    capture.sealSecrets(); const verdict = capture.evaluate();
+    assert.ok(verdict.state === 'LEAK' && verdict.sourceComplete && !verdict.captureSafe && verdict.events === 1
+      && ownDisposedOnce(borrowed) && capture.secretSummary().reservedBytes === 0, 'SDK_VERBOSE_ORIGINAL_NOT_CAPTURED');
+    const output = JSON.stringify(verdict);
+    assert.ok(!output.includes('verbose') && Object.values(registryFixtures).every(value => !output.includes(value)), 'SDK_VERBOSE_RAW_PROJECTION');
+  }
+  const context = new FakeBrowserContext(), capture = registeredFixture(), owner = capture.attach(context);
+  context.emit('console', { ...fakeConsole(), type: () => 'verbose' }); await owner.close(); capture.sealSecrets();
+  assert.ok(capture.evaluate().state === 'CLEAN' && capture.evaluate().captureSafe, 'SDK_VERBOSE_NEGATIVE_CONTROL');
+});
+
+test('console metadata SDK addition never accepts arbitrary or coerced kinds', async () => {
+  let reads = 0;
+  const proxy = new Proxy({}, { get() { reads++; throw new Error('synthetic-sdk-private'); } });
+  for (const type of ['', 'warn', 'Verbose', 'unknown', 'synthetic-sdk-private', null, proxy]) {
+    const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), owner = capture.attach(context);
+    context.emit('console', { ...fakeConsole(), type: () => type }); await owner.close();
+    const summary = capture.captureSummary();
+    assert.ok(summary.code === 'EVENT_CONSOLE_METADATA' && !summary.sourceComplete && summary.pending === 0
+      && !JSON.stringify(summary).includes('synthetic-sdk-private'), 'SDK_CONSOLE_KIND_NOT_CLOSED');
+  }
+  assert.ok(reads === 0, 'SDK_CONSOLE_KIND_COERCED');
+});
+
+// Phase diagnostics only: real collector with explicit Node fakes, never a native-cause claim.
+for (const phase of ['CONSOLE_ARGS', 'CONSOLE_METADATA', 'CONSOLE_LOCATION', 'HANDLE_ACQUIRE', 'HANDLE_EVALUATE', 'SNAPSHOT_ACCEPT', 'WEBERROR', 'REQUESTFAILED']) {
+  test('collection phase ' + phase + ' identifies rejected operation without raw payload', async () => {
+    let errorReads = 0;
+    const privateFailure = new Proxy({}, { get() { errorReads++; throw new Error('synthetic-phase-private'); } });
+    const rejectPrivate = () => { throw privateFailure; };
+    const context = new FakeBrowserContext(), capture = registeredFixture(), owner = capture.attach(context);
+    const borrowed = fakeHandle('ordinary-phase-original');
+    let event = fakeConsole([borrowed]), sink = 'console';
+    if (phase === 'CONSOLE_ARGS') event.args = rejectPrivate;
+    if (phase === 'CONSOLE_METADATA') event.text = rejectPrivate;
+    if (phase === 'CONSOLE_LOCATION') event.location = rejectPrivate;
+    if (phase === 'HANDLE_ACQUIRE') borrowed.evaluateHandle = rejectPrivate;
+    if (phase === 'HANDLE_EVALUATE' || phase === 'SNAPSHOT_ACCEPT') {
+      const acquire = borrowed.evaluateHandle;
+      borrowed.evaluateHandle = async function(fn) {
+        const owned = await acquire.call(this, fn);
+        owned.evaluate = phase === 'HANDLE_EVALUATE' ? rejectPrivate : async () => ({ parts: [], complete: true, code: 'OK', bytes: 0, nodes: 0 });
+        return owned;
+      };
+    }
+    if (phase === 'WEBERROR') { sink = 'weberror'; event = { error: rejectPrivate }; }
+    if (phase === 'REQUESTFAILED') { sink = 'requestfailed'; event = { failure: rejectPrivate }; }
+    context.emit(sink, event); await owner.drain(); const summary = await owner.close();
+    assert.ok(summary.code === 'EVENT_' + phase && !summary.sourceComplete && summary.pending === 0
+      && summary.events[sink].count === 1 && summary.secrets.reservedBytes === 0, 'COLLECTION_PHASE_NOT_PRESERVED');
+    assert.ok(borrowed.disposals === 0 && borrowed.owned.every(owned => owned.disposals === 1)
+      && borrowed.owned.length === (['HANDLE_EVALUATE', 'SNAPSHOT_ACCEPT'].includes(phase) ? 1 : 0), 'COLLECTION_PHASE_OWNERSHIP');
+    capture.sealSecrets(); const verdict = capture.evaluate();
+    assert.ok(verdict.state === 'INCOMPLETE' && !verdict.captureSafe && verdict.code === 'EVENT_' + phase
+      && context.closeCalls === 1 && ['console', 'weberror', 'requestfailed', 'close'].every(name => context.listenerCount(name) === 0), 'COLLECTION_PHASE_PREFIX_BLESSED');
+    const output = JSON.stringify(summary) + JSON.stringify(verdict);
+    assert.ok(errorReads === 0 && !output.includes('synthetic-phase-private') && !output.includes('ordinary-phase-original')
+      && Object.values(registryFixtures).every(value => !output.includes(value)), 'COLLECTION_PHASE_RAW_OR_ERROR_ACCESS');
+  });
+}
+
+test('collection phase primary rejection precedes asynchronous dispose failure and retains pending credits', async () => {
+  const gate = deferred(), disposing = deferred(), context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), owner = capture.attach(context);
+  const borrowed = fakeHandle('ordinary', { evaluate: async () => { throw new Error('synthetic-phase-private'); },
+    dispose: async () => { disposing.resolve(); await gate.promise; throw new Error('synthetic-phase-dispose'); } });
+  context.emit('console', fakeConsole([borrowed])); await disposing.promise;
+  try {
+    const pending = capture.captureSummary();
+    assert.ok(pending.code === 'EVENT_HANDLE_EVALUATE' && pending.pending === 1 && pending.secrets.reservedBytes > 0
+      && ownDisposedOnce(borrowed), 'COLLECTION_PHASE_PRIMARY_OR_CREDITS_LOST');
+  } finally { gate.resolve(); await owner.close(); }
+  assert.ok(capture.captureSummary().code === 'EVENT_HANDLE_EVALUATE' && capture.captureSummary().pending === 0
+    && capture.secretSummary().reservedBytes === 0, 'COLLECTION_PHASE_DISPOSE_REPLACED_PRIMARY');
+});
+
+test('collection phase later failures never replace an earlier phase or snapshot invalidity', async () => {
+  for (const snapshotFirst of [false, true]) {
+    const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), owner = capture.attach(context);
+    if (snapshotFirst) context.emit('console', fakeConsole([fakeHandle(Promise.resolve('ordinary'))]));
+    else context.emit('console', { ...fakeConsole(), args() { throw new Error('synthetic-phase-first'); } });
+    await owner.drain();
+    const first = snapshotFirst ? 'SNAPSHOT_INCOMPLETE' : 'EVENT_CONSOLE_ARGS';
+    context.emit('weberror', { error() { throw new Error('synthetic-phase-second'); } });
+    await owner.close();
+    assert.ok(capture.captureSummary().code === first && !capture.captureSummary().sourceComplete
+      && capture.captureSummary().pending === 0, 'COLLECTION_PHASE_FIRST_FAILURE_REPLACED');
+  }
+});
+
+test('collection phase malformed location descriptors and negative coordinates stay invalid without reading getters', async () => {
+  let reads = 0;
+  const getter = Object.defineProperty({ line: 0, column: 0 }, 'url', { get() { reads++; return 'synthetic-phase-private'; } });
+  for (const location of [getter, { url: '', line: -1, column: 0 }, { url: '', line: 0, column: -1 }, { url: '', lineNumber: 0, columnNumber: 0 }]) {
+    const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture(), owner = capture.attach(context);
+    context.emit('console', { ...fakeConsole(), location: () => location }); await owner.close();
+    assert.ok(capture.captureSummary().code === 'EVENT_CONSOLE_LOCATION' && !capture.captureSummary().sourceComplete, 'COLLECTION_PHASE_BAD_LOCATION_ACCEPTED');
+  }
+  assert.ok(reads === 0, 'COLLECTION_PHASE_LOCATION_GETTER_READ');
+});
+
 test('attachment binds all context callbacks before actions and mints only a live reference capability', async () => {
   const context = new FakeBrowserContext(), capture = new PrivacyBrowserCapture();
   const attachment = capture.attach(context);
