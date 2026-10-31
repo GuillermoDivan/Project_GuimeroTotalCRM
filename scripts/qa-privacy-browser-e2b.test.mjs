@@ -1148,9 +1148,10 @@ async function withApplicationFixture(mode,action) {
   }
   const create=(extra={},deps={})=>app=createPrivacyBrowserApplication({runId,originals,admitApplication:async()=>{const current=await lstat(runDir);return current.ino===identity.ino&&current.dev===identity.dev;},
     admitApi:async origin=>api.listening&&origin===apiOrigin,...extra},{frontend:primary,receipt,Worker:Builder,createServer:handler=>{const server=http.createServer(handler);state.servers.push(server);return server;},observationMs:50,...deps});
-  try{await action({create,state,primary,runDir,runId,apiOrigin,originals,originalMain,originalEnv});}
+  try{await action({create,state,primary,runDir,runId,apiOrigin,originals,originalMain,originalEnv,receipt});}
   finally{
-    state.releaseEof?.();if(app){await app.close();if(mode!=='factory-unknown')await app.awaitClosed();}
+    state.releaseEof?.();if(app&&mode!=='close-files-unknown'){await app.close();if(mode!=='factory-unknown')await app.awaitClosed();}
+    if(app&&mode==='close-files-unknown')assert.ok(!app.summary().closed&&state.worker?.finished&&state.worker.stdout.readableEnded&&state.worker.stderr.readableEnded,'UNKNOWN_OWNER_NOT_JOINED_BY_FIXTURE');
     for(const server of state.servers)assert.ok(!server.listening,'APPLICATION_LISTENER_STILL_LIVE');
     await new Promise((resolve,reject)=>api.close(error=>error?reject(error):resolve()));
     const current=await lstat(runDir);assert.ok(current.ino===identity.ino&&current.dev===identity.dev&&!current.isSymbolicLink(),'APPLICATION_FIXTURE_IDENTITY');
@@ -1868,16 +1869,16 @@ test('QA90-F1 app receipt failure reaches strict Node END diagnostic, never a co
 });
 
 // Real, small fixture FS/HTTP; journal IO barriers wrap the SUT's own FD. No SDK/Java/Native execution.
-function applicationJournalIo({holdWrite=false,writeFailure=false,closeFailure=false}={}){
-  const writing=deferred(),releaseWrite=deferred(),closing=deferred(),settled=deferred();
+function applicationJournalIo({holdWrite=false,holdClose=false,writeFailure=false,closeFailure=false}={}){
+  const writing=deferred(),releaseWrite=deferred(),releaseClose=deferred(),closing=deferred(),settled=deferred();
   const state={opens:0,writes:0,syncs:0,closes:0,handle:null,physicalClosed:false,writing:writing.promise,closing:closing.promise,settled:settled.promise,
-    release:()=>releaseWrite.resolve()};
+    release:()=>releaseWrite.resolve(),releaseClose:()=>releaseClose.resolve()};
   const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(file,flags,mode){
     if(path.basename(file)!=='application-diagnostic.json')return open(file,flags,mode);
     state.opens++;assert.equal(flags,'wx');assert.equal(mode,0o600);const handle=state.handle=await open(file,flags,mode);
     return {stat:options=>handle.stat(options),async writeFile(text,encoding){state.writes++;writing.resolve();if(holdWrite)await releaseWrite.promise;
       if(writeFailure)throw Object.assign(new Error(values.password),{code:'ENOSPC',cause:new Error(values.body)});
-      return handle.writeFile(text,encoding);},async sync(){state.syncs++;await handle.sync();},async close(){state.closes++;closing.resolve();
+       return handle.writeFile(text,encoding);},async sync(){state.syncs++;await handle.sync();},async close(){state.closes++;closing.resolve();if(holdClose)await releaseClose.promise;
         if(closeFailure){settled.resolve();throw Object.assign(new Error(values.email),{code:'EACCES'});}
         await handle.close();state.physicalClosed=true;settled.resolve();}};
   }};
@@ -2388,5 +2389,102 @@ test('RAW source FD pending beyond the unchanged physical observer really times 
       assert.equal(opens,1);assert.equal(reads,1);assert.equal(closes,1);assert.equal(state.workers,0);await applicationFdClosed(handle);
       assert.equal(app.awaitClosed(),complete);await app.close();assert.equal(opens,1);assert.equal(closes,1);
     }finally{release.resolve();await build;await app.awaitClosed();}
+  });
+});
+
+test('application diagnostic accepts closed legacy16 or current20 waits without rewriting legacy history and rejects incomplete or hostile forms',()=>{
+  const d=createPrivacyApplicationDiagnostic();d.record('CLOSE_REQUESTED');const current=d.snapshot(),names=Object.keys(current.waitMsByStage),legacyNames=names.slice(0,16);
+  assert.equal(names.length,20);assert.deepEqual(names.slice(16),['CLOSE_DRAIN','CLOSE_VERIFY','CLOSE_FILES','CLOSE_JOURNAL']);
+  const old={...current,stage:'PREPARE',waitMsByStage:Object.fromEntries(legacyNames.map(k=>[k,0]))},parsed=projectPrivacyApplicationDiagnostic(old);
+  assert.deepEqual(Object.keys(parsed.waitMsByStage),legacyNames);assert.ok(!Object.hasOwn(parsed.waitMsByStage,'CLOSE_DRAIN'));assert.ok(Object.isFrozen(parsed.waitMsByStage));
+  for(const stage of names.slice(16)){assert.equal(projectPrivacyApplicationDiagnostic({...current,stage}).stage,stage);assert.throws(()=>projectPrivacyApplicationDiagnostic({...old,stage}));}
+  for(const waits of [{...current.waitMsByStage,extra:0},Object.fromEntries(Object.entries(current.waitMsByStage).filter(([k])=>k!=='CLOSE_FILES')),
+    {...old.waitMsByStage,CLOSE_DRAIN:0},{...old.waitMsByStage,CLOSE_FILES:0},[],()=>{}])assert.throws(()=>projectPrivacyApplicationDiagnostic({...current,waitMsByStage:waits}));
+  let reads=0;const trap=()=>{reads++;throw new Error('PRIVATE_DIAGNOSTIC');};
+  for(const waits of [new Proxy(current.waitMsByStage,{ownKeys:trap,getPrototypeOf:trap}),Object.create(current.waitMsByStage),Object.defineProperty({...current.waitMsByStage},'CLOSE_VERIFY',{get:trap})])
+    assert.throws(()=>projectPrivacyApplicationDiagnostic({...current,waitMsByStage:waits}));
+  for(const stage of ['CLOSE_SECRET','CLOSE_FILES/PRIVATE','CLOSE_JOURNAL ',new Error('PRIVATE_DIAGNOSTIC')])assert.throws(()=>projectPrivacyApplicationDiagnostic({...current,stage}));
+  assert.equal(reads,0);
+});
+test('application diagnostic four close frames retain their original pending work and select oldest actual nested leaf not a stage dictionary',async()=>{
+  for(const stage of ['CLOSE_DRAIN','CLOSE_VERIFY','CLOSE_FILES','CLOSE_JOURNAL']){let now=10;const d=createPrivacyApplicationDiagnostic(()=>now),held=deferred();
+    const original=d.wait(stage,stage==='CLOSE_VERIFY'?'VERIFY':stage==='CLOSE_DRAIN'?'SETTLE':'CLOSE_FD',()=>held.promise);now=30;d.record('CLOSE_REQUESTED');
+    const first=d.snapshot();assert.ok(first.stage===stage&&first.pending&&first.operationMs===20&&first.waitMsByStage[stage]===20);held.resolve();await original;
+    d.record('ERROR',Object.assign(new Error(values.password),{code:'EIO'}));assert.equal(d.snapshot(),first);}
+  let now=0;const d=createPrivacyApplicationDiagnostic(()=>now),close=d.fork(),held=deferred();
+  const original=close.wait('CLOSE_VERIFY','VERIFY',()=>close.wait('RECEIPT_RECHECK','RECEIPT',()=>held.promise));now=25;d.record('CLOSE_REQUESTED');
+  assert.equal(d.snapshot().stage,'RECEIPT_RECHECK');assert.equal(d.snapshot().operation,'RECEIPT');assert.ok(d.snapshot().pending);held.resolve();await original;
+});
+test('application capturePendingDiagnostic has no arguments and refuses unopened or sealed close without opening journal or starting IO',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,state})=>{const journal=applicationJournalIo(),app=create({}, {fileIo:journal.io});
+    assert.throws(()=>app.capturePendingDiagnostic(),e=>fixed(e,'PRIVACY_APPLICATION_DIAGNOSTIC_UNAVAILABLE'));await app.ready;await app.build(apiOrigin);
+    let reads=0;const value=new Proxy({},{get(){reads++;throw new Error('PRIVATE');}});
+    assert.throws(()=>app.capturePendingDiagnostic(value),e=>fixed(e,'PRIVACY_APPLICATION_DIAGNOSTIC_INVALID'));assert.equal(reads,0);assert.equal(journal.state.opens,0);
+    await app.awaitClosed();const receipts=state.receiptCalls;assert.throws(()=>app.capturePendingDiagnostic(),e=>fixed(e,'PRIVACY_APPLICATION_DIAGNOSTIC_UNAVAILABLE'));
+    app.summary();await app.close();assert.equal(journal.state.opens,0);assert.equal(state.receiptCalls,receipts);assert.ok(!Object.hasOwn(app.summary(),'applicationDiagnostic'));
+  });
+});
+test('application pending CLOSE_DRAIN snapshot uses one retained reentrant close and one durable immutable journal',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,state,runDir})=>{const release=deferred(),closing=deferred(),journal=applicationJournalIo(),nested=[];let app,requested=false;
+    const serverFactory=handler=>{const server=http.createServer(handler),close=server.close;state.servers.push(server);server.close=function(...args){
+      if(!requested){requested=true;nested.push(app.awaitClosed());closing.resolve();void release.promise.then(()=>Reflect.apply(close,server,args));}return server;};return server;};
+    app=create({}, {createServer:serverFactory,fileIo:journal.io});await app.ready;await app.build(apiOrigin);const receipts=state.receiptCalls,complete=app.awaitClosed();
+    try{await closing.promise;assert.equal(nested[0],complete);const prefix=app.capturePendingDiagnostic();assert.ok(prefix.stage==='CLOSE_DRAIN'&&prefix.operation==='SETTLE'&&prefix.pending);
+      assert.equal(app.capturePendingDiagnostic(),prefix);assert.equal(app.awaitClosed(),complete);await journal.state.settled;const first=await readApplicationJournal(runDir);
+      assert.deepEqual(first.value.applicationDiagnostic,prefix);assert.ok(!app.summary().closed&&journal.state.physicalClosed);release.resolve();await complete;
+      assert.equal((await readApplicationJournal(runDir)).text,first.text);assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);assert.equal(journal.state.closes,1);assert.equal(state.receiptCalls,receipts+1);
+      assert.ok(app.summary().closed&&app.summary().verified);assert.throws(()=>app.capturePendingDiagnostic(),e=>fixed(e,'PRIVACY_APPLICATION_DIAGNOSTIC_UNAVAILABLE'));
+    }finally{release.resolve();await complete;}
+  });
+});
+test('application pending postphysical CLOSE_VERIFY retains original FD READ leaf and capture never abandons it or queries a closed functional gate',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,state,runDir})=>{const held=deferred(),othersDrained=deferred(),release=deferred(),journal=applicationJournalIo();let post=false,allowed=true,gateCalls=0,handle,closes=0,expectedFiles=0,opened=0,otherClosed=0;
+    const directory=path.join(runDir,'application')+path.sep,target=path.join(runDir,'application/dist/browser/index.html');
+    const checkDrain=()=>{if(opened===expectedFiles&&otherClosed===expectedFiles-1)othersDrained.resolve();};
+    const io={...journal.io,async open(file,flags,mode){const fd=await journal.io.open(file,flags,mode);if(!post||flags!=='r'||!file.startsWith(directory))return fd;opened++;checkDrain();const selected=file===target;if(selected)handle=fd;
+      return {stat:opts=>fd.stat(opts),async read(...args){if(selected){held.resolve();await release.promise;}return fd.read(...args);},async close(){if(selected)closes++;await fd.close();if(!selected){otherClosed++;checkDrain();}}};}};
+    const app=create({admitApplication:async()=>{gateCalls++;return allowed;}},{fileIo:io});await app.ready;await app.build(apiOrigin);expectedFiles=app.summary().copiedFiles+app.summary().outputFiles;post=true;const complete=app.awaitClosed();
+    try{await held.promise;await othersDrained.promise;await tickForApplication();const before=gateCalls;allowed=false;const prefix=app.capturePendingDiagnostic();assert.ok(prefix.stage==='OUTPUT_VERIFY'&&prefix.operation==='READ'&&prefix.pending&&Object.hasOwn(prefix.waitMsByStage,'CLOSE_VERIFY'),`CLOSE_VERIFY_LEAF_${prefix.stage}_${prefix.operation}_${prefix.pending?'PENDING':'SETTLED'}`);
+      await journal.state.settled;assert.ok(!app.summary().closed&&app.summary().openFiles>=1&&state.servers.every(s=>!s.listening));assert.equal(gateCalls,before);assert.equal(closes,0);
+      release.resolve();await complete;await applicationFdClosed(handle);assert.equal(closes,1);assert.ok(app.summary().closed&&app.summary().verified);assert.equal(app.summary().applicationDiagnostic,prefix);assert.equal(gateCalls,before);
+    }finally{release.resolve();await complete;}
+  });
+});
+test('application CLOSE_FILES retains UNKNOWN verification FD even after external physical close and never replaces the first ERROR',async()=>{
+  await withApplicationFixture('close-files-unknown',async({create,apiOrigin,runDir})=>{const failed=deferred(),journal=applicationJournalIo();let post=false,handle,closes=0;
+    const target=path.join(runDir,'application/dist/browser/index.html'),io={...journal.io,async open(file,flags,mode){const fd=await journal.io.open(file,flags,mode);if(!post||file!==target)return fd;handle=fd;
+      return {stat:opts=>fd.stat(opts),read:(...args)=>fd.read(...args),async close(){closes++;failed.resolve();throw Object.assign(new Error(values.password),{code:'EACCES'});}};}};
+    const app=create({}, {fileIo:io});await app.ready;await app.build(apiOrigin);post=true;const complete=app.awaitClosed();let done=false;void complete.then(()=>{done=true;});
+    try{await failed.promise;await journal.state.settled;await tickForApplication();const first=app.capturePendingDiagnostic();assert.ok(first.trigger==='ERROR'&&first.operation==='CLOSE_FD'&&first.errorCode==='EACCES');
+      assert.ok(!done&&!app.summary().closed&&app.summary().openFiles===1);await handle.close();await applicationFdClosed(handle);await tickForApplication();
+      assert.ok(!done&&!app.summary().closed&&app.summary().openFiles===1);assert.equal(closes,1);assert.equal(app.capturePendingDiagnostic(),first);assert.equal(journal.state.opens,1);
+    }finally{try{await handle.stat();await handle.close();}catch(e){if(e.code!=='EBADF')throw e;}}
+  });
+});
+const tickForApplication=()=>new Promise(resolve=>setImmediate(resolve));
+test('application CLOSE_JOURNAL awaits the original journal FD close and preserves the earlier pending prefix without a rewrite',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,runDir})=>{const journal=applicationJournalIo({holdClose:true}),app=create({}, {fileIo:journal.io});await app.ready;await app.build(apiOrigin);
+    const complete=app.awaitClosed(),first=app.capturePendingDiagnostic();let done=false;void complete.then(()=>{done=true;});
+    try{await journal.state.closing;await tickForApplication();assert.ok(!done&&!app.summary().closed&&app.summary().openFiles===0&&app.summary().openSockets===0&&!journal.state.physicalClosed);
+      assert.equal(app.capturePendingDiagnostic(),first);assert.equal(app.awaitClosed(),complete);journal.state.releaseClose();await complete;
+      assert.ok(app.summary().closed&&journal.state.physicalClosed);assert.equal(journal.state.opens,1);assert.equal(journal.state.writes,1);assert.equal(journal.state.closes,1);assert.deepEqual((await readApplicationJournal(runDir)).value.applicationDiagnostic,first);
+    }finally{journal.state.releaseClose();await complete;}
+  });
+});
+test('application journal close failure never grants closed after a captured pending diagnostic or adopts external teardown',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin})=>{const journal=applicationJournalIo({closeFailure:true}),app=create({}, {fileIo:journal.io});await app.ready;await app.build(apiOrigin);
+    const complete=app.awaitClosed(),first=app.capturePendingDiagnostic();await journal.state.settled;await complete;
+    assert.ok(!app.summary().closed&&!app.summary().verified&&app.summary().applicationDiagnosticJournal.closed===false);assert.equal(app.summary().applicationDiagnostic,first);
+    await journal.state.handle.close();await applicationFdClosed(journal.state.handle);assert.ok(!app.summary().closed);assert.equal(journal.state.closes,1);assert.equal(journal.state.opens,1);
+    assert.throws(()=>app.capturePendingDiagnostic(),e=>fixed(e,'PRIVACY_APPLICATION_DIAGNOSTIC_UNAVAILABLE'));
+  });
+});
+test('application CLOSE_VERIFY reports original pending receipt leaf not a synthesized close label and reentrant publisher joins the same full proof',async()=>{
+  await withApplicationFixture('normal',async({create,apiOrigin,receipt,runDir})=>{const entered=deferred(),release=deferred(),journal=applicationJournalIo();let post=false,app,complete,reentrant;
+    const io={...journal.io,async open(file,flags,mode){if(path.basename(file)==='application-diagnostic.json')reentrant=app.awaitClosed();return journal.io.open(file,flags,mode);}};
+    app=create({}, {fileIo:io,receipt:async(...args)=>{if(post){entered.resolve();await release.promise;}return receipt(...args);}});await app.ready;await app.build(apiOrigin);post=true;complete=app.awaitClosed();
+    try{await entered.promise;const first=app.capturePendingDiagnostic();await journal.state.settled;assert.equal(reentrant,complete);assert.ok(first.stage==='RECEIPT_RECHECK'&&first.operation==='RECEIPT'&&first.pending);assert.equal(app.capturePendingDiagnostic(),first);
+      release.resolve();await complete;assert.ok(app.summary().closed&&app.summary().verified);assert.deepEqual((await readApplicationJournal(runDir)).value.applicationDiagnostic,first);assert.equal(journal.state.writes,1);
+    }finally{release.resolve();await complete;}
   });
 });

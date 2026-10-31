@@ -129,7 +129,8 @@ export async function startBusinessBrowserChild({controller,directory,env,run,op
 function setupData(value,keys){if(!value||typeof value!=='object'||types.isProxy(value)||![Object.prototype,null].includes(Object.getPrototypeOf(value))
   ||Reflect.ownKeys(value).length!==keys.length)throw new Error('PRIVACY_SETUP_MESSAGE');const result={};
   for(const key of keys){const d=Object.getOwnPropertyDescriptor(value,key);if(!d||!('value'in d))throw new Error('PRIVACY_SETUP_MESSAGE');result[key]=d.value;}return result;}
-export const privacyApplicationStages=Object.freeze(['PREPARE','RECEIPT','SOURCE_SNAPSHOT','COPY_DIRS','COPY_FILES','TRANSFORM','PREPARED_VERIFY','SOURCE_RECHECK','RECEIPT_RECHECK','WORKER_CREATE','WORKER_READY','WORKER_SETTLEMENT','OUTPUT_VERIFY','PROBE_VERIFY','PROBE_GET','PROBE_HEAD']);
+const legacyApplicationStages=Object.freeze(['PREPARE','RECEIPT','SOURCE_SNAPSHOT','COPY_DIRS','COPY_FILES','TRANSFORM','PREPARED_VERIFY','SOURCE_RECHECK','RECEIPT_RECHECK','WORKER_CREATE','WORKER_READY','WORKER_SETTLEMENT','OUTPUT_VERIFY','PROBE_VERIFY','PROBE_GET','PROBE_HEAD']);
+export const privacyApplicationStages=Object.freeze([...legacyApplicationStages,'CLOSE_DRAIN','CLOSE_VERIFY','CLOSE_FILES','CLOSE_JOURNAL']);
 export const privacyApplicationOperations=Object.freeze(['NONE','GATE','RECEIPT','TREE','MKDIR','STAT','COPY','FILE_VERIFY','OPEN','READ','CLOSE_FD','WRITE','CREATE','READY','SETTLE','VERIFY','HTTP']);
 export const privacyApplicationErrorCodes=Object.freeze(['UNKNOWN','ENOENT','EACCES','EPERM','EEXIST','ENOTDIR','EISDIR','ELOOP','EMFILE','ENFILE','ENOMEM','ENOSPC','EINVAL','EIO','EBADF','ETIMEDOUT','ECONNRESET','EPIPE']);
 export function projectPrivacyApplicationDiagnostic(value){
@@ -138,7 +139,10 @@ export function projectPrivacyApplicationDiagnostic(value){
     ||!privacyApplicationErrorCodes.includes(s.errorCode)||typeof s.pending!=='boolean')throw new Error('PRIVACY_SETUP_MESSAGE');
   for(const [key,max]of Object.entries({elapsedMs:2147483647,operationMs:2147483647,completedOperations:10000000,sourceFiles:100000,sourceBytes:2147483648,copiedFiles:100000,copiedBytes:2147483648,filesRead:10000000,bytesRead:214748364800}))
     if(!Number.isSafeInteger(s[key])||s[key]<0||s[key]>max)throw new Error('PRIVACY_SETUP_MESSAGE');
-  const waits=setupData(s.waitMsByStage,privacyApplicationStages);
+  let waits;try{waits=setupData(s.waitMsByStage,privacyApplicationStages);}catch{
+    if(!legacyApplicationStages.includes(s.stage))throw new Error('PRIVACY_SETUP_MESSAGE');
+    waits=setupData(s.waitMsByStage,legacyApplicationStages); // Exact historical16, never synthesize four zeros or accept a new stage with it.
+  }
   if(Object.values(waits).some(value=>!Number.isSafeInteger(value)||value<0||value>2147483647))throw new Error('PRIVACY_SETUP_MESSAGE');
   s.waitMsByStage=Object.freeze(waits);
   return Object.freeze(s);
