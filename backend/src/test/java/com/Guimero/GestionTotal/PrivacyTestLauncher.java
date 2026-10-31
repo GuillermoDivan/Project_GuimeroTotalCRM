@@ -200,6 +200,12 @@ public final class PrivacyTestLauncher {
     static Outcome executePrivacyBrowserAdmin(Map<String,String> results) {
         BusinessFixtureSession.current();return executeSelections(privacyBrowserAdminSelections(),null,false,results);
     }
+    static List<Selection> privacyBrowserSessionSelections() {
+        return List.of(new Selection("PF05",PrivacySessionBrowserFixtureIT.class.getName(),"userSessionEndsPartialAfterOwnedCleanup"));
+    }
+    static Outcome executePrivacyBrowserSession(Map<String,String> results) {
+        BusinessFixtureSession.current();return executeSelections(privacyBrowserSessionSelections(),null,false,results);
+    }
     static Outcome discoveryFailureControl() {
         return execute(PrivacyCanaryTest.BenignControl.class, List.of("exercise"), null, true);
     }
