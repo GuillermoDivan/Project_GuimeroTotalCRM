@@ -65,3 +65,26 @@ test('ADMIN contract rejects missing extra keys and function profile arguments a
   rejected(()=>privacyAdminEnd({...end(),profile:'ADMIN'}));rejected(()=>privacyAdminEnd(end(),true));rejected(()=>privacyAdminBootstrap(boot(),bound(),true));rejected(()=>projectAdminOwnerDiagnostic(owner(),false));
   const s=privacyAdminEnd({...end(),sequenceObserved:false,adminSequenceObserved:false,captureComplete:false,originalsVerified:false,fdClosed:false,counts:null});check(s.counts===null&&!s.adminSequenceObserved);
 });
+test('ADMIN contract close diagnostic accepts exactly four new labels and legacy APP_CLOSE without promoting DATA to ownership',()=>{
+  for(const stage of ['APP_CLOSE','APP_CLOSE_GATE','APP_CLOSE_REQUEST','APP_CLOSE_JOIN','APP_CLOSE_POST_GATE']){
+    const diagnostic={schema:1,stage,owner:{...owner(),sequenceObserved:false,captureComplete:false,originalsVerified:false}};
+    const result=privacyAdminEnd({...end(),code:'PRIVACY_ADMIN_SETUP_STOPPED',result:'INCOMPLETE',sequenceObserved:false,adminSequenceObserved:false,captureComplete:false,originalsVerified:false,fdClosed:false,adminDiagnostic:diagnostic});
+    check(result.adminDiagnostic.stage===stage&&Object.isFrozen(result.adminDiagnostic)&&Object.isFrozen(result.adminDiagnostic.owner));
+    check(projectAdminDiagnostic(diagnostic).stage===stage&&!result.adminSequenceObserved&&!result.captureComplete&&!result.originalsVerified&&!result.fdClosed&&!result.passed&&!result.controlPassed&&!result.privacyVerified&&result.c3==='INCOMPLETE');
+  }
+});
+test('ADMIN contract close labels are finite data not a prefix selector and reject unknown suffixes hostile fields or coercion',()=>{
+  let reads=0;const trap=()=>{reads++;throw new Error('PRIVATE_RAW');},base={schema:1,stage:'APP_CLOSE_GATE',owner:null};
+  for(const stage of ['APP_CLOSE_SECRET','APP_CLOSE_GATE_EXTRA','APP_CLOSE_REQUEST/secret','APP_CLOSE_POST_GATE?token=PRIVATE_RAW','APP_CLOSE_*','app_close_gate','APP_CLOSE_GATE ',null,{},new Error('PRIVATE_RAW')])
+    rejected(()=>projectAdminDiagnostic({...base,stage}));
+  for(const value of [{...base,extra:true},{...base,[Symbol('private')]:true},Object.create(base),new Proxy(base,{ownKeys:trap,get:trap,getPrototypeOf:trap}),
+    Object.defineProperty({...base},'stage',{get:trap}),{...base,stage:{toString:trap}}])rejected(()=>projectAdminDiagnostic(value));
+  check(reads===0);rejected(()=>projectAdminDiagnostic(base,true));
+});
+test('ADMIN contract new close labels cannot replace bootstrap or terminal profile or rescue malformed failure result',()=>{
+  for(const stage of ['APP_CLOSE_GATE','APP_CLOSE_REQUEST','APP_CLOSE_JOIN','APP_CLOSE_POST_GATE']){
+    rejected(()=>privacyAdminBootstrap({...boot(),stage},bound()));rejected(()=>privacyAdminEnd({...end(),stage}));
+    const diagnostic={schema:1,stage,owner:null},negative={...end(),code:'PRIVACY_ADMIN_SETUP_FAILED',result:'INCOMPLETE',sequenceObserved:false,adminSequenceObserved:false,captureComplete:false,originalsVerified:false,adminDiagnostic:diagnostic};
+    rejected(()=>privacyAdminEnd({...negative,result:'INCOMPLETE_PRIVACY'}));rejected(()=>privacyAdminEnd({...negative,code:'PRIVATE_RAW'}));rejected(()=>privacyAdminEnd({...end(),adminDiagnostic:diagnostic}));
+  }
+});

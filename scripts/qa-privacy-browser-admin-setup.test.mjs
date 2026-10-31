@@ -87,7 +87,7 @@ async function withSetup(config,action){
           awaitClosed:()=>browser.close(),checkArtifacts:()=>capture.checkPrivacyArtifacts(files.enumerate),summary:()=>({code:'OK',closeSettled:state.browserClosed,environmentRestored:true,guard:guard.summary()})};return browser;}});
       if(config.ownerProjection){const actual=owner;owner=Object.fromEntries(Object.getOwnPropertyNames(actual).map(k=>[k,actual[k]]));owner.summary=()=>config.ownerProjection(actual.summary());}
       state.owner=owner;return owner;}};
-  const f={cfg,deps,state,events,capture,originals,bootstrap:()=>bootstrap,afterBrowserClosed:()=>afterBrowserClosed(),
+  const f={cfg,deps,state,events,capture,originals,app,bootstrap:()=>bootstrap,afterBrowserClosed:()=>afterBrowserClosed(),
     open(){cap=__createPrivacyBrowserAdminSetup(cfg,deps);return cap;},endExternal(){originals.endWrapper('stdout');originals.endWrapper('stderr');},channel:()=>nativeChannel};
   try{await action(f);}finally{
     if(cap)void cap.awaitClosed().catch(()=>{});if(nativeChannel)await nativeChannel.awaitClosed();
@@ -221,5 +221,45 @@ test('ADMIN setup watcher late creator and original reader join cannot be replac
     try{await entered.promise;check(f.state.appClosed&&!cap.summary().closed&&closes===1,'SIBLINGS_INITIATED_BEFORE_WATCH_JOIN');
       while(!f.channel().summary().socketClosed)await tick();await pending(cap.done);release.resolve();check((await cap.done).closed&&closes===1,'ORIGINAL_WATCH_READER_SETTLED');
     }finally{release.resolve();}
+  });
+});
+
+// The same real setup/owner/broker/Remember/Capture/TCP fixture; gate/app promises below are controlled FAKES.
+async function heldCloseStage(stage){
+  const entered=deferred(),release=deferred();await withSetup({},async f=>{
+    let ownerJoined=false,postOwnerGates=0,appJoinDone=false,closeWork,joinWork;
+    const open=f.deps.openOwner;f.deps.openOwner=options=>{const actual=open(options),wrapped=Object.fromEntries(Object.getOwnPropertyNames(actual).map(k=>[k,actual[k]]));
+      wrapped.awaitClosed=async()=>{const result=await actual.awaitClosed();ownerJoined=true;return result;};return wrapped;};
+    const allowed=f.cfg.receiver.bootstrapAllowed;f.cfg.receiver.bootstrapAllowed=async()=>{
+      // First read is the postgate of OWNER_JOIN; second is the existing pre-close gate, not a new protocol counter.
+      if(stage==='APP_CLOSE_GATE'&&ownerJoined&&++postOwnerGates===2||stage==='APP_CLOSE_POST_GATE'&&appJoinDone){entered.resolve();await release.promise;}
+      return allowed();};
+    const close=f.app.close,join=f.app.awaitClosed;
+    if(stage==='APP_CLOSE_REQUEST')f.app.close=()=>closeWork??=(async()=>{entered.resolve();await release.promise;return Reflect.apply(close,f.app,[]);})();
+    if(stage==='APP_CLOSE_JOIN')f.app.awaitClosed=()=>joinWork??=(async()=>{entered.resolve();await release.promise;return Reflect.apply(join,f.app,[]);})();
+    if(stage==='APP_CLOSE_POST_GATE')f.app.awaitClosed=async()=>{const result=await Reflect.apply(join,f.app,[]);appJoinDone=true;return result;};
+    const cap=f.open();try{
+      await entered.promise;const before=cap.summary();check(before.code==='OK'&&!before.closed&&!before.appJoined&&before.counts.functional===9&&before.counts.assertions===7,'CLOSE_STAGE_BEFORE_SOURCE_JOIN');
+      check(f.state.frames.length===19&&!f.capture.secretSummary().sealed,'CLOSE_STAGE_REGISTRY_STILL_OPEN');
+      f.state.stopCallback();await pending(cap.done);const closing=cap.awaitClosed();await pending(closing);
+      const deadline=performance.now()+1000;while(!f.state.watchClosed||!f.channel().summary().socketClosed){check(performance.now()<deadline,'CLOSE_STAGE_FINITE_SIBLING_JOIN');await tick();}
+      const stopped=cap.summary();check(stopped.code==='PRIVACY_ADMIN_SETUP_STOPPED'&&stopped.adminDiagnostic.stage===stage&&!stopped.closed&&!stopped.adminSequenceObserved&&!stopped.captureComplete&&!stopped.originalsVerified&&!stopped.fdClosed,'CLOSE_STAGE_EXACT_FIRST_STOP');
+      release.resolve();const result=await cap.done;await closing;
+      check(result.closed&&result.appJoined&&result.browserJoined&&result.channelJoined&&result.adminDiagnostic.stage===stage,'CLOSE_STAGE_ORIGINAL_JOIN_SETTLED');
+      check(!cap.checkOriginals()&&cap.summary().adminDiagnostic.stage===stage,'CLOSE_STAGE_NOT_OVERWRITTEN_BY_CLEANUP_OR_CHECK');
+      check(!result.passed&&!result.controlPassed&&!result.privacyVerified&&result.c3==='INCOMPLETE'&&result.counts.functional===9&&result.counts.assertions===7&&result.helperJavaHttp===null);
+      check(!f.capture.secretSummary().sealed&&!f.channel().summary().terminalAck&&!f.channel().summary().complete,'CLOSE_STAGE_NO_FAKE_TERMINAL_OR_FULL6');
+    }finally{release.resolve();}
+  });
+}
+test('ADMIN setup APP_CLOSE_GATE captures STOP in the original pending pre-close gate and preserves its first failure stage',async()=>{await heldCloseStage('APP_CLOSE_GATE');});
+test('ADMIN setup APP_CLOSE_REQUEST captures STOP while the original app close promise is pending and never abandons it',async()=>{await heldCloseStage('APP_CLOSE_REQUEST');});
+test('ADMIN setup APP_CLOSE_JOIN captures STOP while the original awaitClosed is pending despite closed app metadata',async()=>{await heldCloseStage('APP_CLOSE_JOIN');});
+test('ADMIN setup APP_CLOSE_POST_GATE captures STOP in the original post-join gate with full source flags still false',async()=>{await heldCloseStage('APP_CLOSE_POST_GATE');});
+test('ADMIN setup synchronous original close error remains APP_CLOSE_REQUEST after known sibling cleanup',async()=>{
+  await withSetup({},async f=>{let first=true;const close=f.app.close;f.app.close=()=>{if(first){first=false;throw new Error('PRIVATE_RAW');}return Reflect.apply(close,f.app,[]);};
+    const cap=f.open(),result=await cap.done;check(result.closed&&result.code==='PRIVACY_ADMIN_SETUP_FAILED'&&result.adminDiagnostic.stage==='APP_CLOSE_REQUEST'&&!result.adminSequenceObserved&&!result.captureComplete&&!result.originalsVerified&&!result.fdClosed);
+    check(f.state.appClosed&&f.state.watchClosed&&f.channel().summary().socketClosed&&f.state.frames.length===19);check(!cap.checkOriginals()&&cap.summary().adminDiagnostic.stage==='APP_CLOSE_REQUEST');
+    check(!JSON.stringify(result).includes('PRIVATE_RAW')&&!f.capture.secretSummary().sealed);
   });
 });

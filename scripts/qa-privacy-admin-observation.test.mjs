@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {projectAdminObservation,cleanAdminObservation,decodeAdminOriginal} from './qa-privacy-admin-observation.mjs';
+import {privacyAdminEnd} from './qa-privacy-admin-contract.mjs';
 const run='20261030123456789-12345678-1234-1234-1234-123456789abc',h='a'.repeat(64);
 function evidence(){const flags={passed:false,controlPassed:false,privacyVerified:false};return {schema:1,run,selector:'privacy-browser-admin-auth-mail',scope:'OWNED_ADMIN_AUTH_MAIL_PARTIAL',caseId:'AUTH_MAIL',stage:'ADMIN_AUTH_MAIL',
   passed:false,controlPassed:false,privacy:{verified:false,state:'INCOMPLETE',scope:'OWNED_ADMIN_AUTH_MAIL_PARTIAL',reason:'ADMIN_SCOPE_NOT_GLOBAL_PRIVACY',sourceComplete:true,kindsComplete:true,captureComplete:true},
@@ -29,6 +30,20 @@ test('ADMIN PF03 PUBLIC wrong scope case or stage cannot be relabeled',()=>{for(
   const e=evidence();e.summary.cases={PF03:'PASS'};assert.throws(()=>projectAdminObservation(e));for(const [key,value]of [['scope','OWNED_PUBLIC_AUTH_MAIL_PARTIAL'],['selector','privacy-browser-public-auth-mail'],['c3','CLEAN'],['caseId','PF03']]){const bad=evidence();bad.summary[key]=value;assert.throws(()=>projectAdminObservation(bad));}});
 test('ADMIN false global flags are validated at root setup and original Node end',()=>{for(const level of ['root','setup','end'])for(const key of ['passed','controlPassed','privacyVerified','rootAcceptance','global052Acceptance']){const e=evidence(),target=level==='root'?e:level==='setup'?e.setup:e.setup.summary;target[key]=true;assert.throws(()=>projectAdminObservation(e));}});
 test('ADMIN failure keeps typed original diagnostic counts null and never reads publicFailure',()=>{const e=failure();Object.defineProperty(e,'publicFailure',{get(){throw Error('PRIVATE_RAW');}});const p=projectAdminObservation(e);assert.equal(p.kind,'FAILURE');assert.equal(p.node.counts,null);assert.equal(p.node.adminDiagnostic.owner,null);cleanAdminObservation(p);});
+test('ADMIN close substages survive synthetic END JSON root projection clean and failure decode without promotion',()=>{
+  // Synthetic metadata only: no Entry execution, physical FD, JVM, HTTP or Native ownership is claimed.
+  for(const stage of ['APP_CLOSE_GATE','APP_CLOSE_REQUEST','APP_CLOSE_JOIN','APP_CLOSE_POST_GATE']){
+    const source=failure();source.setup.summary.adminDiagnostic.stage=stage;
+    source.setup.summary=privacyAdminEnd(JSON.parse(JSON.stringify(source.setup.summary)));
+    const projected=projectAdminObservation(source);assert.equal(projected.kind,'FAILURE');
+    assert.equal(projected.node.adminDiagnostic.stage,stage);assert.equal(projected.acceptedPartialObservation,false);
+    assert.equal(projected.rootAcceptance,false);assert.equal(projected.global052Acceptance,false);cleanAdminObservation(projected);
+    const d=projected.nativeDiagnostic;
+    const stderr=`INCIDENCIA: native validation failed/incomplete; code=${d.code} type=${d.type} bean=${d.bean} line=${d.line} cases=${d.cases}; no raw diagnostics forwarded.\n`;
+    const decoded=decodeAdminOriginal(banner+terminal(projected),stderr,projected);
+    assert.equal(decoded.status,'KNOWN_FAILURE');assert.equal(decoded.acceptedPartialObservation,false);
+  }
+});
 test('ADMIN missing Node summary and missing Java summary remain UNKNOWN null not invented zeros',()=>{const e=failure();e.setup.summary=null;e.summary=null;const p=projectAdminObservation(e);assert.equal(p.kind,'UNKNOWN');assert.equal(p.node,null);assert.equal(p.java,null);assert.equal(p.nativeDiagnostic,null);cleanAdminObservation(p);});
 test('ADMIN unsupported enums and Error objects never become a raw diagnostic',()=>{const e=failure();e.summary.failureCode='CRM_SCHEMA_PRIVATE_NEW';const p=projectAdminObservation(e);assert.equal(p.nativeDiagnostic,null);assert.equal(p.java.failureCode,null);assert.equal(p.node.code,'PRIVACY_ADMIN_SETUP_FAILED');assert.equal(JSON.stringify(p).includes('CRM_SCHEMA_PRIVATE_NEW'),false);cleanAdminObservation(p);
   e.summary=failure().summary;e.setup.summary.adminDiagnostic={schema:1,stage:'PRIVATE_RAW',owner:null};assert.throws(()=>projectAdminObservation(e));assert.throws(()=>projectAdminObservation(Error('PRIVATE_RAW')));});

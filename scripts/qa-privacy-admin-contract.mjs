@@ -12,7 +12,8 @@ const core=['STOPPED','HTTP','STATUS','BROKER','REGISTRATION','DENIAL','MAIL','L
 const ownerCodes=['OK',...['ADMISSION','STOPPED','CLOSE','SOURCE','ARTIFACTS','FILES','FAILED','CLOSE_TIMEOUT'].map(c=>'PRIVACY_ADMIN_OWNER_'+c),...core];
 const setupCodes=['OK',...['STOPPED','CLOSE','BOOTSTRAP','FAILED'].map(c=>'PRIVACY_ADMIN_SETUP_'+c),...['ADMISSION','SOURCE','CLOSE'].map(c=>'PRIVACY_ADMIN_ENTRY_'+c)];
 const stages=['BOOTSTRAP','APP_CREATE','APP_READY','STANDBY','BOOTSTRAP_SEND','PEER','CHANNEL_CREATE','CHANNEL_READY','AUTH_SESSION','APP_BUILD',
-  'INDEX_PROBE','INDEX_CHECK','OWNER_CREATE','OWNER_READY','OWNER_JOIN','OWNER_CHECK','APP_CLOSE','CHANNEL_END','COMPLETE','ORIGINALS_CHECK','CLOSE'];
+  'INDEX_PROBE','INDEX_CHECK','OWNER_CREATE','OWNER_READY','OWNER_JOIN','OWNER_CHECK','APP_CLOSE',
+  'APP_CLOSE_GATE','APP_CLOSE_REQUEST','APP_CLOSE_JOIN','APP_CLOSE_POST_GATE','CHANNEL_END','COMPLETE','ORIGINALS_CHECK','CLOSE'];
 function counts(value){if(value===null)return null;const c=data(value,['browser','options','responses','functional','assertions','auxiliary']);
   need(integer(c.browser,100)&&integer(c.options,100)&&integer(c.responses,200)&&integer(c.functional,9)&&integer(c.assertions,7)&&c.auxiliary===null);return Object.freeze(c);}
 const nominalCounts=c=>c&&c.functional===9&&c.assertions===7&&c.browser>=9&&c.responses>=9;

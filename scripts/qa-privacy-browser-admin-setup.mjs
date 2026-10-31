@@ -129,7 +129,8 @@ function open(options,dep){
     if(types.isPromise(owner)){const work=owner;owner=undefined;owner=await work;}const o=retain(owner,['close','awaitClosed','summary','checkOriginals']);ownerFns=o.methods;need(o.valid);ownerCreating=false;
     stage='OWNER_READY';await step(()=>own(owner,'ready'));stage='OWNER_JOIN';await step(()=>call(owner,ownerFns,'awaitClosed'));browserJoined=true;
     stage='OWNER_CHECK';const observed=ownerState();need(preliminary(observed)&&observed.sequenceObserved===false&&observed.captureComplete===false&&observed.originalsVerified===false);
-    stage='APP_CLOSE';await gate();await call(app,appFns,'close');await call(app,appFns,'awaitClosed');await gate();const a=appState();need(a.closed===true&&a.code==='OK');appJoined=true;
+    stage='APP_CLOSE_GATE';await gate();stage='APP_CLOSE_REQUEST';await call(app,appFns,'close');
+    stage='APP_CLOSE_JOIN';await call(app,appFns,'awaitClosed');stage='APP_CLOSE_POST_GATE';await gate();const a=appState();need(a.closed===true&&a.code==='OK');appJoined=true;
     stage='CHANNEL_END';await step(()=>call(channel,channelFns,'endIncomplete'));need(ended(channelState()));protocolEnded=true;stage='COMPLETE';
   }catch{fail('PRIVACY_ADMIN_SETUP_FAILED');}finally{workFinished=true;settle();await startClose();}return summary();})();void done.catch(()=>{});
   const close=()=>{const full=startClose();return closeView??=(async()=>{let timer;try{await Promise.race([full,new Promise(resolve=>{timer=setTimeout(()=>{fail('PRIVACY_ADMIN_SETUP_CLOSE');resolve();},15000);})]);}
