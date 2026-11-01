@@ -954,3 +954,20 @@ test('SESSION prepared Java vector uses two fixed compiled directories then all 
     assert.throws(()=>__privacySessionLaunchBinding(productionSessionOptions(scope))); // Correct vector DATA does not register FAKE as production.
   });await f.run();assert.ok(f.state.files.every(fd=>fd.closed));assert.equal(f.state.argumentCloses,1);
 });
+test('SESSION transport source capsule is invocation local and production never consumes its FAKE closure or proof',async()=>{
+  const module=await import('./qa-business-runtime.mjs');const f=sessionSourceFixture(({scope})=>{const options=productionSessionOptions(scope),source=scope.childSource(options);
+    assert.equal(source.current(),true);assert.equal(source.argumentFile,f.state.argument);assert.equal(source.vector.at(-1),source.nodeBinding.CRM_QA_CONTROL_RESOURCE);
+    assert.ok(Object.isFrozen(source));assert.throws(()=>module.__privacySessionChildSource(options));assert.throws(()=>module.__privacySessionChildSource({...options,launchProof:source}));
+    assert.throws(()=>scope.childSource(options));assert.equal(source.current(),true);return source.disposeNode();});await assert.rejects(f.run()); // Prepared Node disposal is cleanup, not a source-success continuation.
+});
+test('SESSION transport operations have fixed arity and cannot accept a caller phase to revive source authority',async()=>{
+  const f=sessionSourceFixture(({scope})=>{const source=scope.childSource(productionSessionOptions(scope));assert.throws(()=>source.current('BOUND'));assert.throws(()=>source.current());});await assert.rejects(f.run());
+});
+test('SESSION transport source still rejects foreign roles and original argfile drift before a Node launch',async()=>{
+  const f=sessionSourceFixture(({state,scope,lookup})=>{const options=productionSessionOptions(scope);assert.throws(()=>scope.childSource({...options,jvmCapability:lookup().nodeCapability}));
+    const source=scope.childSource(options);state.argument.encoding='windows-1252';assert.throws(()=>source.current());assert.equal(state.controller.summary().resources.filter(r=>r.pid!==null).length,0);});await assert.rejects(f.run());
+  let getters=0;const altered=sessionSourceFixture(({scope})=>{const source=scope.childSource(productionSessionOptions(scope));Object.defineProperty(scope.controller,'runId',{get(){getters++;return scope.run;}});assert.throws(()=>source.current());assert.equal(getters,0);});await assert.rejects(altered.run());assert.equal(getters,0);
+});
+test('SESSION FAKE source JVM launch tracker denies before BOOT and cannot create a child from caller phase metadata',async()=>{
+  let creators=0;const f=sessionSourceFixture(async({scope})=>{scope.childSource(productionSessionOptions(scope));await assert.rejects(scope.launchJvm(()=>{creators++;},()=>{}));assert.equal(creators,0);});await assert.rejects(f.run());
+});

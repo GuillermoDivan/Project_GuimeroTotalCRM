@@ -18,10 +18,12 @@ import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 import { projectPublicFailureEvidence } from './qa-privacy-public-failure.mjs';
 import { privacyAdminEnd, privacyAdminBootstrap } from './qa-privacy-admin-contract.mjs';
+import { privacySessionBootstrap, privacySessionPeer } from './qa-privacy-session-contract.mjs';
 
 // Prepared SESSION source only. No Root selector/finalizer/Native route is connected by this checkpoint.
 const sessionLaunchProofs=new WeakMap(),sessionArgumentOwners=new WeakSet(),sessionRetainedSources=new Set(); // Production only.
 const fakeSessionArgumentOwners=new WeakSet(),fakeSessionRetainedSources=new Set(); // Never consulted as production authority.
+const sessionResourceMethods=Object.freeze(Object.fromEntries(['prepare','launch','stop','dispose','owns','binding','summary','capabilities'].map(k=>[k,DirectResources.prototype[k]])));
 const sessionFailure=()=>new Error('PRIVACY_SESSION_SOURCE_REJECTED'),sessionNeed=value=>{if(!value)throw sessionFailure();};
 function sessionData(value,keys){sessionNeed(value&&typeof value==='object'&&!types.isProxy(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value)));
   const names=Reflect.ownKeys(value);sessionNeed(names.length===keys.length&&names.every(k=>keys.includes(k)));const out=Object.create(null);
@@ -29,9 +31,9 @@ function sessionData(value,keys){sessionNeed(value&&typeof value==='object'&&!ty
 function sessionMethod(value,key){sessionNeed(value&&!types.isProxy(value));const d=Object.getOwnPropertyDescriptor(value,key);sessionNeed(d&&'value'in d&&typeof d.value==='function'&&!types.isProxy(d.value));return d.value;}
 function sessionCurrent(record){try{
   sessionNeed(record&&!record.invalid&&!record.closing&&record.dependencies.admit()===true);
+  sessionNeed(Object.keys(sessionResourceMethods).every(k=>DirectResources.prototype[k]===sessionResourceMethods[k]));
   const now=record.dependencies.now();sessionNeed(Number.isFinite(now)&&now>=record.lastNow&&now<record.monotonicEnd);record.lastNow=now;
-  sessionNeed(record.controller.runId===record.run&&record.controller.guard===record.controllerRefs.guard&&record.controller.openFile===record.controllerRefs.openFile
-    &&record.controller.paused===record.controllerRefs.paused&&record.controller.checkoutRoot===record.controllerRefs.checkoutRoot);
+  for(const [key,value] of Object.entries({runId:record.run,...record.controllerRefs})){const d=Object.getOwnPropertyDescriptor(record.controller,key);sessionNeed(d&&'value'in d&&d.value===value);}
   if(record.argumentFile){sessionNeed(sessionMethod(record.argumentFile,'close')===record.argumentClose);
     const a=sessionData(record.argumentFile,['file','encoding','close']);sessionNeed(a.file===record.argumentPath&&a.encoding===record.encoding);}
 }catch{if(record)record.invalid=true;throw sessionFailure();}}
@@ -65,6 +67,63 @@ async function prepareNativeSessionSource(record){await prepareSessionSource(rec
   const proof=Object.freeze({});sessionLaunchProofs.set(proof,record);record.launchProof=proof;return proof;}
 /** Prepared-role lookup ONLY, not permission to create a Node/JVM or a claim that Root finalization is wired. */
 export function __privacySessionLaunchBinding(options){return sessionLaunchBinding(options,sessionLaunchProofs);}
+/** Fixed transport operations, not a phase supplied by DATA. Production consults ONLY its private source map. */
+export function __privacySessionChildSource(options){return sessionChildSource(options,sessionLaunchProofs);}
+function sessionChildSource(options,proofs){
+  let r;try{const e=sessionData(options,['controller','launchProof','jvmCapability','run','operation','deadlineEpoch']);r=proofs.get(e.launchProof);
+    sessionNeed(r&&r.controller===e.controller&&r.jvmCapability===e.jvmCapability&&r.run===e.run&&r.operation===e.operation&&r.deadlineEpoch===e.deadlineEpoch);
+    sessionPrepared(r);sessionNeed(!r.transport);const m=DirectResources.prototype,initial=sessionPrepared(r);
+    const t={launched:false,child:null,bootstrap:null,peer:null};r.transport=t;
+    const row=cap=>{const binding=m.binding.call(r.controller,cap);return m.summary.call(r.controller).resources.find(v=>v.resourceId===binding.CRM_QA_CONTROL_RESOURCE);};
+    const sameBindings=()=>{for(const [cap,b] of [[r.nodeCapability,initial.node],[r.jvmCapability,initial.jvm]]){
+      sessionNeed(m.owns.call(r.controller,cap));const actual=m.binding.call(r.controller,cap);sessionNeed(Object.keys(b).every(k=>actual[k]===b[k]));}};
+    const live=(cap,phases)=>{const s=row(cap);sessionNeed(s&&(!s.disposed||cap===r.nodeCapability&&t.finished&&s.phase==='CLOSED'&&s.verified)&&!s.failed&&phases.includes(s.phase));return s;};
+    const bound=(cap,child)=>{const s=live(cap,['BOUND']);sessionNeed(!s.exited&&!s.streamClosed&&s.bindings===1&&s.closures===0&&Number.isSafeInteger(s.pid)&&s.pid>0&&(!child||s.pid===child.pid));return s;};
+    const current=()=>{sessionCurrent(r);sameBindings();if(!t.launched)sessionPrepared(r);
+      else{sessionNeed(t.child&&Object.getOwnPropertyDescriptor(t.child,'pid')?.value===t.nodePid);const n=live(r.nodeCapability,t.peer?['BOUND','CLOSED']:['SPAWNING','RUNNING','BOUND']);sessionNeed(n.pid===t.nodePid&&Number.isSafeInteger(n.pid)&&n.pid>0);
+        if(t.bootstrap&&!t.peer)bound(r.nodeCapability,t.child);
+        if(!t.bootstrap)privacySetupJvmBinding(r.controller,r.jvmCapability,'PREPARED');
+        else if(!t.peer){const j=live(r.jvmCapability,['PREPARED','SPAWNING','RUNNING','BOUND']);sessionNeed(!j.exited&&!j.streamClosed&&j.closures===0);}
+        else{const j=live(r.jvmCapability,['BOUND','CLOSED']);sessionNeed(r.jvmLaunch&&r.jvmChild===r.jvmLaunch.child&&Object.getOwnPropertyDescriptor(r.jvmChild,'pid')?.value===r.jvmPid&&j.pid===r.jvmPid&&r.jvmBoundObserved&&j.bindings===1
+          &&(j.phase==='CLOSED'?r.jvmClosedObserved&&j.verified===true:j.closures===(r.jvmClosedObserved?1:0)&&(!j.exited&&!j.streamClosed||r.jvmClosedObserved)));}
+        if(n.phase==='CLOSED')sessionNeed(n.verified===true&&n.bindings===1&&n.closures===1);}
+      return true;};
+    const checked=fn=>(...args)=>{try{return fn(...args);}catch{r.invalid=true;throw sessionFailure();}};
+    const retainNode=checked((...extra)=>{sessionNeed(extra.length===0);current();sessionNeed(!t.retained);t.retained=true;return true;});
+    const launchNode=async(create,install,...extra)=>{try{sessionNeed(extra.length===0&&typeof create==='function'&&!types.isProxy(create)&&typeof install==='function'&&!types.isProxy(install));current();sessionNeed(t.retained&&!t.launched);t.launched=true;
+      const launched=await m.launch.call(r.controller,r.nodeCapability,binding=>{sessionCurrent(r);sameBindings();privacySetupJvmBinding(r.controller,r.jvmCapability,'PREPARED');
+        t.child=create(binding);return t.child;},(child,ack)=>{sessionNeed(child===t.child);if(child&&!types.isProxy(child))t.nodePid=Object.getOwnPropertyDescriptor(child,'pid')?.value;
+        install(child,ack);sessionNeed(Number.isSafeInteger(t.nodePid)&&t.nodePid>0);});
+      sessionNeed(launched.child===t.child);current();return launched;
+    }catch{r.invalid=true;throw sessionFailure();}};
+    const bootstrap=checked((value,...extra)=>{sessionNeed(extra.length===0);current();sessionNeed(t.launched&&!t.bootstrap&&!t.peer);bound(r.nodeCapability,t.child);privacySetupJvmBinding(r.controller,r.jvmCapability,'PREPARED');
+      t.bootstrap=privacySessionBootstrap(value,{run:r.run,operation:r.operation,nodeResource:r.nodeResource,jvmResource:r.jvmResource,deadlineEpoch:r.deadlineEpoch});current();return t.bootstrap;});
+    const peer=checked((value,cap,...extra)=>{sessionNeed(extra.length===0);current();sessionNeed(t.bootstrap&&!t.peer&&cap===r.jvmCapability&&r.jvmLaunch&&r.jvmChild===r.jvmLaunch.child&&r.jvmBoundObserved&&!r.jvmClosedObserved);bound(r.nodeCapability,t.child);bound(r.jvmCapability,r.jvmChild);
+      const p=sessionData(value,['run','operation','resource','port','session']);sessionNeed(p.run===r.run&&p.operation===r.operation&&p.resource===r.jvmResource);
+      t.peer=privacySessionPeer({schema:1,run:r.run,operation:r.operation,nodeResource:r.nodeResource,jvmResource:r.jvmResource,caseId:'SESSION',stage:'USER_SESSION',port:p.port,session:p.session},
+        {run:r.run,operation:r.operation,nodeResource:r.nodeResource,jvmResource:r.jvmResource});current();return t.peer;});
+    const finish=checked((...extra)=>{sessionNeed(extra.length===0);current();sessionNeed(t.peer&&t.bootstrap&&row(r.nodeCapability).phase==='CLOSED'&&row(r.nodeCapability).verified===true);t.finished=true;return true;});
+    const disposeNode=async(...extra)=>{try{sessionNeed(extra.length===0);await m.dispose.call(r.controller,r.nodeCapability);t.disposed=true;}catch{throw sessionFailure();}};
+    t.current=checked((...extra)=>{sessionNeed(extra.length===0);return current();});
+    return Object.freeze({nodeCapability:r.nodeCapability,nodeBinding:Object.freeze(initial.node),jvmBinding:Object.freeze(initial.jvm),directory:r.directory,
+      argumentFile:r.argumentFile,executable:r.executable,classpath:r.classpath,vector:r.vector,monotonicEnd:r.monotonicEnd,
+      current:t.current,retainNode,launchNode,bootstrap,peer,finish,disposeNode});
+  }catch{throw sessionFailure();}
+}
+// Original JVM return tracking for the future fixed Root producer. No production caller is wired in this cut.
+// The FAKE scope below exercises this algorithm with its own private record and FAKE creator, never the production map.
+async function sessionLaunchJvm(r,create,install){try{sessionNeed(r?.transport?.bootstrap&&!r.jvmAttempted&&typeof create==='function'&&!types.isProxy(create)&&typeof install==='function'&&!types.isProxy(install));
+  r.transport.current();privacySetupJvmBinding(r.controller,r.jvmCapability,'PREPARED');r.jvmAttempted=true;
+  r.jvmLaunch=await DirectResources.prototype.launch.call(r.controller,r.jvmCapability,binding=>{sessionCurrent(r);
+    r.jvmChild=create(r.executable,Object.freeze(['@'+r.argumentPath]),binding);return r.jvmChild;
+  },(child,ack)=>{sessionNeed(child===r.jvmChild);if(child&&!types.isProxy(child))r.jvmPid=Object.getOwnPropertyDescriptor(child,'pid')?.value;
+    install(child,line=>{try{sessionNeed(typeof line==='string');const match=line.match(/^CRM_QA_CONTROL run=([a-zA-Z0-9-]+) resource=([a-zA-Z0-9-]+) controlHash=([a-f0-9]{64}) receiver=([1-9][0-9]*) phase=(BOUND|CLOSED)$/);
+      const binding=DirectResources.prototype.binding.call(r.controller,r.jvmCapability);sessionNeed(match&&match[1]===r.run&&match[2]===r.jvmResource&&match[3]===binding.CRM_QA_CONTROL_HASH&&Object.getOwnPropertyDescriptor(child,'pid')?.value===r.jvmPid&&+match[4]===r.jvmPid);
+      sessionNeed(match[5]==='BOUND'?!r.jvmBoundObserved&&!r.jvmClosedObserved:r.jvmBoundObserved&&!r.jvmClosedObserved);sessionNeed(ack(line)===true);
+      if(match[5]==='BOUND')r.jvmBoundObserved=true;else r.jvmClosedObserved=true;return true;
+    }catch{r.invalid=true;return false;}});sessionNeed(Number.isSafeInteger(r.jvmPid)&&r.jvmPid>0);});
+  sessionNeed(r.jvmLaunch.child===r.jvmChild);r.transport.current();return r.jvmLaunch;
+}catch{if(r)r.invalid=true;throw sessionFailure();}}
 function sessionLaunchBinding(options,proofs){
   try{const e=sessionData(options,['controller','launchProof','jvmCapability','run','operation','deadlineEpoch']),r=proofs.get(e.launchProof);
     sessionNeed(r&&r.controller===e.controller&&r.jvmCapability===e.jvmCapability&&r.run===e.run&&r.operation===e.operation&&r.deadlineEpoch===e.deadlineEpoch);
@@ -82,7 +141,8 @@ export function runPrivacyBrowserUserSession(javaHome){return retainPrivacyBrows
 export function __runPrivacyBrowserUserSession(javaHome,dependencies){
   const d=sessionData(dependencies,Object.keys(nativeSessionSource)),proofs=new WeakMap(); // Per-FAKE-invocation lookup, unreachable from production.
   const prepare=async record=>{await prepareSessionSource(record,fakeSessionArgumentOwners);const proof=Object.freeze({});proofs.set(proof,record);record.launchProof=proof;return proof;};
-  return sessionSourceBranch(javaHome,{...d,usePrepared:scope=>d.usePrepared(Object.freeze({...scope,lookup:options=>sessionLaunchBinding(options,proofs)}))},prepare,fakeSessionRetainedSources);
+  return sessionSourceBranch(javaHome,{...d,usePrepared:scope=>d.usePrepared(Object.freeze({...scope,lookup:options=>sessionLaunchBinding(options,proofs),childSource:options=>sessionChildSource(options,proofs),
+    launchJvm:(create,install,...extra)=>{sessionNeed(extra.length===0);return sessionLaunchJvm(proofs.get(scope.launchProof),create,install);}}))},prepare,fakeSessionRetainedSources);
 }
 async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources){
   sessionNeed(typeof javaHome==='string'&&path.isAbsolute(javaHome)&&Object.values(dependencies).every(f=>typeof f==='function'&&!types.isProxy(f)));
@@ -97,12 +157,14 @@ async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources
     r.controllerRefs={guard:r.controller.guard,openFile:r.controller.openFile,paused:r.controller.paused,checkoutRoot:r.controller.checkoutRoot};sessionCurrent(r);
     const launchProof=await prepare(r);sessionPrepared(r);
     const value=await dependencies.usePrepared(Object.freeze({controller:r.controller,jvmCapability:r.jvmCapability,launchProof,run:r.run,operation:r.operation,deadlineEpoch:r.deadlineEpoch,directory:r.directory}));
-    sessionPrepared(r);return value; // Prepared-only continuation cannot report a revived/expired/changed scope as successful.
+    if(r.transport)r.transport.current();else sessionPrepared(r);return value; // A transport continuation still cannot revive expired/changed original source.
   }catch{r.invalid=true;throw sessionFailure();}
   finally{
     r.closing=true;let uncertain=r.preparePending||r.argumentPending;
     const tasks=[];if(r.argumentFile&&!r.argumentBorrowed){if(r.argumentClose)tasks.push(Promise.resolve().then(()=>Reflect.apply(r.argumentClose,r.argumentFile,[])));else uncertain=true;}
-    if(r.controller)try{for(const capability of DirectResources.prototype.capabilities.call(r.controller))if(!r.initialCapabilities?.has(capability))tasks.push(DirectResources.prototype.dispose.call(r.controller,capability));}catch{uncertain=true;}
+    if(r.controller)try{for(const capability of DirectResources.prototype.capabilities.call(r.controller))if(!r.initialCapabilities?.has(capability)){
+      if(capability===r.nodeCapability&&r.transport?.retained&&!r.transport.disposed){uncertain=true;continue;} // Child owns this lifetime; Root cannot close through pending readers/UNKNOWN.
+      tasks.push(DirectResources.prototype.dispose.call(r.controller,capability));}}catch{uncertain=true;}
     const closed=await Promise.allSettled(tasks);uncertain||=closed.some(s=>s.status==='rejected');
     if(uncertain)await new Promise(()=>{}); // Retain original prefix/FD/argfile and its UNKNOWN, not an acceptance or fabricated closure.
     retainedSources.delete(r);
