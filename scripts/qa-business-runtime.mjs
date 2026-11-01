@@ -24,7 +24,7 @@ import { projectPublicFailureEvidence } from './qa-privacy-public-failure.mjs';
 import { privacyAdminEnd, privacyAdminBootstrap } from './qa-privacy-admin-contract.mjs';
 import { privacySessionBootstrap, privacySessionPeer, privacySessionEnd } from './qa-privacy-session-contract.mjs';
 
-// Prepared SESSION source only. No Root selector/finalizer/Native route is connected by this checkpoint.
+// Source-fixed SESSION programmatic route only; never a CLI/profile/JSON-selected Native entry.
 const sessionLaunchProofs=new WeakMap(),sessionArgumentOwners=new WeakSet(),sessionRetainedSources=new Set(); // Production only.
 const fakeSessionArgumentOwners=new WeakSet(),fakeSessionRetainedSources=new Set(); // Never consulted as production authority.
 const nativeSessionContexts=new WeakSet(),nativeSessionPendingContexts=new Set(); // Only the fixed physical producer can register here.
@@ -89,7 +89,7 @@ async function prepareNativeSessionSource(javaHome){
   return context.finalization&&value===context.finalization.cap?context.finalization.complete():value;
 }
 async function sessionSourceFence(record){sessionCurrent(record);if(record.context)await checkSessionSourceContext(record.context);sessionCurrent(record);}
-/** Prepared-role lookup ONLY, not permission to create a Node/JVM or a claim that Root finalization is wired. */
+/** Prepared-role lookup ONLY, not permission to create a Node/JVM or to accept a Root observation. */
 export function __privacySessionLaunchBinding(options){return sessionLaunchBinding(options,sessionLaunchProofs);}
 /** Closed components only, not Root acceptance. Production still consults ONLY its own proof map. */
 export function __privacySessionClosedBinding(options,...extra){sessionNeed(extra.length===0);return sessionClosedBinding(options,sessionLaunchProofs);}
@@ -177,8 +177,7 @@ function sessionChildSource(options,proofs){
       current:t.current,retainNode,launchNode,bootstrap,peer,finish,disposeNode});
   }catch{throw sessionFailure();}
 }
-// Original JVM return tracking for the future fixed Root producer. No production caller is wired in this cut.
-// The FAKE scope below exercises this algorithm with its own private record and FAKE creator, never the production map.
+// Original JVM return tracking for the fixed SESSION callsite. The FAKE scope uses its own record/creator, never production authority.
 async function sessionLaunchJvm(r,create,install){try{sessionNeed(r?.transport?.bootstrap&&!r.jvmAttempted&&typeof create==='function'&&!types.isProxy(create)&&typeof install==='function'&&!types.isProxy(install));
   r.transport.current();privacySetupJvmBinding(r.controller,r.jvmCapability,'PREPARED');r.jvmAttempted=true;
   r.jvmLaunch=await DirectResources.prototype.launch.call(r.controller,r.jvmCapability,binding=>{sessionCurrent(r);
@@ -198,15 +197,29 @@ function sessionLaunchBinding(options,proofs){
       executable:r.executable,classpath:r.classpath,vector:r.vector,deadlineEpoch:r.deadlineEpoch,monotonicEnd:r.monotonicEnd});
   }catch{throw sessionFailure();}
 }
-const nativeSessionSource=Object.freeze({validate:async()=>{requireProcessEffectsActive();throw new Error('PRIVACY_SESSION_ROOT_NOT_CONNECTED');},
+const nativeSessionSource=Object.freeze({validate:async javaHome=>{requireProcessEffectsActive();sessionNeed(process.version==='v24.14.1'&&process.arch==='x64'&&typeof javaHome==='string'&&path.isAbsolute(javaHome)&&javaHome.isWellFormed()&&!/[\x00-\x1f]/.test(javaHome));},
   admit:()=>{requireProcessEffectsActive();return true;},now:()=>performance.now(),epoch:()=>Date.now(),directory:dir=>mkdir(dir,{recursive:true}),
   controller:cfg=>new DirectResources(cfg),classpath:async()=>{const raw=await readFile(path.join(backend,'target','qa-classpath.txt'),'utf8');return raw.trim().split(path.delimiter);},
   launcher:async executable=>({executable,encoding:probeJavaLauncher(executable,process.env).encoding}),arguments:writeJavaArguments,
-  usePrepared:async()=>{throw new Error('PRIVACY_SESSION_ROOT_NOT_CONNECTED');}});
-export function runPrivacyBrowserUserSession(javaHome){return retainPrivacyBrowserLifetime((async()=>{
-  await nativeSessionSource.validate(javaHome); // Still rejects BEFORE context/tool/reservation/directory/FD creators.
+  usePrepared:scope=>{const r=sessionLaunchProofs.get(scope.launchProof);sessionNeed(r&&nativeSessionContexts.has(r.context)&&r.controller===scope.controller&&r.jvmCapability===scope.jvmCapability&&r.run===scope.run&&r.operation===scope.operation&&r.deadlineEpoch===scope.deadlineEpoch);
+    return runPreparedSessionCallsite(r,nativeSessionCallsiteOperations);}});
+export function runPrivacyBrowserUserSession(javaHome,...extra){return retainPrivacyBrowserLifetime((async()=>{
+  sessionNeed(extra.length===0);await nativeSessionSource.validate(javaHome); // Type/version/policy denial BEFORE context/tool/reservation/FD creators.
   return prepareNativeSessionSource(javaHome);
 })());}
+const nativeSessionCallsiteOperations=Object.freeze({loadChild:async()=>{const module=await import('./qa-privacy-browser-session-child.mjs');return module.startPrivacyBrowserSessionChild;},
+  observe:observeNativeSessionJvm,finalize:r=>r.setupParent.finalize()});
+async function runPreparedSessionCallsite(r,operations,privateDeps={}){
+  sessionCurrent(r);sessionNeed(r.context?.record===r&&r.env===r.context.env&&!r.callsiteStarted);r.callsiteStarted=true;let parent;
+  try{r.childFactoryOriginal=operations.loadChild();const startNode=await r.childFactoryOriginal;sessionCurrent(r);sessionNeed(typeof startNode==='function'&&!types.isProxy(startNode));
+    parent=sessionSetupParent(r,{state:cancellationState(),startNode:deadlineEpoch=>{sessionNeed(deadlineEpoch===r.deadlineEpoch);return startNode(Object.freeze({controller:r.controller,directory:r.directory,env:r.env,run:r.run,operation:r.operation,jvmCapability:r.jvmCapability,deadlineEpoch,launchProof:r.launchProof}));},
+      changed:()=>{},incident:()=>{}},privateDeps);
+    const prepared=await parent.prepareNode();sessionNeed(prepared.node===r.nodeOwner&&prepared.bootstrap===r.transport?.bootstrap&&r.nodeBootstrap===prepared.bootstrap);sessionCurrent(r);
+    r.callsiteObserverOriginal=operations.observe(r);sessionNeed(r.callsiteObserverOriginal===r.jvmObserver?.cap);await r.callsiteObserverOriginal.ready;await r.callsiteObserverOriginal.done;
+    // Original Node done/dispose (including its BOOT reader) is joined by the original parent/finalizer, never by a copied outcome.
+    const cap=await operations.finalize(r);sessionNeed(cap===r.finalization?.cap);return cap;
+  }catch{if(parent)await parent.rollback();throw sessionFailure();}
+}
 /** Explicit FAKE effect seam for this fixed source branch; not a JSON/CLI selector or an exported proof factory. */
 export function __runPrivacyBrowserUserSession(javaHome,dependencies){
   return fakeSessionSource(javaHome,sessionData(dependencies,Object.keys(nativeSessionSource)));
@@ -218,11 +231,13 @@ function fakeSessionSource(javaHome,d,context){const proofs=new WeakMap(); // Pe
     launchJvm:(create,install,...extra)=>{sessionNeed(extra.length===0);return sessionLaunchJvm(proofs.get(scope.launchProof),create,install);},
     observeJvm:(create,...extra)=>{sessionNeed(extra.length===0);return createSessionJvmObserver(proofs.get(scope.launchProof),create);},
     finalizeRoot:(dependencies,...extra)=>{sessionNeed(extra.length===0);return prepareSessionFinalization(proofs.get(scope.launchProof),sessionData(dependencies,Object.keys(nativeSessionPublicationOperations)));},
+    runRoot:(dependencies,privateDeps,...extra)=>{sessionNeed(extra.length===0);const d=sessionData(dependencies,['loadChild','createJvm','publication']);sessionNeed(typeof d.loadChild==='function'&&!types.isProxy(d.loadChild)&&typeof d.createJvm==='function'&&!types.isProxy(d.createJvm));
+      const publication=sessionData(d.publication,Object.keys(nativeSessionPublicationOperations));return runPreparedSessionCallsite(proofs.get(scope.launchProof),{loadChild:d.loadChild,observe:r=>createSessionJvmObserver(r,d.createJvm),finalize:r=>prepareSessionFinalization(r,publication)},privateDeps);},
     setupParent:(options,privateDeps,...extra)=>{sessionNeed(extra.length===0);return sessionSetupParent(proofs.get(scope.launchProof),options,privateDeps);}}))},prepare,fakeSessionRetainedSources,context);
 }
 async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources,context){
   sessionNeed(typeof javaHome==='string'&&path.isAbsolute(javaHome)&&Object.values(dependencies).every(f=>typeof f==='function'&&!types.isProxy(f)));
-  await dependencies.validate(javaHome); // Native checkpoint rejects HERE, before directory/FD/argfile/Node/JVM creators.
+  await dependencies.validate(javaHome); // Context/input verification before the Root budget and directory/FD/argfile creators.
   const epoch=dependencies.epoch(),now=dependencies.now();sessionNeed(Number.isSafeInteger(epoch)&&epoch>0&&epoch<=Number.MAX_SAFE_INTEGER-600000&&Number.isFinite(now));
   const run=context?context.run:new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),r={dependencies,javaHome,run,operation:context?context.operation:randomUUID(),startedAt:epoch,deadlineEpoch:epoch+600000,monotonicEnd:now+600000,lastNow:now,
     directory:path.join(root,'reports','privacy-browser',run),invalid:false,closing:false,preparePending:false,argumentPending:false};
@@ -367,7 +382,7 @@ export async function __runPrivacySessionSourceContext(javaHome,dependencies,act
 // Shared with the existing B2 caller: no PID lookup or metadata grants ownership.
 function privacyJvmControl(line,pid,acknowledge){const receiver=line.match(/ receiver=([1-9][0-9]*) phase=(BOUND|CLOSED)$/);return !!(receiver&&+receiver[1]===pid&&acknowledge(line)===true);}
 function sessionInheritedMethod(value,key){sessionNeed(value&&!types.isProxy(value));for(let p=value,depth=0;p&&depth++<16;p=Object.getPrototypeOf(p)){sessionNeed(!types.isProxy(p));const d=Object.getOwnPropertyDescriptor(p,key);if(d){sessionNeed('value'in d&&typeof d.value==='function'&&!types.isProxy(d.value));return d.value;}}throw sessionFailure();}
-// Prepared private production caller; public SESSION entry is still blocked before all effects.
+// Private production caller, reachable only from the fixed context/proof-bound SESSION composition.
 function observeNativeSessionJvm(r){sessionNeed(nativeSessionContexts.has(r?.context)&&sessionLaunchProofs.get(r.launchProof)===r);requireProcessEffectsActive();
   return createSessionJvmObserver(r,(binding,executable,argv)=>spawn(executable,argv,{cwd:backend,env:{...r.env,...binding},windowsHide:true,stdio:['pipe','pipe','pipe']}));}
 function createSessionJvmObserver(r,create){
@@ -580,7 +595,7 @@ function createPrivacySetupParent({ controller, capability, argumentFile, state,
       const disposal = disposeRoots();
       await awaitJvmTerminal();
       await disposal;
-      // Checkpoint only: SESSION must not inherit B2 persistence/eligibility without its own source/last-cut integration.
+      // SESSION never inherits caller-supplied B2 persistence/eligibility; use its original context and fixed finalizer.
       if(sessionRecord){if(!nativeSessionContexts.has(sessionRecord.context)||sessionLaunchProofs.get(sessionRecord.launchProof)!==sessionRecord){disarm();throw new Error('PRIVACY_SESSION_ROOT_FINALIZER_NOT_CONNECTED');}
         return prepareSessionFinalization(sessionRecord,nativeSessionPublicationOperations);}
       return finalizeRun({ ...options, originalExitCode: failed ? options.originalExitCode || 1 : options.originalExitCode,

@@ -887,10 +887,11 @@ function sessionSourceFixture(action,config={}){
     usePrepared:async scope=>{state.scope=scope;return action({state,scope,lookup:delta=>scope.lookup({controller:scope.controller,launchProof:scope.launchProof,jvmCapability:scope.jvmCapability,run:scope.run,operation:scope.operation,deadlineEpoch:scope.deadlineEpoch,...delta})});}};
   return {state,dependencies,argumentEntered,run:()=>__runPrivacyBrowserUserSession(path.resolve('FAKE_JDK21_SOURCE'),dependencies)};
 }
-test('SESSION prepared API is inert and default Root denies before creators without adding a CLI or Native selection',async()=>{
+test('SESSION programmatic API rejects invalid input before creators without adding a CLI or Native selection',async()=>{
   const module=await import('./qa-business-runtime.mjs');assert.equal(typeof runPrivacyBrowserUserSession,'function');assert.ok(!Object.hasOwn(module,'prepareSessionSource'));
   assert.equal(businessNativeSelections['privacy-browser-user-session'],undefined);assert.throws(()=>options(['privacy-browser-user-session']));
-  await assert.rejects(runPrivacyBrowserUserSession(path.resolve('FAKE_JDK21_SOURCE'))); // Guard/checkpoint, never a successful Native invocation.
+  for(const value of [undefined,null,{},[],42,'relative','bad\0path'])await assert.rejects(runPrivacyBrowserUserSession(value)); // No native preflight/API invocation with valid inputs.
+  await assert.rejects(runPrivacyBrowserUserSession(path.resolve('NEVER_STARTED'),{}));
 });
 test('SESSION FAKE local preparation inspects its own algorithm roles without acquiring production lookup authority',async()=>{
   const f=sessionSourceFixture(({state,scope,lookup})=>{const b=lookup();assert.deepEqual(state.order,['directory','prepare','prepare','arguments']);
@@ -1108,7 +1109,7 @@ test('SESSION physical context code uses original preflight SDK causal SUT compi
     'nativeSessionContexts.add(context)','record.context===context','compile:compileSessionSources','const tool = businessCompilationCommand()'])assert.equal(source.includes(literal),true,'FIXED_NATIVE_CONTEXT_HELPER_MISSING');
   const producer=source.slice(source.indexOf('const sessionCpFile='),source.indexOf('\nfunction docker('));assert.equal(producer.includes('spawnSync('),false);assert.equal(producer.includes('mavenArgs('),false);
   const module=await import('./qa-business-runtime.mjs');for(const name of ['prepareNativeSessionSource','createSessionSourceContext','nativeSessionContextOperations','nativeSessionContexts'])assert.equal(Object.hasOwn(module,name),false);
-  await assert.rejects(runPrivacyBrowserUserSession(path.resolve('FAKE_JDK21_SOURCE')));assert.equal(businessNativeSelections['privacy-browser-user-session'],undefined);
+  await assert.rejects(runPrivacyBrowserUserSession(null));assert.equal(businessNativeSelections['privacy-browser-user-session'],undefined);
 });
 test('SESSION context algorithm runs prereqs before root roles and starts the single source 600 budget only after preflight',async()=>{
   const f=sessionSourceFixture(({scope,lookup})=>{const b=lookup();assert.equal(b.classpath.length,151);assert.equal(b.vector.at(-1),b.nodeBinding.CRM_QA_CONTROL_RESOURCE);assert.equal(b.vector.includes('-Dapi.version=1.44'),true);
@@ -1271,7 +1272,11 @@ test('SESSION JVM AUTH window keeps slow full SDK fences before creator and afte
 });
 // End-semantics model: memory journal + original ReservationOwner/DR/observer algorithms, never Native publication authority.
 async function sessionPublicationFixture(config={}){
-  const f=await sessionJvmObserverFixture({withContext:true,...config.observer}),state={visible:null,stage:null,opens:0,writes:0,reads:0,closes:0,publishes:0,withdraws:0,releases:0};let fd;
+  const f=await sessionJvmObserverFixture({withContext:true,...config.observer}),{state,operations}=sessionPublicationIO(f,config);
+  return {f,state,operations,async finish(){await f.boot();await f.handoff();f.finish(config.javaSummary??sessionJavaSummary());await f.observer.done;await f.m.finishNode(true);config.beforeFinalize?.(f);},
+    async prepare(){const cap=await f.scope.finalizeRoot(operations);f.state.finalization=cap;return cap;},async complete(){f.releaseUnknown();return f.work;}};
+}
+function sessionPublicationIO(f,config={}){const state={visible:null,stage:null,opens:0,writes:0,reads:0,closes:0,publishes:0,withdraws:0,releases:0};let fd;
   const hook=phase=>{if(config.cancelAt===phase)f.m.signals.emit('SIGTERM');if(config.sourceAt===phase)f.context.state.drift=config.drift??'compiled';};
   const metadata=()=>({dev:2n,ino:883n,nlink:1n,size:BigInt(state.stage?.length??0),mtimeNs:1n,ctimeNs:1n,isFile:()=>true,isSymbolicLink:()=>false});
   const operations={docker:async()=>{hook('docker');return {verified:!config.dockerFail,forced:false,remainingVolumes:0,remainingNetworks:0};},
@@ -1284,8 +1289,7 @@ async function sessionPublicationFixture(config={}){
     publish:(_file,_target,identity)=>{const current=metadata();assert.equal(current.ino,identity.ino);assert.equal(current.size,identity.size);assert.equal(current.mtimeNs,identity.mtimeNs);state.publishes++;state.visible=Buffer.from(state.stage);state.visibleIdentity=config.pathSwap?{dev:2n,ino:999n}:identity;hook('beforeReturn');if(config.publishFail)throw new Error('PRIVATE_SOURCE');},
     withdraw:(_file,identity)=>{state.withdraws++;config.withdrawEntered?.();if(config.withdrawThrow||state.visibleIdentity?.ino!==identity.ino)throw new Error('PRIVATE_SOURCE');if(!config.withdrawNoop)state.visible=null;},
   };
-  return {f,state,operations,async finish(){await f.boot();await f.handoff();f.finish(config.javaSummary??sessionJavaSummary());await f.observer.done;await f.m.finishNode(true);config.beforeFinalize?.(f);},
-    async prepare(){const cap=await f.scope.finalizeRoot(operations);f.state.finalization=cap;return cap;},async complete(){f.releaseUnknown();return f.work;}};
+  return {state,operations};
 }
 test('SESSION end semantics publishes one exact PF05 partial report only after original source context closure',async()=>{
   const p=await sessionPublicationFixture();await p.finish();const cap=await p.prepare();assert.equal(cap.kind,'SESSION_FINALIZATION_PENDING_ORIGINAL_SOURCE_CLOSE');assert.equal(p.state.visible,null);assert.equal(p.state.opens,0);
@@ -1349,4 +1353,54 @@ test('SESSION AR210 F2 known journal close joins independently before waiting UN
   for(const kind of ['closeReject','noReturn']){const {p,state}=await publicationLateReaderFixture('afterWrite',kind);let returned=false;void p.complete().then(()=>{returned=true;},()=>{returned=true;});await state.entered.promise;await parentTurn();await parentTurn();
     const c=p.f.context.state.closedContext;assert.equal(returned,false);assert.equal(c.pending.has(c),true);assert.equal(c.finalization.inputsUnknown,true);assert.equal(state.reader.closed,false);assert.equal(c.finalization.closed,true);assert.equal(p.state.closes,1);assert.equal(p.state.writes,1);assert.equal(p.state.publishes,0);assert.equal(p.state.visible,null);assert.equal(state.closes,kind==='closeReject'?1:0);
   }
+});
+// Full callsite model. No native API is called with valid inputs; all actors/tool/filesystem operations remain memory FAKES.
+async function sessionCallsiteFixture(config={}){
+  const context=await sessionContextFixture(),signals=new EventEmitter(),timers=[],entered=parentDeferred(),writeEntered=parentDeferred(),peerEntered=parentDeferred(),nodeDone=parentDeferred(),state={order:[],nodeCreates:0,jvmCreates:0,frame:null},node=new EventEmitter(),jvm=new EventEmitter();node.pid=41001;jvm.pid=41002;
+  let scope,source,nodeLaunch,nodeAck;const f=sessionSourceFixture(async input=>{scope=input.scope;state.order.push('prepared');entered.resolve();return scope.runRoot({loadChild:async()=>{state.order.push('load');if(config.loadFail)throw new Error('PRIVATE_SOURCE');if(config.loadWait)await config.loadWait.promise;
+      return options=>{state.nodeCreates++;state.order.push('node');assert.equal(options.controller,scope.controller);assert.equal(options.jvmCapability,scope.jvmCapability);assert.equal(options.launchProof,scope.launchProof);assert.equal(options.deadlineEpoch,scope.deadlineEpoch);
+        if(config.nodeThrow)throw new Error('PRIVATE_SOURCE');source=scope.childSource(productionSessionOptions(scope));
+        const ready=(async()=>{source.retainNode();nodeLaunch=await source.launchNode(()=>node,(original,ack)=>{assert.equal(original,node);nodeAck=ack;});assert.equal(nodeAck(control(source.nodeBinding,node,'BOUND')),true);const value=source.bootstrap({schema:1,run:scope.run,operation:scope.operation,nodeResource:source.nodeBinding.CRM_QA_CONTROL_RESOURCE,jvmResource:source.jvmBinding.CRM_QA_CONTROL_RESOURCE,
+          caseId:'SESSION',stage:'USER_SESSION',nonce:'Q'.repeat(43),origin:'http://127.0.0.1:45123',deadlineEpoch:scope.deadlineEpoch});state.bootstrap=value;state.order.push('nodeBOOT');return value;})();
+        return {ready,done:nodeDone.promise,handoffPeer:(peer,cap)=>{state.order.push('peer');const value=source.peer(peer,cap);peerEntered.resolve();return (config.peerWait?.promise??Promise.resolve()).then(()=>value);},close:async()=>{state.order.push('nodeStop');await scope.controller.stop(source.nodeCapability);return nodeDone.promise;},dispose:async()=>{state.order.push('nodeDispose');await source.disposeNode();}};
+      };},createJvm:(binding,executable,argv)=>{state.jvmCreates++;state.order.push('jvm');assert.equal(executable,source.executable);assert.deepEqual(argv,['@'+source.argumentFile.file]);assert.equal(source.vector.at(-1),source.nodeBinding.CRM_QA_CONTROL_RESOURCE);assert.equal(binding.CRM_QA_CONTROL_RESOURCE,source.jvmBinding.CRM_QA_CONTROL_RESOURCE);if(config.jvmThrow)throw new Error('PRIVATE_SOURCE');return jvm;},publication:io.operations},sessionParentDependencies(signals,timers));});
+  const holder={context,m:{signals}},io=sessionPublicationIO(holder,config);jvm.stdout=new EventEmitter();jvm.stderr=new EventEmitter();jvm.stdin=new EventEmitter();jvm.stdin.end=function(bytes,callback){state.frame=Buffer.from(bytes);state.order.push('stdin');callback();this.emit('finish');this.emit('close');writeEntered.resolve();return this;};
+  const control=(binding,child,phase)=>`CRM_QA_CONTROL run=${scope.run} resource=${binding.CRM_QA_CONTROL_RESOURCE} controlHash=${binding.CRM_QA_CONTROL_HASH} receiver=${child.pid} phase=${phase}`;
+  const work=context.run(c=>c.prepare(f.dependencies));void work.catch(()=>{});await entered.promise;
+  const emit=value=>jvm.stdout.emit('data',Buffer.from(value+'\n'));
+  return {f,context,signals,timers,state,work,io,node,jvm,get scope(){return scope;},get source(){return source;},
+    async boot(){await writeEntered.promise;emit(control(source.jvmBinding,jvm,'BOUND'));},
+    async peer(){emit(`CRM_QA_BUSINESS_BROKER run=${scope.run} operation=${scope.operation} resource=${source.jvmBinding.CRM_QA_CONTROL_RESOURCE} port=45124 session=33333333-3333-4333-8333-333333333333`);await peerEntered.promise;await parentTurn();},
+    async finishNode(nominal=true){assert.equal(nodeAck(control(source.nodeBinding,node,'CLOSED')),true);node.emit('exit',0,null);node.emit('close',0,null);await nodeLaunch.done;if(nominal)source.finish();state.order.push('nodeDone');const outcome=sessionNodeData();if(!nominal){outcome.transportVerified=false;outcome.sessionSequenceObserved=false;}nodeDone.resolve(outcome);},
+    finishJvm(flags={}){if(!flags.noControl)emit(control(source.jvmBinding,jvm,'CLOSED'));if(!flags.noSummary)emit('CRM_QA_BUSINESS_END '+JSON.stringify(config.javaSummary??sessionJavaSummary()));jvm.stdout.emit('end');jvm.stderr.emit('end');jvm.stdout.emit('close');jvm.stderr.emit('close');jvm.emit('exit',0,null);jvm.emit('close',0,null);state.order.push('jvmDone');},
+  };
+}
+test('SESSION fixed callsite composes original Node BOOT JVM observer finalizer context close and exact publication once',async()=>{
+  const f=await sessionCallsiteFixture();await f.boot();await f.peer();await f.finishNode();f.finishJvm();const value=await f.work;
+  assert.equal(value.result,'INCOMPLETE_PRIVACY');assert.equal(value.exitCode,1);assert.equal(value.sessionSequenceObserved,true);assert.equal(value.sessionSourcesVerified,true);assert.equal(value.passed,false);assert.equal(value.controlPassed,false);assert.equal(value.privacyVerified,false);assert.equal(value.rootAcceptance,false);assert.equal(value.acceptedPartialObservation,false);assert.equal(value.c3,'INCOMPLETE');
+  assert.deepEqual(f.state.order.slice(0,7),['prepared','load','node','nodeBOOT','jvm','stdin','peer']);assert.equal(f.state.nodeCreates,1);assert.equal(f.state.jvmCreates,1);assert.equal(f.io.state.publishes,1);assert.equal(f.io.state.closes,1);assert.equal(f.context.state.reservationCloses,1);assert.equal(f.f.state.argumentCloses,1);assert.deepEqual(JSON.parse(f.io.state.visible.toString()),JSON.parse(JSON.stringify(value)));
+  const bytes=Buffer.from(JSON.stringify(f.state.bootstrap));assert.ok(f.state.frame.subarray(4).equals(bytes));assert.equal(f.state.frame.readUInt32BE(0),bytes.length);assert.equal(f.signals.listenerCount('SIGTERM'),0);assert.throws(()=>__privacySessionJvmObservation(productionSessionOptions(f.scope)));
+});
+test('SESSION callsite cannot reenter or accept missing context dependencies or DATA from a different source realm',async()=>{
+  const wait=parentDeferred(),f=await sessionCallsiteFixture({loadWait:wait});await parentTurn();assert.throws(()=>f.scope.runRoot({loadChild:()=>{},createJvm:()=>{},publication:{}}));
+  await assert.rejects(f.scope.runRoot({loadChild:async()=>()=>{},createJvm:()=>f.jvm,publication:f.io.operations},sessionParentDependencies()));assert.equal(f.state.nodeCreates,0);wait.resolve();await f.boot();await f.peer();await f.finishNode();f.finishJvm();await f.work;assert.equal(f.state.nodeCreates,1);assert.equal(f.state.jvmCreates,1);
+  const absent=sessionSourceFixture(async({scope})=>{await assert.rejects(scope.runRoot({loadChild:async()=>()=>{},createJvm:()=>{},publication:f.io.operations},sessionParentDependencies()));});await absent.run();assert.ok(absent.state.files.every(fd=>fd.closed));
+});
+test('SESSION source callsite failed child factory loads deny Node and JVM creators and retain only owned cleanup',async()=>{
+  const f=await sessionCallsiteFixture({loadFail:true});await assert.rejects(f.work,error=>error.message==='PRIVACY_SESSION_SOURCE_REJECTED'&&error.cause===undefined);assert.equal(f.state.nodeCreates,0);assert.equal(f.state.jvmCreates,0);assert.equal(f.f.state.argumentCloses,1);assert.ok(f.f.state.files.every(fd=>fd.closed));assert.equal(f.io.state.publishes,0);
+});
+test('SESSION source callsite Node creator without return retains UNKNOWN before JVM with original known siblings cleaned',async()=>{
+  const f=await sessionCallsiteFixture({nodeThrow:true});let returned=false;void f.work.then(()=>{returned=true;},()=>{returned=true;});await parentTurn();await parentTurn();assert.equal(returned,false);assert.equal(f.state.nodeCreates,1);assert.equal(f.state.jvmCreates,0);assert.equal(f.f.state.argumentCloses,1);assert.equal(f.context.state.marker,true);assert.equal(f.io.state.opens,0);
+});
+test('SESSION source callsite waits original peer promise and Node done rather than creating a synthetic terminal',async()=>{
+  const wait=parentDeferred(),f=await sessionCallsiteFixture({peerWait:wait});await f.boot();await f.peer();f.finishJvm();let returned=false;void f.work.then(()=>{returned=true;},()=>{returned=true;});await parentTurn();assert.equal(returned,false);assert.equal(f.io.state.releases,0);assert.equal(f.context.state.marker,true);wait.resolve();await parentTurn();assert.equal(returned,false);await f.finishNode();const value=await f.work;assert.equal(value.sessionSourcesVerified,true);assert.equal(f.io.state.publishes,1);
+});
+test('SESSION source callsite preserves last-cut cancel publication and withdrawal UNKNOWN barriers end to end',async()=>{
+  const f=await sessionCallsiteFixture({cancelAt:'beforeReturn'});await f.boot();await f.peer();await f.finishNode();f.finishJvm();const value=await f.work;assert.equal(value.exitCode,130);assert.equal(value.sessionSequenceObserved,false);assert.equal(value.sessionSourcesVerified,false);assert.equal(f.io.state.visible,null);
+  const witness=parentDeferred(),u=await sessionCallsiteFixture({publishFail:true,withdrawThrow:true,withdrawEntered:()=>witness.resolve()});await u.boot();await u.peer();await u.finishNode();u.finishJvm();let returned=false;void u.work.then(()=>{returned=true;},()=>{returned=true;});await witness.promise;await parentTurn();assert.equal(returned,false);assert.ok(u.io.state.visible);assert.equal(u.context.state.closedContext.pending.has(u.context.state.closedContext),true);
+});
+test('SESSION programmatic connection has no user profile callback or dependency override and denies invalid inputs before effects',async()=>{
+  let traps=0;const proxy=new Proxy({}, {get(){traps++;throw new Error('PRIVATE_SOURCE');}});for(const input of [null,proxy,{},false,0,'relative','C:\\bad\0path'])await assert.rejects(runPrivacyBrowserUserSession(input));
+  await assert.rejects(runPrivacyBrowserUserSession(path.resolve('NEVER_STARTED'),{ready:true,profile:'SESSION'}));assert.equal(traps,0);assert.throws(()=>options(['privacy-browser-user-session']));assert.equal(businessNativeSelections['privacy-browser-user-session'],undefined);
+  const source=await readFile(path.join(root,'scripts/qa-business-runtime.mjs'),'utf8');assert.ok(source.includes("import('./qa-privacy-browser-session-child.mjs')"));assert.ok(source.includes('runPreparedSessionCallsite(r,nativeSessionCallsiteOperations)'));assert.equal(source.includes("usePrepared:async()=>{throw new Error('PRIVACY_SESSION_ROOT_NOT_CONNECTED');}"),false);
 });
