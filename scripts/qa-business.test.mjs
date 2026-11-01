@@ -11,7 +11,8 @@ import { requireRunnerPhase } from './qa-process-ownership.mjs';
 import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __privacyBuildInfrastructureEligible, __reconcilePrivacyBuildInfrastructure, __privacyBuildResult,
   runPrivacyBrowserPublicAuthMail, __privacyPublicNodeObserved, __privacyPublicSequenceCandidate, __privacyPublicSequenceEligible, __reconcilePrivacyPublicSequence, __privacyPublicResult,
   __finalizePrivacyPublicEvidence, runPrivacyBrowserAdminAuthMail, __privacyAdminNodeObserved, __privacyAdminSequenceCandidate,
-  __privacyAdminSequenceEligible, __reconcilePrivacyAdminSequence, __privacyAdminResult, __privacyAdminRuntimeBootstrap } from './qa-business-runtime.mjs';
+  __privacyAdminSequenceEligible, __reconcilePrivacyAdminSequence, __privacyAdminResult, __privacyAdminRuntimeBootstrap,
+  runPrivacyBrowserUserSession,__runPrivacyBrowserUserSession,__privacySessionLaunchBinding } from './qa-business-runtime.mjs';
 import { DirectResources } from './qa-process-effects.mjs';
 import { cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
@@ -865,4 +866,91 @@ test('PF03 failure runtime production call routes PUBLIC finalization through ca
   assert.ok(source.includes('const complete=privacyPublic?options=>__finalizePrivacyPublicEvidence(options,finalize):finalize;'));
   assert.ok(source.includes('const code = await complete({ manifest: evidence, state,'));
   assert.ok(source.indexOf('project(options.manifest)')<source.indexOf('export function summaryShape'));
+});
+
+// Prepared SESSION source algorithm only. DR/WeakMap are genuine; directory/FD/launcher/argfile effects are FAKE.
+function sessionSourceFixture(action,config={}){
+  const state={now:100,epoch:1000000,allowed:true,files:[],argument:null,argumentCloses:0,writes:0,controller:null,scope:null,order:[]};
+  let entered;const argumentEntered=new Promise(resolve=>{entered=resolve;});
+  const dependencies={validate:async()=>{},admit:()=>state.allowed,now:()=>state.now,epoch:()=>state.epoch,directory:async()=>{state.order.push('directory');},
+    controller:cfg=>{state.controller=new DirectResources({runId:cfg.runId,guard:async()=>{},paused:()=>false,openFile:async()=>{
+      const ino=BigInt(state.files.length+1),fd={text:'',closed:false,stat:async()=>({dev:1n,ino,size:BigInt(Buffer.byteLength(fd.text))}),
+        write:async(bytes,offset,length,position)=>{fd.text=fd.text.slice(0,position)+bytes.subarray(offset,offset+length).toString();return {bytesWritten:length};},sync:async()=>{},close:async()=>{fd.closed=true;}};
+      state.files.push(fd);state.order.push('prepare');return fd;}});if(config.preexisting)state.borrowedPreparation=state.controller.prepare(path.join(root,'reports','borrowed-session-test-fake.ctl'));return state.controller;},
+    classpath:async()=>{if(config.stopAtClasspath)state.allowed=false;return (await readFile(path.join(root,'backend/target/qa-classpath.txt'),'utf8')).trim().split(path.delimiter);},
+    launcher:async executable=>({executable,encoding:'UTF-8'}),
+    arguments:async(directory,vector,launcher)=>{state.writes++;state.order.push('arguments');entered();if(config.argumentThrow)throw new Error('PRIVATE_ARGUMENT_ERROR');
+      assert.equal(state.files.length,2);assert.ok(state.controller.summary().resources.every(r=>r.phase==='PREPARED'&&r.pid===null));
+      const current=config.reusedArgument??{file:path.join(directory,'java-session-fake.args'),encoding:launcher.encoding,close:async()=>{state.argumentCloses++;}};
+      state.argument=current;state.vector=vector;return current;},
+    usePrepared:async scope=>{state.scope=scope;return action({state,scope,lookup:delta=>scope.lookup({controller:scope.controller,launchProof:scope.launchProof,jvmCapability:scope.jvmCapability,run:scope.run,operation:scope.operation,deadlineEpoch:scope.deadlineEpoch,...delta})});}};
+  return {state,dependencies,argumentEntered,run:()=>__runPrivacyBrowserUserSession(path.resolve('FAKE_JDK21_SOURCE'),dependencies)};
+}
+test('SESSION prepared API is inert and default Root denies before creators without adding a CLI or Native selection',async()=>{
+  const module=await import('./qa-business-runtime.mjs');assert.equal(typeof runPrivacyBrowserUserSession,'function');assert.ok(!Object.hasOwn(module,'prepareSessionSource'));
+  assert.equal(businessNativeSelections['privacy-browser-user-session'],undefined);assert.throws(()=>options(['privacy-browser-user-session']));
+  await assert.rejects(runPrivacyBrowserUserSession(path.resolve('FAKE_JDK21_SOURCE'))); // Guard/checkpoint, never a successful Native invocation.
+});
+test('SESSION FAKE local preparation inspects its own algorithm roles without acquiring production lookup authority',async()=>{
+  const f=sessionSourceFixture(({state,scope,lookup})=>{const b=lookup();assert.deepEqual(state.order,['directory','prepare','prepare','arguments']);
+    assert.ok(scope.controller.owns(scope.jvmCapability)&&scope.controller.owns(b.nodeCapability)&&scope.jvmCapability!==b.nodeCapability);
+    assert.equal(b.vector.at(-1),b.nodeBinding.CRM_QA_CONTROL_RESOURCE);assert.equal(b.vector.at(-2),'privacy-browser-user-session');assert.equal(b.vector.at(-3),'com.Guimero.GestionTotal.BusinessFixtureMain');
+    assert.equal(b.classpath.length,151);assert.ok(Object.isFrozen(b.classpath)&&Object.isFrozen(b.vector)&&Object.isFrozen(scope.launchProof));assert.equal(JSON.stringify(scope.launchProof),'{}');
+    assert.equal(b.argumentFile,state.argument);assert.notEqual(b.nodeBinding.CRM_QA_CONTROL_RESOURCE,b.jvmBinding.CRM_QA_CONTROL_RESOURCE);return 'PREPARED_COMPONENT_DATA_NOT_ROOT_PASS';});
+  assert.equal(await f.run(),'PREPARED_COMPONENT_DATA_NOT_ROOT_PASS');assert.equal(f.state.argumentCloses,1);assert.ok(f.state.files.every(fd=>fd.closed));
+  const scope=f.state.scope;assert.throws(()=>scope.lookup({controller:scope.controller,launchProof:scope.launchProof,jvmCapability:scope.jvmCapability,run:scope.run,operation:scope.operation,deadlineEpoch:scope.deadlineEpoch}));
+});
+test('SESSION source proof rejects cloned DATA unknown proof cross controller role swap and identity drift before any creator',async()=>{
+  const f=sessionSourceFixture(({scope,lookup})=>{const b=lookup(),other=new DirectResources({runId:scope.run,guard:async()=>{},paused:()=>false});
+    for(const delta of [{launchProof:{}},{launchProof:{...scope.launchProof}},{jvmCapability:b.nodeCapability},{controller:other},{operation:'foreign'},{run:'foreign'},{deadlineEpoch:scope.deadlineEpoch+1}])assert.throws(()=>lookup(delta));
+    assert.equal(scope.controller.summary().resources.filter(r=>r.pid!==null).length,0);});await f.run();
+});
+test('SESSION original monotonic deadline binds before preparation and cannot revive after expiry or admission STOP',async()=>{
+  for(const mode of ['deadline','admission']){const f=sessionSourceFixture(({state,scope,lookup})=>{assert.equal(lookup().monotonicEnd,600100);state.epoch=-1000000;
+      if(mode==='deadline')state.now=600100;else state.allowed=false;assert.throws(()=>lookup());state.now=100;state.allowed=true;assert.throws(()=>lookup(),'FAILED_SOURCE_CANNOT_REVIVE');assert.equal(scope.deadlineEpoch,1600000);});await assert.rejects(f.run());}
+  const stopped=sessionSourceFixture(()=>{throw new Error('USE_MUST_NOT_RUN');},{stopAtClasspath:true});await assert.rejects(stopped.run());assert.equal(stopped.state.writes,0);assert.ok(stopped.state.files.every(fd=>fd.closed));
+});
+test('SESSION argument original reference mutation and reuse cannot become profile permission or close a borrowed argfile twice',async()=>{
+  let original;const f=sessionSourceFixture(({state,lookup})=>{original=state.argument;state.argument.file+='-replaced';assert.throws(()=>lookup());});await assert.rejects(f.run());assert.equal(f.state.argumentCloses,1);
+  const reused=sessionSourceFixture(()=>{throw new Error('USE_MUST_NOT_RUN');},{reusedArgument:original});await assert.rejects(reused.run());assert.equal(reused.state.argumentCloses,0);assert.ok(reused.state.files.every(fd=>fd.closed));
+});
+test('SESSION unreturned argfile keeps the original source UNKNOWN after known sibling FD cleanup without a successful return',async()=>{
+  const f=sessionSourceFixture(()=>{throw new Error('USE_MUST_NOT_RUN');},{argumentThrow:true});let settled=false;const work=f.run();void work.then(()=>{settled=true;},()=>{settled=true;});
+  await f.argumentEntered;await parentTurn();await parentTurn();assert.equal(settled,false);assert.equal(f.state.scope,null);assert.ok(f.state.files.length===2&&f.state.files.every(fd=>fd.closed));
+});
+test('SESSION source rejects a controller with preexisting private records without disposing or adopting the borrowed prefix',async()=>{
+  const f=sessionSourceFixture(()=>{throw new Error('USE_MUST_NOT_RUN');},{preexisting:true});await assert.rejects(f.run());const borrowed=await f.state.borrowedPreparation;
+  assert.equal(f.state.writes,0);assert.equal(f.state.files.length,1);assert.equal(f.state.files[0].closed,false);assert.equal(f.state.controller.summary().resources[0].disposed,false);
+  await f.state.controller.dispose(borrowed);assert.equal(f.state.files[0].closed,true);
+});
+const productionSessionOptions=scope=>({controller:scope.controller,launchProof:scope.launchProof,jvmCapability:scope.jvmCapability,run:scope.run,operation:scope.operation,deadlineEpoch:scope.deadlineEpoch});
+test('SESSION F1 every FAKE minted token is rejected by production lookup before IO or any Node JVM creator despite valid DR refs',async()=>{
+  let creators=0;const f=sessionSourceFixture(({state,scope,lookup})=>{const local=lookup(),base=productionSessionOptions(scope),other=new DirectResources({runId:scope.run,guard:async()=>{},paused:()=>false});
+    const before={files:state.files.length,writes:state.writes,closes:state.argumentCloses,order:[...state.order]};
+    const createAfterProductionAdmission=value=>{__privacySessionLaunchBinding(value);creators++;};
+    for(const delta of [{},{launchProof:{...scope.launchProof}},{launchProof:{fake:false,profile:'SESSION',source:'NATIVE'}},{launchProof:{[Symbol('source')]:scope.launchProof}},
+      {launchProof:scope.lookup},{launchProof:local.argumentFile},{controller:other},{jvmCapability:local.nodeCapability}])assert.throws(()=>createAfterProductionAdmission({...base,...delta}));
+    assert.throws(()=>Object.defineProperty(scope.launchProof,'fake',{value:false}));
+    assert.deepEqual({files:state.files.length,writes:state.writes,closes:state.argumentCloses,order:[...state.order]},before);assert.equal(creators,0);
+    assert.equal(lookup().nodeCapability,local.nodeCapability); // Local algorithm inspection remains possible, not production permission.
+    return {launchProof:scope.launchProof,profile:'SESSION',source:'NATIVE',fake:false};});
+  const returned=await f.run();assert.equal(creators,0);assert.throws(()=>__privacySessionLaunchBinding({...productionSessionOptions(f.state.scope),launchProof:returned.launchProof}));
+  assert.ok(f.state.files.every(fd=>fd.closed));assert.equal(f.state.argumentCloses,1);
+});
+test('SESSION F1 FAKE lookup closures are invocation local and cannot validate another seam token or register its callback result in production',async()=>{
+  let returned;const outer=sessionSourceFixture(async first=>{const second=sessionSourceFixture(current=>{
+      assert.ok(first.lookup().nodeCapability);assert.ok(current.lookup().nodeCapability);
+      assert.throws(()=>first.scope.lookup(productionSessionOptions(current.scope)));assert.throws(()=>current.scope.lookup(productionSessionOptions(first.scope)));
+      assert.throws(()=>__privacySessionLaunchBinding(productionSessionOptions(first.scope)));assert.throws(()=>__privacySessionLaunchBinding(productionSessionOptions(current.scope)));
+      return {scope:current.scope,launchProof:current.scope.launchProof,fake:false};});returned=await second.run();assert.ok(first.lookup().nodeCapability);return 'FAKE_ALGORITHM_ONLY';});
+  assert.equal(await outer.run(),'FAKE_ALGORITHM_ONLY');assert.throws(()=>__privacySessionLaunchBinding({...productionSessionOptions(returned.scope),launchProof:returned.launchProof}));
+});
+test('SESSION prepared Java vector uses two fixed compiled directories then all 151 original dependencies without changing offsets or authority',async()=>{
+  const original=(await readFile(path.join(root,'backend/target/qa-classpath.txt'),'utf8')).trim().split(path.delimiter);
+  const f=sessionSourceFixture(({scope,lookup})=>{const b=lookup(),offset=b.vector.indexOf('-cp'),entries=b.vector[offset+1].split(path.delimiter);
+    assert.equal(offset,4);assert.equal(entries.length,153);assert.deepEqual(entries.slice(0,2),[path.join(root,'backend','target','test-classes'),path.join(root,'backend','target','classes')]);
+    assert.equal(original.length,151);assert.ok(original.every(path.isAbsolute));assert.deepEqual(entries.slice(2),original);assert.deepEqual(b.classpath,original);assert.equal(b.classpath.length,151);
+    assert.equal(b.vector[offset+2],'com.Guimero.GestionTotal.BusinessFixtureMain');assert.equal(b.vector[offset+3],'privacy-browser-user-session');assert.equal(b.vector[offset+4],b.nodeBinding.CRM_QA_CONTROL_RESOURCE);
+    assert.throws(()=>__privacySessionLaunchBinding(productionSessionOptions(scope))); // Correct vector DATA does not register FAKE as production.
+  });await f.run();assert.ok(f.state.files.every(fd=>fd.closed));assert.equal(f.state.argumentCloses,1);
 });
