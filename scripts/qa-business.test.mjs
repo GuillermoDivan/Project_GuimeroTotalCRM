@@ -1079,7 +1079,7 @@ test('SESSION parent Node creator without an original return retains UNKNOWN whi
 // Context effects are ALL FAKE. Only the existing CP151 text is read; no Java/Docker/npm/SDK/install/preparation is invoked.
 async function sessionContextFixture(config={}){
   const cp=(await readFile(path.join(root,'backend/target/qa-classpath.txt'),'utf8')).trim().split(path.delimiter),h='a'.repeat(64),digest=rows=>createHash('sha256').update(JSON.stringify(rows)).digest('hex');
-  const state={active:true,order:[],directory:0,reserve:0,admission:0,close:0,drift:null,preflightReturned:false,environments:[],compiles:0};
+  const state={active:true,order:[],directory:0,reserve:0,admission:0,close:0,drift:null,preflightReturned:false,environments:[],compiles:0,reservationCloses:0,marker:false};
   const anchors=['scripts/qa-business-runtime.mjs','scripts/qa-privacy-browser-session-child.mjs','scripts/qa-privacy-browser-session-entry.mjs','scripts/qa-privacy-session-contract.mjs',
     'backend/src/test/java/com/Guimero/GestionTotal/BusinessFixtureMain.java','backend/src/test/java/com/Guimero/GestionTotal/PrivacySessionBrowserFixtureIT.java','backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java','backend/src/test/java/com/Guimero/GestionTotal/BusinessAdmissionMain.java'];
   const operations={active:()=>{if(!state.active)throw new Error('PRIVATE_SOURCE');},environment:(_home,run)=>({PATH:'FAKE_CONTEXT_PATH',CRM_QA_RUN_ID:run,DOCKER_HOST:'ignored-foreign-env'}),
@@ -1094,10 +1094,10 @@ async function sessionContextFixture(config={}){
       const trees=['src/main','src/test','target/classes','target/test-classes'].map((v,i)=>{const rows=[{file:'FAKE_CONTEXT_ONLY',sha256:state.drift==='compiled'&&i===3?'c'.repeat(64):state.compiles>0&&i>=2?'b'.repeat(64):h}];return {directory:path.join(root,'backend',...v.split('/')),files:rows,sha256:digest(rows)};});
       const rows=anchors.map((file,i)=>({file,sha256:state.drift==='source'&&i===0?'b'.repeat(64):h}));return {classpath,files,trees,source:{head:'f'.repeat(40),dirty:true,inventory:'public-git-files-including-uncommitted',files:rows,sha256:digest(rows)}};},
     directory:async()=>{state.order.push('directory');state.directory++;if(config.directoryThrow)throw new Error('PRIVATE_SOURCE');},
-    reserve:async()=>{state.order.push('reserve');state.reserve++;return Object.freeze({FAKE_RESERVATION_ONLY:true});},
+    reserve:async c=>{state.order.push('reserve');state.reserve++;state.marker=true;c.reservationFile=path.join(root,'reports','qa-reservation.lock');c.owner=new FrontendReservationOwner();await c.owner.acquire(async()=>({stat:async()=>({dev:1n,ino:991n}),close:async()=>{state.reservationCloses++;}}),c.reservationFile);return c.owner;},
     admission:async cfg=>{state.order.push('admission');state.admission++;state.environments.push(cfg.env);assert.equal(cfg.classpath.split(path.delimiter).length,153);config.afterAdmission?.();return {schema:1,scope:'NATIVE_SESSION_ONLY_NO_JUNIT_DOCKER_OR_APP',passed:!config.admissionFail,cancelled:false,tests:8,
       results:businessAdmissionModes.map(mode=>({mode,passed:true,rootClosed:true,direct:{resources:[{exited:true,streamClosed:true,disposed:!config.admissionUnclosed,failed:false}]}}))};},
-    close:async()=>{state.order.push('close');state.close++;},
+    close:async c=>{state.order.push('close');state.close++;state.closedContext=c;if(c.owner)await c.owner.close();},
   };
   return {state,operations,cp,run:action=>__runPrivacySessionSourceContext(path.resolve('FAKE_JDK21_SOURCE'),operations,async scope=>{state.preflightReturned=true;return action(scope);})};
 }
@@ -1195,9 +1195,9 @@ async function sessionJvmObserverFixture(config={}){
     m.jvm.stdout=new EventEmitter();m.jvm.stderr=new EventEmitter();m.jvm.stdin=new EventEmitter();m.jvm.stdin.end=function(bytes,callback){state.bootAt=f.state.now;state.timeline?.push('BOOT');state.frame=Buffer.from(bytes);state.callback=callback;writeEntered.resolve();if(!config.writePending){callback(config.slowFenceMs&&state.bootAt>=state.authDeadline?new Error('PRIVATE_SOURCE'):undefined);this.emit('finish');this.emit('close');}return this;};
     const prepared=await m.parent.prepareNode();state.bootstrap=prepared.bootstrap;
     state.observerStarted=true;observer=scope.observeJvm((binding,executable,argv)=>{state.creates++;state.createdAt=f.state.now;state.authDeadline=state.createdAt+5000;state.timeline?.push('CREATOR');assert.equal(executable,m.source.executable);assert.deepEqual(argv,['@'+m.source.argumentFile.file]);assert.equal(binding.CRM_QA_CONTROL_RESOURCE,m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE);if(config.spawnThrow)throw new Error('PRIVATE_SOURCE');if(config.rejectAtCreator)f.state.allowed=false;return m.jvm;});
-    entered.resolve();await release.promise;return 'FAKE_JVM_OBSERVER_ONLY';
-  });let context;if(config.slowFenceMs){context=await sessionContextFixture();state.timeline=[];const sdk=context.operations.sdk;context.operations.sdk=async c=>{if(state.observerStarted)state.timeline.push('FULL_FENCE');f.state.now+=config.slowFenceMs;f.state.epoch+=config.slowFenceMs;return sdk(c);};}
-  const work=context?context.run(c=>c.prepare(f.dependencies)):f.run();void work.catch(()=>{});await entered.promise;
+    entered.resolve();await release.promise;return state.finalization??'FAKE_JVM_OBSERVER_ONLY';
+  });let context;if(config.slowFenceMs||config.withContext){context=await sessionContextFixture();state.timeline=[];const sdk=context.operations.sdk;context.operations.sdk=async c=>{if(state.observerStarted)state.timeline.push('FULL_FENCE');f.state.now+=config.slowFenceMs??0;f.state.epoch+=config.slowFenceMs??0;return sdk(c);};}
+  if(context)config.configureContext?.(context);const work=context?context.run(c=>c.prepare(f.dependencies)):f.run();void work.catch(()=>{});await entered.promise;
   const emit=(value)=>m.jvm.stdout.emit('data',Buffer.from(value+'\n'));
   const control=(phase,pid=m.jvm.pid)=>emit(`CRM_QA_CONTROL run=${scope.run} resource=${m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE} controlHash=${m.source.jvmBinding.CRM_QA_CONTROL_HASH} receiver=${pid} phase=${phase}`);
   const peer=delta=>{const p={run:scope.run,operation:scope.operation,resource:m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE,port:45124,session:'33333333-3333-4333-8333-333333333333',...delta};return `CRM_QA_BUSINESS_BROKER run=${p.run} operation=${p.operation} resource=${p.resource} port=${p.port} session=${p.session}`;};
@@ -1205,7 +1205,7 @@ async function sessionJvmObserverFixture(config={}){
     if(!flags.noStdoutEnd)m.jvm.stdout.emit('end');if(!flags.noStderrEnd)m.jvm.stderr.emit('end');if(!flags.noStdoutClose)m.jvm.stdout.emit('close');if(!flags.noStderrClose)m.jvm.stderr.emit('close');
     if(!flags.noExit)m.jvm.emit('exit',0,null);if(!flags.noClose)m.jvm.emit('close',0,null);if(config.writePending){if(!flags.noStdinFinish)m.jvm.stdin.emit('finish');if(!flags.noStdinClose)m.jvm.stdin.emit('close');}else if(!state.frame)m.jvm.stdin.emit('close');
   };
-  return {f,m,scope,observer,state,work,emit,control,peer,finish,peerEntered,writeEntered,
+  return {f,m,scope,observer,state,work,emit,control,peer,finish,peerEntered,writeEntered,context,
     async boot(){await observer.ready;control('BOUND');},
     async handoff(delta){emit(peer(delta));await peerEntered.promise;await parentTurn();},
     async cleanup(){const data=await observer.done;await m.finishNode(data.jvmTransportVerified);await m.parent.rollback();release.resolve();await work.catch(()=>{});},
@@ -1268,4 +1268,85 @@ test('SESSION JVM AUTH window keeps slow full SDK fences before creator and afte
   assert.equal(ready,true,'BOOT_AUTH_WINDOW_EXPIRED');assert.ok(delta<5000,'BOOT_LATER_THAN_ORIGINAL_AUTH_DEADLINE');assert.equal(f.state.authDeadline-f.state.createdAt,5000);
   assert.equal(timeline[0],'FULL_FENCE');assert.deepEqual(timeline.slice(timeline.indexOf('CREATOR'),timeline.indexOf('BOOT')+1),['CREATOR','BOOT']);assert.ok(timeline.indexOf('FULL_FENCE',timeline.indexOf('BOOT'))>timeline.indexOf('BOOT'));assert.equal(data.jvmTransportVerified,true);
   const denied=await sessionJvmObserverFixture({slowFenceMs:6001,rejectAtCreator:true});await assert.rejects(denied.observer.ready);assert.equal(denied.state.frame,null);assert.equal(denied.state.creates,1);denied.finish(sessionJavaSummary(),{noControl:true,noSummary:true});assert.equal((await denied.observer.done).jvmTransportVerified,false);await denied.cleanup();
+});
+// End-semantics model: memory journal + original ReservationOwner/DR/observer algorithms, never Native publication authority.
+async function sessionPublicationFixture(config={}){
+  const f=await sessionJvmObserverFixture({withContext:true,...config.observer}),state={visible:null,stage:null,opens:0,writes:0,reads:0,closes:0,publishes:0,withdraws:0,releases:0};let fd;
+  const hook=phase=>{if(config.cancelAt===phase)f.m.signals.emit('SIGTERM');if(config.sourceAt===phase)f.context.state.drift=config.drift??'compiled';};
+  const metadata=()=>({dev:2n,ino:883n,nlink:1n,size:BigInt(state.stage?.length??0),mtimeNs:1n,ctimeNs:1n,isFile:()=>true,isSymbolicLink:()=>false});
+  const operations={docker:async()=>{hook('docker');return {verified:!config.dockerFail,forced:false,remainingVolumes:0,remainingNetworks:0};},
+    release:async(handle,_file,identity)=>{state.releases++;assert.equal(identity.ino,991n);hook('release');if(config.releaseFail)throw new Error('PRIVATE_SOURCE');f.context.state.marker=false;await handle.close();},
+    absent:async file=>{if(file.endsWith('summary.json')){config.targetAbsentEntered?.();if(config.targetAbsentWait)await config.targetAbsentWait.promise;return state.visible===null;}return !f.context.state.marker;},
+    open:async()=>{state.opens++;hook('open');fd={stat:async()=>{hook('fdstat');return metadata();},writeFile:async bytes=>{state.writes++;state.stage=Buffer.from(bytes);hook('write');if(config.writeFail)throw new Error('PRIVATE_SOURCE');},sync:async()=>{hook('sync');},
+      read:async(buffer,offset,length,position)=>{state.reads++;hook('readback');const bytes=config.badRead?Buffer.from('x'.repeat(state.stage.length)):state.stage,count=Math.min(length,Math.max(0,bytes.length-position));bytes.copy(buffer,offset,position,position+count);return {bytesRead:count};},
+      close:async()=>{state.closes++;hook('close');if(config.closeFail)throw new Error('PRIVATE_SOURCE');}};return fd;},
+    stat:async()=>{hook('poststat');const s=metadata();if(config.badIdentity)s.ino=884n;return s;},
+    publish:(_file,_target,identity)=>{const current=metadata();assert.equal(current.ino,identity.ino);assert.equal(current.size,identity.size);assert.equal(current.mtimeNs,identity.mtimeNs);state.publishes++;state.visible=Buffer.from(state.stage);state.visibleIdentity=config.pathSwap?{dev:2n,ino:999n}:identity;hook('beforeReturn');if(config.publishFail)throw new Error('PRIVATE_SOURCE');},
+    withdraw:(_file,identity)=>{state.withdraws++;config.withdrawEntered?.();if(config.withdrawThrow||state.visibleIdentity?.ino!==identity.ino)throw new Error('PRIVATE_SOURCE');if(!config.withdrawNoop)state.visible=null;},
+  };
+  return {f,state,operations,async finish(){await f.boot();await f.handoff();f.finish(config.javaSummary??sessionJavaSummary());await f.observer.done;await f.m.finishNode(true);config.beforeFinalize?.(f);},
+    async prepare(){const cap=await f.scope.finalizeRoot(operations);f.state.finalization=cap;return cap;},async complete(){f.releaseUnknown();return f.work;}};
+}
+test('SESSION end semantics publishes one exact PF05 partial report only after original source context closure',async()=>{
+  const p=await sessionPublicationFixture();await p.finish();const cap=await p.prepare();assert.equal(cap.kind,'SESSION_FINALIZATION_PENDING_ORIGINAL_SOURCE_CLOSE');assert.equal(p.state.visible,null);assert.equal(p.state.opens,0);
+  const value=await p.complete();assert.equal(value.result,'INCOMPLETE_PRIVACY');assert.equal(value.exitCode,1);assert.equal(value.sessionSequenceObserved,true);assert.equal(value.sessionSourcesVerified,true);assert.equal(value.passed,false);assert.equal(value.controlPassed,false);assert.equal(value.privacyVerified,false);assert.equal(value.acceptedPartialObservation,false);assert.equal(value.rootAcceptance,false);assert.equal(value.c3,'INCOMPLETE');
+  assert.equal(value.javaHelperHttp,4);assert.equal(value.nodeCounts.functional,6);assert.equal(value.nodeCounts.assertions,4);assert.deepEqual(JSON.parse(p.state.visible.toString()),JSON.parse(JSON.stringify(value)));assert.equal(p.state.publishes,1);assert.equal(p.state.closes,1);assert.equal(p.state.releases,1);assert.equal(p.f.context.state.reservationCloses,1);assert.equal(p.f.context.state.marker,false);assert.equal(p.f.m.signals.listenerCount('SIGTERM'),0);
+  assert.throws(()=>__privacySessionJvmObservation(productionSessionOptions(p.f.scope)));assert.equal(Object.isFrozen(value),true);
+});
+test('SESSION end semantics refuses DATA helper four or Node six assertions as a replacement for retained original outcomes',async()=>{
+  for(const mutate of [f=>{f.m.terminal.promise.then(()=>{});f.state.bootstrap={};f.f.state.allowed=false;},f=>{f.context.state.drift='sdk';}]){const p=await sessionPublicationFixture({beforeFinalize:mutate});await p.finish();await p.prepare();const value=await p.complete();assert.equal(value.sessionSequenceObserved,false);assert.equal(value.sessionSourcesVerified,false);assert.equal(value.reportState,'UNPUBLISHED');assert.equal(p.state.visible,null);}
+  for(const mode of ['helper','nodeCount','fiveKinds']){const summary=sessionJavaSummary();if(mode==='helper')summary.privacySession.helperHttp=3;if(mode==='fiveKinds')summary.privacySession.registrySixKindsObserved=false;
+    const p=await sessionPublicationFixture({javaSummary:summary,beforeFinalize:mode==='nodeCount'?f=>{f.m.terminal.promise.then(o=>{o.summary.counts.assertions=3;});}:undefined});await p.finish();await p.prepare();const value=await p.complete();assert.equal(value.sessionSequenceObserved,false);assert.equal(value.sessionSourcesVerified,false);}
+});
+test('SESSION release waits original Node done and child dispose before removing reservation or opening journal',async()=>{
+  const p=await sessionPublicationFixture();await p.f.boot();await p.f.handoff();p.f.finish();await p.f.observer.done;let prepared=false;const work=p.prepare().then(()=>{prepared=true;});await parentTurn();assert.equal(prepared,false);assert.equal(p.f.context.state.marker,true);assert.equal(p.state.releases,0);assert.equal(p.state.opens,0);assert.equal(p.f.f.state.argumentCloses,1);
+  await p.f.m.finishNode(true);await work;const value=await p.complete();assert.equal(value.sessionSequenceObserved,true);assert.equal(p.state.releases,1);
+});
+test('SESSION release also waits JVM peer original and six pipe terminals despite exit close metadata',async()=>{
+  const wait=parentDeferred(),p=await sessionPublicationFixture({observer:{peerWait:wait}});await p.f.boot();await p.f.handoff();p.f.finish();let prepared=false;const work=p.prepare().then(()=>{prepared=true;});await parentTurn();assert.equal(prepared,false);assert.equal(p.state.releases,0);assert.equal(p.f.context.state.marker,true);wait.resolve();await p.f.observer.done;await p.f.m.finishNode(true);await work;assert.equal((await p.complete()).sessionSourcesVerified,true);
+});
+test('SESSION cancellation in Docker release journal readback close or final synchronous publication revokes both flags',async()=>{
+  for(const phase of ['docker','release','write','readback','poststat','close','beforeReturn']){const p=await sessionPublicationFixture({cancelAt:phase});await p.finish();await p.prepare();const value=await p.complete();assert.equal(value.exitCode,130,phase);assert.equal(value.sessionSequenceObserved,false,phase);assert.equal(value.sessionSourcesVerified,false,phase);assert.equal(value.reportState,'UNPUBLISHED');assert.equal(p.state.visible,null,phase);assert.equal(p.f.m.signals.listenerCount('SIGTERM'),0);}
+});
+test('SESSION journal write identity or readback failure never fabricates matched publication or retries the write',async()=>{
+  for(const config of [{writeFail:true},{badIdentity:true},{badRead:true},{publishFail:true},{releaseFail:true},{dockerFail:true}]){const p=await sessionPublicationFixture(config);await p.finish();await p.prepare();const value=await p.complete();assert.equal(value.sessionSequenceObserved,false);assert.equal(value.sessionSourcesVerified,false);if(value.reportState==='PUBLISHED')assert.deepEqual(JSON.parse(p.state.visible.toString()),JSON.parse(JSON.stringify(value)));else assert.equal(p.state.visible,null);assert.ok(p.state.writes<=1);assert.ok(p.state.publishes<=1);}
+});
+test('SESSION postclosure source and compiled SDK or dependency drift after journal write prevents stale positive publication',async()=>{
+  for(const drift of ['compiled','sdk','source','dependency']){const p=await sessionPublicationFixture({sourceAt:'write',drift});await p.finish();await p.prepare();const value=await p.complete();assert.equal(value.sessionSourcesVerified,false);assert.equal(value.sessionSequenceObserved,false);assert.equal(value.reportState,'UNPUBLISHED');assert.equal(p.state.visible,null);assert.equal(p.state.closes,1);}
+});
+test('SESSION journal original close rejection remains UNKNOWN with one close attempt and no visible report',async()=>{
+  const p=await sessionPublicationFixture({closeFail:true});await p.finish();await p.prepare();let returned=false;void p.complete().then(()=>{returned=true;},()=>{returned=true;});await parentTurn();await parentTurn();assert.equal(returned,false);assert.equal(p.state.closes,1);assert.equal(p.state.visible,null);assert.equal(p.state.publishes,0);
+});
+test('SESSION AR210 F1 uncertain withdrawal keeps the visible positive original and completion context pending',async()=>{
+  for(const config of [{publishFail:true,withdrawThrow:true},{cancelAt:'beforeReturn',withdrawNoop:true},{publishFail:true,pathSwap:true}]){const witness=parentDeferred(),p=await sessionPublicationFixture({...config,withdrawEntered:()=>witness.resolve()});await p.finish();await p.prepare();let returned=false;void p.complete().then(()=>{returned=true;},()=>{returned=true;});await witness.promise;await parentTurn();await parentTurn();
+    const c=p.f.context.state.closedContext;assert.equal(returned,false);assert.ok(p.state.visible);assert.equal(JSON.parse(p.state.visible.toString()).sessionSequenceObserved,true);assert.equal(p.state.publishes,1);assert.equal(p.state.withdraws,1);assert.equal(p.state.writes,1);
+    assert.equal(c.pending.has(c),true);assert.equal(c.finalization.source.context,c);assert.equal(c.finalization.fd!==null,true);assert.equal(c.finalization.identity.ino,883n);assert.equal(c.finalization.withdrawalUnknown,true);assert.equal(p.f.m.signals.listenerCount('SIGTERM'),1);
+    if(config.pathSwap)assert.equal(p.state.visibleIdentity.ino,999n); // No deletion of the replacement identity.
+  }
+});
+test('SESSION AR210 F1 UNPUBLISHED waits for actual absence witness after the original withdrawal',async()=>{
+  for(const absent of [true,false]){const wait=parentDeferred(),entered=parentDeferred(),p=await sessionPublicationFixture({publishFail:true,targetAbsentWait:wait,targetAbsentEntered:()=>entered.resolve()});await p.finish();await p.prepare();let returned=false;const work=p.complete().then(value=>{returned=true;return value;});void work.catch(()=>{});await entered.promise;await parentTurn();
+    const c=p.f.context.state.closedContext;assert.equal(returned,false);assert.equal(p.state.visible,null);assert.equal(c.pending.has(c),true);assert.equal(p.state.withdraws,1);
+    if(!absent)p.state.visible=Buffer.from(p.state.stage);wait.resolve();await parentTurn();await parentTurn();
+    if(absent){const value=await work;assert.equal(value.reportState,'UNPUBLISHED');assert.equal(value.sessionSourcesVerified,false);assert.equal(c.pending.has(c),false);}else{assert.equal(returned,false);assert.equal(c.pending.has(c),true);assert.equal(c.finalization.withdrawalUnknown,true);}
+    assert.equal(p.state.writes,1);assert.equal(p.state.publishes,1);
+  }
+});
+async function publicationLateReaderFixture(timing,kind){let p;const state={closes:0,entered:parentDeferred(),reader:null,fd:null};
+  p=await sessionPublicationFixture({observer:{configureContext:context=>{const inputs=context.operations.inputs;context.operations.inputs=async view=>{if(view.closing&&view.finalization&&!state.reader&&(timing==='beforeJournal'||p.state.writes>0)){
+      const reader=state.reader={attempted:true,fd:null,closed:false};view.readers.push(reader);if(kind==='noReturn'){state.entered.resolve();throw new Error('PRIVATE_SOURCE');}
+      reader.fd=state.fd={close:async()=>{state.closes++;throw new Error('PRIVATE_SOURCE');}};reader.closeOriginal=reader.fd.close();state.entered.resolve();await reader.closeOriginal;
+    }return inputs(view);};}}});
+  await p.finish();await p.prepare();return {p,state};
+}
+test('SESSION AR210 F2 terminal readers opened after context close cannot be forgotten before journal publication',async()=>{
+  for(const kind of ['closeReject','noReturn']){const {p,state}=await publicationLateReaderFixture('beforeJournal',kind);let returned=false;void p.complete().then(()=>{returned=true;},()=>{returned=true;});await state.entered.promise;await parentTurn();await parentTurn();
+    const c=p.f.context.state.closedContext;assert.equal(c.closing,true);assert.equal(c.pending.has(c),true);assert.ok(c.readers.includes(state.reader));assert.equal(state.reader.closed,false);assert.equal(returned,false);assert.equal(p.state.opens,0);assert.equal(p.state.visible,null);assert.equal(p.state.publishes,0);
+    assert.equal(state.closes,kind==='closeReject'?1:0);if(state.fd)assert.equal(state.reader.fd,state.fd);assert.equal(p.f.m.signals.listenerCount('SIGTERM'),1);
+  }
+});
+test('SESSION AR210 F2 known journal close joins independently before waiting UNKNOWN late source readers',async()=>{
+  for(const kind of ['closeReject','noReturn']){const {p,state}=await publicationLateReaderFixture('afterWrite',kind);let returned=false;void p.complete().then(()=>{returned=true;},()=>{returned=true;});await state.entered.promise;await parentTurn();await parentTurn();
+    const c=p.f.context.state.closedContext;assert.equal(returned,false);assert.equal(c.pending.has(c),true);assert.equal(c.finalization.inputsUnknown,true);assert.equal(state.reader.closed,false);assert.equal(c.finalization.closed,true);assert.equal(p.state.closes,1);assert.equal(p.state.writes,1);assert.equal(p.state.publishes,0);assert.equal(p.state.visible,null);assert.equal(state.closes,kind==='closeReject'?1:0);
+  }
 });
