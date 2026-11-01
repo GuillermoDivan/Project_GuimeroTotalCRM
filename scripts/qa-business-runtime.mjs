@@ -18,11 +18,12 @@ import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
 import { retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 import { projectPublicFailureEvidence } from './qa-privacy-public-failure.mjs';
 import { privacyAdminEnd, privacyAdminBootstrap } from './qa-privacy-admin-contract.mjs';
-import { privacySessionBootstrap, privacySessionPeer } from './qa-privacy-session-contract.mjs';
+import { privacySessionBootstrap, privacySessionPeer, privacySessionEnd } from './qa-privacy-session-contract.mjs';
 
 // Prepared SESSION source only. No Root selector/finalizer/Native route is connected by this checkpoint.
 const sessionLaunchProofs=new WeakMap(),sessionArgumentOwners=new WeakSet(),sessionRetainedSources=new Set(); // Production only.
 const fakeSessionArgumentOwners=new WeakSet(),fakeSessionRetainedSources=new Set(); // Never consulted as production authority.
+const sessionSelector='privacy-browser-user-session',sessionSelection=Object.freeze({ids:Object.freeze(['PF05']),deadlineMs:600000,cancellation:false});
 const sessionResourceMethods=Object.freeze(Object.fromEntries(['prepare','launch','stop','dispose','owns','binding','summary','capabilities'].map(k=>[k,DirectResources.prototype[k]])));
 const sessionFailure=()=>new Error('PRIVACY_SESSION_SOURCE_REJECTED'),sessionNeed=value=>{if(!value)throw sessionFailure();};
 function sessionData(value,keys){sessionNeed(value&&typeof value==='object'&&!types.isProxy(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value)));
@@ -33,6 +34,7 @@ function sessionCurrent(record){try{
   sessionNeed(record&&!record.invalid&&!record.closing&&record.dependencies.admit()===true);
   sessionNeed(Object.keys(sessionResourceMethods).every(k=>DirectResources.prototype[k]===sessionResourceMethods[k]));
   const now=record.dependencies.now();sessionNeed(Number.isFinite(now)&&now>=record.lastNow&&now<record.monotonicEnd);record.lastNow=now;
+  const epoch=record.dependencies.epoch();sessionNeed(Number.isFinite(epoch)&&epoch<record.deadlineEpoch);
   for(const [key,value] of Object.entries({runId:record.run,...record.controllerRefs})){const d=Object.getOwnPropertyDescriptor(record.controller,key);sessionNeed(d&&'value'in d&&d.value===value);}
   if(record.argumentFile){sessionNeed(sessionMethod(record.argumentFile,'close')===record.argumentClose);
     const a=sessionData(record.argumentFile,['file','encoding','close']);sessionNeed(a.file===record.argumentPath&&a.encoding===record.encoding);}
@@ -69,6 +71,25 @@ async function prepareNativeSessionSource(record){await prepareSessionSource(rec
 export function __privacySessionLaunchBinding(options){return sessionLaunchBinding(options,sessionLaunchProofs);}
 /** Fixed transport operations, not a phase supplied by DATA. Production consults ONLY its private source map. */
 export function __privacySessionChildSource(options){return sessionChildSource(options,sessionLaunchProofs);}
+/** Production-only parent lookup. No caller epoch, phase, selector, clock, or FAKE closure is admitted. */
+export function __privacySessionSetupParent(options,...extra){
+  sessionNeed(extra.length===0);
+  const e=sessionData(options,['controller','jvmCapability','launchProof','run','operation','deadlineEpoch','state','startNode','changed','incident']);
+  const r=sessionLaunchProofs.get(e.launchProof);sessionNeed(r&&r.controller===e.controller&&r.jvmCapability===e.jvmCapability&&r.run===e.run&&r.operation===e.operation&&r.deadlineEpoch===e.deadlineEpoch);
+  return sessionSetupParent(r,{state:e.state,startNode:e.startNode,changed:e.changed,incident:e.incident});
+}
+function sessionSetupParent(record,options,privateDeps={}){
+  sessionPrepared(record);sessionNeed(!record.setupParent);const o=sessionData(options,['state','startNode','changed','incident']);
+  sessionNeed(['startNode','changed','incident'].every(k=>typeof o[k]==='function'&&!types.isProxy(o[k])));
+  const state=sessionData(o.state,['cancelled','accepting','revision','pending']);sessionNeed(state.cancelled===false&&state.accepting===true&&state.revision===0&&Array.isArray(state.pending)&&!types.isProxy(state.pending)&&state.pending.length===0);
+  sessionNeed(privateDeps&&typeof privateDeps==='object'&&!types.isProxy(privateDeps)&&[Object.prototype,null].includes(Object.getPrototypeOf(privateDeps)));
+  const keys=Reflect.ownKeys(privateDeps);sessionNeed(keys.every(k=>['signals','setTimeout','clearTimeout'].includes(k)));const deps=sessionData(privateDeps,keys);
+  const parent=createPrivacySetupParent({controller:record.controller,capability:record.jvmCapability,argumentFile:Object.freeze({close:()=>sessionCloseArguments(record)}),state:o.state,
+    startNode:o.startNode,changed:o.changed,incident:o.incident,selector:sessionSelector,nodeObservation:__privacySessionNodeObserved},deps,record);
+  record.setupParent=parent;return parent;
+}
+function sessionCloseArguments(record){return record.argumentClosing??=(async()=>{sessionNeed(record.argumentClose&&!record.argumentBorrowed);
+  await Reflect.apply(record.argumentClose,record.argumentFile,[]);record.argumentClosed=true;})();}
 function sessionChildSource(options,proofs){
   let r;try{const e=sessionData(options,['controller','launchProof','jvmCapability','run','operation','deadlineEpoch']);r=proofs.get(e.launchProof);
     sessionNeed(r&&r.controller===e.controller&&r.jvmCapability===e.jvmCapability&&r.run===e.run&&r.operation===e.operation&&r.deadlineEpoch===e.deadlineEpoch);
@@ -142,13 +163,14 @@ export function __runPrivacyBrowserUserSession(javaHome,dependencies){
   const d=sessionData(dependencies,Object.keys(nativeSessionSource)),proofs=new WeakMap(); // Per-FAKE-invocation lookup, unreachable from production.
   const prepare=async record=>{await prepareSessionSource(record,fakeSessionArgumentOwners);const proof=Object.freeze({});proofs.set(proof,record);record.launchProof=proof;return proof;};
   return sessionSourceBranch(javaHome,{...d,usePrepared:scope=>d.usePrepared(Object.freeze({...scope,lookup:options=>sessionLaunchBinding(options,proofs),childSource:options=>sessionChildSource(options,proofs),
-    launchJvm:(create,install,...extra)=>{sessionNeed(extra.length===0);return sessionLaunchJvm(proofs.get(scope.launchProof),create,install);}}))},prepare,fakeSessionRetainedSources);
+    launchJvm:(create,install,...extra)=>{sessionNeed(extra.length===0);return sessionLaunchJvm(proofs.get(scope.launchProof),create,install);},
+    setupParent:(options,privateDeps,...extra)=>{sessionNeed(extra.length===0);return sessionSetupParent(proofs.get(scope.launchProof),options,privateDeps);}}))},prepare,fakeSessionRetainedSources);
 }
 async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources){
   sessionNeed(typeof javaHome==='string'&&path.isAbsolute(javaHome)&&Object.values(dependencies).every(f=>typeof f==='function'&&!types.isProxy(f)));
   await dependencies.validate(javaHome); // Native checkpoint rejects HERE, before directory/FD/argfile/Node/JVM creators.
   const epoch=dependencies.epoch(),now=dependencies.now();sessionNeed(Number.isSafeInteger(epoch)&&epoch>0&&epoch<=Number.MAX_SAFE_INTEGER-600000&&Number.isFinite(now));
-  const run=new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),r={dependencies,javaHome,run,operation:randomUUID(),deadlineEpoch:epoch+600000,monotonicEnd:now+600000,lastNow:now,
+  const run=new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),r={dependencies,javaHome,run,operation:randomUUID(),startedAt:epoch,deadlineEpoch:epoch+600000,monotonicEnd:now+600000,lastNow:now,
     directory:path.join(root,'reports','privacy-browser',run),invalid:false,closing:false,preparePending:false,argumentPending:false};
   retainedSources.add(r);try{
     sessionNeed(process.version==='v24.14.1');await dependencies.directory(r.directory);sessionNeed(dependencies.admit()===true);
@@ -161,7 +183,7 @@ async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources
   }catch{r.invalid=true;throw sessionFailure();}
   finally{
     r.closing=true;let uncertain=r.preparePending||r.argumentPending;
-    const tasks=[];if(r.argumentFile&&!r.argumentBorrowed){if(r.argumentClose)tasks.push(Promise.resolve().then(()=>Reflect.apply(r.argumentClose,r.argumentFile,[])));else uncertain=true;}
+    const tasks=[];if(r.argumentFile&&!r.argumentBorrowed){if(r.argumentClose)tasks.push(sessionCloseArguments(r));else uncertain=true;}
     if(r.controller)try{for(const capability of DirectResources.prototype.capabilities.call(r.controller))if(!r.initialCapabilities?.has(capability)){
       if(capability===r.nodeCapability&&r.transport?.retained&&!r.transport.disposed){uncertain=true;continue;} // Child owns this lifetime; Root cannot close through pending readers/UNKNOWN.
       tasks.push(DirectResources.prototype.dispose.call(r.controller,capability));}}catch{uncertain=true;}
@@ -201,15 +223,18 @@ export const businessNativeSelections = Object.freeze({
 });
 /** Private privacy parent supervision seam. Production and focal tests use this same algorithm;
  * injected clocks/signals/root factories are test adapters, never CLI or ownership proof. */
-export function __createPrivacySetupParent({ controller, capability, argumentFile, state, startNode, changed, incident, selector='privacy-browser-auth-mail', nodeObservation = outcome => outcome?.controlPassed===true }, privateDeps = {}) {
-  if(!['privacy-browser-auth-mail','privacy-browser-build-register-control','privacy-browser-public-auth-mail','privacy-browser-admin-auth-mail'].includes(selector))throw new Error('PRIVACY_SETUP_SELECTOR_REJECTED');
-  const boundNodeDeadline=['privacy-browser-public-auth-mail','privacy-browser-admin-auth-mail'].includes(selector);
-  const clock = privateDeps.now ?? Date.now, signals = privateDeps.signals ?? process;
-  const monotonic = privateDeps.monotonicNow ?? (() => performance.now());
+export function __createPrivacySetupParent(options,privateDeps={}) {
+  if(!['privacy-browser-auth-mail','privacy-browser-build-register-control','privacy-browser-public-auth-mail','privacy-browser-admin-auth-mail'].includes(options.selector??'privacy-browser-auth-mail'))throw new Error('PRIVACY_SETUP_SELECTOR_REJECTED');
+  return createPrivacySetupParent(options,privateDeps);
+}
+function createPrivacySetupParent({ controller, capability, argumentFile, state, startNode, changed, incident, selector='privacy-browser-auth-mail', nodeObservation = outcome => outcome?.controlPassed===true }, privateDeps = {},sessionRecord) {
+  const boundNodeDeadline=!!sessionRecord||['privacy-browser-public-auth-mail','privacy-browser-admin-auth-mail'].includes(selector);
+  const clock = sessionRecord?sessionRecord.dependencies.epoch:privateDeps.now ?? Date.now, signals = privateDeps.signals ?? process;
+  const monotonic = sessionRecord?sessionRecord.dependencies.now:privateDeps.monotonicNow ?? (() => performance.now());
   const schedule = privateDeps.setTimeout ?? setTimeout, unschedule = privateDeps.clearTimeout ?? clearTimeout;
-  const startedAt = clock(), deadlineAt = startedAt + businessNativeSelections[selector].deadlineMs;
-  const monotonicEnd = monotonic() + businessNativeSelections[selector].deadlineMs;
-  let node = null, jvm = null, attempted = false, sealed = false, failed = false, exited = false, closed = false, expired = false;
+  const startedAt = sessionRecord?sessionRecord.startedAt:clock(), deadlineAt = sessionRecord?sessionRecord.deadlineEpoch:startedAt + businessNativeSelections[selector].deadlineMs;
+  const monotonicEnd = sessionRecord?sessionRecord.monotonicEnd:monotonic() + businessNativeSelections[selector].deadlineMs;
+  let node = null, nodeAttempted=false, jvm = null, attempted = false, sealed = false, failed = false, exited = false, closed = false, expired = false;
   let nodeClose, jvmStop, argumentsClose, rootsDisposal, disarmed = false;
   let terminal;
   const terminated = new Promise(resolve => { terminal = resolve; });
@@ -220,7 +245,7 @@ export function __createPrivacySetupParent({ controller, capability, argumentFil
   const stopKnown = () => {
     // No await of one closer may prevent admission of another independent closer.
     if (node && !nodeClose) nodeClose = safeCall(() => node.close());
-    if (attempted && !jvmStop) jvmStop = safeCall(() => controller.stop(capability));
+    if (attempted && !jvmStop) jvmStop = safeCall(() => sessionRecord?sessionResourceMethods.stop.call(controller,capability):controller.stop(capability));
   };
   const reject = () => {
     if (!sealed) { sealed = true; failed = true; changed('rejected'); incident('rejected'); }
@@ -236,6 +261,7 @@ export function __createPrivacySetupParent({ controller, capability, argumentFil
   signals.on('SIGINT', cancel); signals.on('SIGTERM', cancel);
   const gate = () => {
     if (!sealed && (clock() >= deadlineAt || boundNodeDeadline&&monotonic()>=monotonicEnd)) expire();
+    if(sessionRecord&&!sealed)try{sessionCurrent(sessionRecord);}catch{reject();}
     if (sealed || state.cancelled) { reject(); throw new Error('PRIVACY_SETUP_ADMISSION_SEALED'); }
   };
   const closeArguments = () => argumentsClose ??= safeCall(() => argumentFile.close());
@@ -252,16 +278,17 @@ export function __createPrivacySetupParent({ controller, capability, argumentFil
     // Start safe sibling/argfile closure even while the JVM prefix is physically UNKNOWN.
     const nodeDisposal = safeCall(async () => {
       if (node) { await node.done; await node.dispose(); }
+      else if(sessionRecord&&nodeAttempted)await uncertain(); // Creator invoked without original return: never infer no Node from null.
     });
-    const jvmDisposal = safeCall(async () => { await awaitJvmTerminal(); await controller.dispose(capability); });
+    const jvmDisposal = safeCall(async () => { await awaitJvmTerminal();if(sessionRecord)await sessionResourceMethods.dispose.call(controller,capability);else await controller.dispose(capability); });
     const results = await Promise.all([nodeDisposal, jvmDisposal, closeArguments()]);
     if (results.some(value => value?.failed)) return uncertain();
   })();
-  return Object.freeze({ startedAt, deadlineAt, reject, gate,
+  return Object.freeze({ startedAt, deadlineAt, ...(sessionRecord?{monotonicEnd}:{}), reject, gate,
     get failed() { return failed; },
     get timedOut() { return expired; },
     async prepareNode() {
-      gate(); node = boundNodeDeadline?startNode(deadlineAt):startNode();
+      gate(); nodeAttempted=true;node = boundNodeDeadline?startNode(deadlineAt):startNode();
       // Observe rejection from creation onward, not only after the JVM/stdin already exist.
       void node.done.then(outcome => { if (!nodeObservation(outcome)) reject(); }, reject);
       if (sealed) stopKnown();
@@ -270,14 +297,16 @@ export function __createPrivacySetupParent({ controller, capability, argumentFil
     async launchJvm(create, install) {
       gate(); attempted = true;
       try {
-        const launched = await controller.launch(capability, binding => { gate(); return create(binding); }, (child, acknowledge) => {
+        const installOriginal = (child, acknowledge) => {
           jvm = child; // FIRST local reference, before reader installation or an output-triggered rejection.
           child.once('exit', () => { exited = true; if (closed) terminal(); });
           child.once('close', () => { closed = true; if (exited) terminal(); });
           child.on('error', reject); // Keep the error observer while this exact root remains supervised.
           install(child, acknowledge);
           if (sealed) stopKnown();
-        });
+        };
+        const launched = sessionRecord?await sessionLaunchJvm(sessionRecord,(executable,argv,binding)=>{gate();return create(binding,executable,argv);},installOriginal)
+          :await controller.launch(capability,binding=>{gate();return create(binding);},installOriginal);
         void launched.done.catch(reject);
         gate(); return launched;
       } catch { reject(); throw new Error('PRIVACY_SETUP_JVM_LAUNCH_FAILED'); }
@@ -296,6 +325,8 @@ export function __createPrivacySetupParent({ controller, capability, argumentFil
       const disposal = disposeRoots();
       await awaitJvmTerminal();
       await disposal;
+      // Checkpoint only: SESSION must not inherit B2 persistence/eligibility without its own source/last-cut integration.
+      if(sessionRecord){disarm();throw new Error('PRIVACY_SESSION_ROOT_FINALIZER_NOT_CONNECTED');}
       return finalizeRun({ ...options, originalExitCode: failed ? options.originalExitCode || 1 : options.originalExitCode,
         persist: value => {
           if (failed) { value.passed = false; value.controlPassed = false; value.expectedIncomplete = false; value.result = 'INCOMPLETO'; }
@@ -373,6 +404,23 @@ export async function __finalizePrivacyPublicEvidence(options,finalize=finalizeR
   project(options.manifest); // After cancellation/report failures, BEFORE the caller's revocation-only reconciliation.
   return code;
 }
+// PF05 closed aggregate DATA only. These predicates do not mint source authority or activate the Root route.
+const sessionJavaFields=('schema selector tests failed skipped complete resourcesClosed captureSafe cancelled stage expectedStatus observedStatus failureCode failureLine failureCategory failureType failureBean cases passed scope caseId controlPassed result c3 sessionSequenceObserved privacySession').split(' ');
+const sessionNestedFields=['schema','scope','caseId','stage','result','c3','passed','controlPassed','sessionSequenceObserved','peerEof','brokerClosed','backendClosed','registrySixKindsObserved','helperHttp'];
+function sessionNodeOutcome(value){const o=sessionData(value,['passed','controlPassed','privacyVerified','c3','transportVerified','sessionSequenceObserved','exit','summary']);
+  const exit=sessionData(o.exit,['code','signal']),node=privacySessionEnd(o.summary);
+  sessionNeed(o.passed===false&&o.controlPassed===false&&o.privacyVerified===false&&o.c3==='INCOMPLETE'&&o.transportVerified===true&&o.sessionSequenceObserved===true
+    &&exit.code===0&&exit.signal===null&&node.code==='OK'&&node.sessionSequenceObserved&&node.sequenceObserved&&node.captureComplete&&node.originalsVerified&&node.fdClosed
+    &&node.counts?.functional===6&&node.counts.assertions===4&&node.helperJavaHttp===null);return node;
+}
+export function __privacySessionNodeObserved(value,...extra){try{sessionNeed(extra.length===0);sessionNodeOutcome(value);return true;}catch{return false;}}
+export function __privacySessionSequenceCandidate(value,...extra){try{sessionNeed(extra.length===0);const o=sessionData(value,['summary','setupOutcome','exit','brokerReady','stdinFinished','stdinClosed']);
+  const summary=sessionData(o.summary,sessionJavaFields),exit=sessionData(o.exit,['code','signal']);summary.privacySession=sessionData(summary.privacySession,sessionNestedFields);summary.cases=sessionData(summary.cases,['PF05']);sessionNodeOutcome(o.setupOutcome);
+  return !!(summaryShape(summary,sessionSelector)&&summary.tests===1&&summary.failed===0&&summary.skipped===0&&summary.complete&&summary.resourcesClosed&&summary.captureSafe&&!summary.cancelled
+    &&summary.failureCode==='NONE'&&summary.cases.PF05==='PASS'&&summary.sessionSequenceObserved&&summary.privacySession.sessionSequenceObserved&&summary.privacySession.helperHttp===4
+    &&['peerEof','brokerClosed','backendClosed','registrySixKindsObserved'].every(k=>summary.privacySession[k]===true)&&exit.code===0&&exit.signal===null
+    &&o.brokerReady===true&&o.stdinFinished===true&&o.stdinClosed===true);
+}catch{return false;}}
 // PF04 observations are supplied by the retained adapter/Java original readers, never caller JSON authority.
 const adminJavaFields=('schema selector tests failed skipped complete resourcesClosed captureSafe cancelled stage expectedStatus observedStatus failureCode failureLine failureCategory failureType failureBean cases passed scope caseId controlPassed result c3 adminSequenceObserved privacyAdmin').split(' ');
 const adminNestedFields=['schema','scope','caseId','stage','result','c3','passed','controlPassed','adminSequenceObserved','peerEof','brokerClosed','backendClosed','registrySixKindsObserved','helperHttp'];
@@ -431,18 +479,22 @@ function adminData(value,keys) {
   const copy=Object.create(null);for(const key of keys){const d=Object.getOwnPropertyDescriptor(value,key);if(!d||!('value'in d))throw new Error('PRIVACY_ADMIN_RUNTIME_DATA');copy[key]=d.value;}return copy;
 }
 export function summaryShape(value, selector) {
-  const adminFlow=selector==='privacy-browser-admin-auth-mail',publicFlow=selector==='privacy-browser-public-auth-mail',build=selector==='privacy-browser-build-register-control',setup = selector === 'privacy-browser-auth-mail'||build, privacy = selector === 'privacy-browser-ready-control';
+  if(typeof selector!=='string')return false;
+  const sessionFlow=selector===sessionSelector,adminFlow=selector==='privacy-browser-admin-auth-mail',publicFlow=selector==='privacy-browser-public-auth-mail',build=selector==='privacy-browser-build-register-control',setup = selector === 'privacy-browser-auth-mail'||build, privacy = selector === 'privacy-browser-ready-control';
   const fields = ('schema selector tests failed skipped complete resourcesClosed captureSafe cancelled stage expectedStatus observedStatus failureCode failureLine failureCategory failureType failureBean cases passed'
-    + (adminFlow ? ' scope caseId controlPassed result c3 adminSequenceObserved privacyAdmin' : publicFlow ? ' scope caseId controlPassed result c3 publicSequenceObserved privacyPublic' : build ? ' scope controlPassed result c3 javaInfrastructureObserved bootstrapStage privacyBuild' : setup ? ' scope controlPassed expectedIncomplete bootstrapStage privacySetup' : privacy ? ' scope privacyReady' : '')).split(' ').sort().join();
+    + (sessionFlow ? ' scope caseId controlPassed result c3 sessionSequenceObserved privacySession' : adminFlow ? ' scope caseId controlPassed result c3 adminSequenceObserved privacyAdmin' : publicFlow ? ' scope caseId controlPassed result c3 publicSequenceObserved privacyPublic' : build ? ' scope controlPassed result c3 javaInfrastructureObserved bootstrapStage privacyBuild' : setup ? ' scope controlPassed expectedIncomplete bootstrapStage privacySetup' : privacy ? ' scope privacyReady' : '')).split(' ').sort().join();
+  if(sessionFlow)try{value=sessionData(value,sessionJavaFields);value.privacySession=sessionData(value.privacySession,sessionNestedFields);value.cases=sessionData(value.cases,['PF05']);
+    if(!['failureCode','failureType','failureBean'].every(key=>typeof value[key]==='string'))return false;
+  }catch{return false;}
   if(adminFlow)try{value=adminData(value,fields.split(','));value.privacyAdmin=adminData(value.privacyAdmin,['schema','scope','caseId','stage','result','c3','passed','controlPassed','adminSequenceObserved','peerEof','brokerClosed','backendClosed','registrySixKindsObserved','helperHttp']);
     value.cases=adminData(value.cases,['PF04']);if(!['failureCode','failureType','failureBean'].every(key=>typeof value[key]==='string'))return false;
   }catch{return false;}
   const stages = ['ADMISSION', 'MYSQL_FACTORY', 'MYSQL_START', 'SQL_IDENTITY', 'SMTP', 'SPRING_INITIALIZER', 'SPRING_START', 'READY', 'HTTP', 'ASSERTION'];
-  const ids = businessNativeSelections[selector]?.ids;
+  const ids = (sessionFlow?sessionSelection:businessNativeSelections[selector])?.ids;
   return !!ids && value && Object.keys(value).sort().join() === fields && value.schema === 1 && value.selector === selector
     && ['tests', 'failed', 'skipped'].every(key => Number.isInteger(value[key]) && value[key] >= 0 && value[key] <= 64)
     && ['complete', 'resourcesClosed', 'captureSafe', 'cancelled', 'passed'].every(key => typeof value[key] === 'boolean')
-    && (adminFlow ? value.stage==='ADMIN_AUTH_MAIL' : publicFlow ? value.stage==='PUBLIC_AUTH_MAIL' : setup ? value.stage === 'FLOW_NOT_IMPLEMENTED' && stages.includes(value.bootstrapStage) : stages.includes(value.stage))
+    && (sessionFlow ? value.stage==='USER_SESSION' : adminFlow ? value.stage==='ADMIN_AUTH_MAIL' : publicFlow ? value.stage==='PUBLIC_AUTH_MAIL' : setup ? value.stage === 'FLOW_NOT_IMPLEMENTED' && stages.includes(value.bootstrapStage) : stages.includes(value.stage))
     && ['expectedStatus', 'observedStatus'].every(key => value[key] === 0 || Number.isInteger(value[key]) && value[key] >= 100 && value[key] <= 599)
     && /^(NONE|UNCLASSIFIED|UNRESOLVED_PLACEHOLDER|MISSING_(?:DataSourceProperties|JpaProperties|EntityManagerFactory|JavaMailSender|Clock)|BUSINESS_ASSERTION_FAILED|LOGBACK_INSTALL_INCOMPLETE|BUSINESS_BOOTSTRAP_CAPTURE_INCOMPLETE|BUSINESS_SPRING_ADMISSION_REJECTED|BUSINESS_BEAN_ADMISSION_REJECTED|CRM_SCHEMA_[A-Za-z0-9_.-]{1,120})$/.test(value.failureCode)
     && ['NONE', 'BeanCreationException', 'NoSuchBeanDefinitionException', 'UnsatisfiedDependencyException', 'BeanDefinitionOverrideException', 'ConfigurationPropertiesBindException', 'BindException', 'IllegalStateException', 'IllegalArgumentException', 'PersistenceException', 'AnnotationException', 'MappingException', 'SchemaManagementException', 'FlywayException', 'SQLException', 'ClassNotFoundException'].includes(value.failureType)
@@ -450,6 +502,10 @@ export function summaryShape(value, selector) {
     && Number.isInteger(value.failureLine) && value.failureLine >= 0 && value.failureLine <= 10000
     && Number.isInteger(value.failureCategory) && value.failureCategory >= 0 && value.failureCategory <= 3
     && value.cases && Object.keys(value.cases).join() === ids.join() && Object.values(value.cases).every(status => ['PASS', 'FAIL', 'MISSING'].includes(status))
+    && (!sessionFlow || value.scope==='OWNED_USER_SESSION_PARTIAL'&&value.caseId==='SESSION'&&value.passed===false&&value.controlPassed===false&&value.result==='INCOMPLETE_PRIVACY'&&value.c3==='INCOMPLETE'
+      &&typeof value.sessionSequenceObserved==='boolean'&&['schema','scope','caseId','stage','result','c3','passed','controlPassed','sessionSequenceObserved'].every(key=>value.privacySession[key]===value[key])
+      &&['peerEof','brokerClosed','backendClosed','registrySixKindsObserved'].every(key=>typeof value.privacySession[key]==='boolean')
+      &&Number.isSafeInteger(value.privacySession.helperHttp)&&value.privacySession.helperHttp>=0&&value.privacySession.helperHttp<=2147483647)
     && (!adminFlow || value.scope==='OWNED_ADMIN_AUTH_MAIL_PARTIAL'&&value.caseId==='AUTH_MAIL'&&value.passed===false&&value.controlPassed===false&&value.result==='INCOMPLETE_PRIVACY'&&value.c3==='INCOMPLETE'
       &&typeof value.adminSequenceObserved==='boolean'&&['schema','scope','caseId','stage','result','c3','passed','controlPassed','adminSequenceObserved'].every(key=>value.privacyAdmin[key]===value[key])
       &&['peerEof','brokerClosed','backendClosed','registrySixKindsObserved'].every(key=>typeof value.privacyAdmin[key]==='boolean')
