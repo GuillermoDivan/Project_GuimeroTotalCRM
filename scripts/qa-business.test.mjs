@@ -13,7 +13,7 @@ import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __p
   runPrivacyBrowserPublicAuthMail, __privacyPublicNodeObserved, __privacyPublicSequenceCandidate, __privacyPublicSequenceEligible, __reconcilePrivacyPublicSequence, __privacyPublicResult,
   __finalizePrivacyPublicEvidence, runPrivacyBrowserAdminAuthMail, __privacyAdminNodeObserved, __privacyAdminSequenceCandidate,
   __privacyAdminSequenceEligible, __reconcilePrivacyAdminSequence, __privacyAdminResult, __privacyAdminRuntimeBootstrap,
-  runPrivacyBrowserUserSession,__runPrivacyBrowserUserSession,__privacySessionLaunchBinding,__privacySessionClosedBinding,__privacySessionChildSource,__privacySessionSetupParent,__privacySessionNodeObserved,__privacySessionSequenceCandidate,__runPrivacySessionSourceContext } from './qa-business-runtime.mjs';
+  runPrivacyBrowserUserSession,__runPrivacyBrowserUserSession,__privacySessionLaunchBinding,__privacySessionClosedBinding,__privacySessionJvmObservation,__privacySessionChildSource,__privacySessionSetupParent,__privacySessionNodeObserved,__privacySessionSequenceCandidate,__runPrivacySessionSourceContext } from './qa-business-runtime.mjs';
 import { DirectResources } from './qa-process-effects.mjs';
 import { cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
@@ -1034,7 +1034,7 @@ test('SESSION source wall expiry rejects lookup and parent before new effects ev
     state.epoch=1000000;assert.throws(()=>lookup());});await assert.rejects(f.run());assert.equal(f.state.argumentCloses,1);assert.ok(f.state.files.every(fd=>fd.closed));
 });
 // Parent integration model: original DR/source/tracker algorithms, but all actors, FD, clocks and outcomes are FAKE.
-async function sessionParentModel({scope,state}){
+async function sessionParentModel({scope,state},config={}){
   const source=scope.childSource(productionSessionOptions(scope)),node=new EventEmitter(),jvm=new EventEmitter(),terminal=parentDeferred(),signals=new EventEmitter(),timers=[],cancellation=cancellationState(),counts={nodeStop:0,nodeDispose:0};
   node.pid=31001;jvm.pid=31002;let nodeAck,jvmAck,nodeLaunch;
   const line=(b,child,phase)=>`CRM_QA_CONTROL run=${scope.run} resource=${b.CRM_QA_CONTROL_RESOURCE} controlHash=${b.CRM_QA_CONTROL_HASH} receiver=${child.pid} phase=${phase}`;
@@ -1042,7 +1042,8 @@ async function sessionParentModel({scope,state}){
     assert.equal(deadline,scope.deadlineEpoch);const ready=(async()=>{source.retainNode();nodeLaunch=await source.launchNode(()=>node,(child,ack)=>{assert.equal(child,node);nodeAck=ack;});
       assert.equal(nodeAck(line(source.nodeBinding,node,'BOUND')),true);return source.bootstrap({schema:1,run:scope.run,operation:scope.operation,nodeResource:source.nodeBinding.CRM_QA_CONTROL_RESOURCE,
         jvmResource:source.jvmBinding.CRM_QA_CONTROL_RESOURCE,caseId:'SESSION',stage:'USER_SESSION',nonce:'Q'.repeat(43),origin:'http://127.0.0.1:45123',deadlineEpoch:deadline});})();
-    return {ready,done:terminal.promise,close:async()=>{counts.nodeStop++;await scope.controller.stop(source.nodeCapability);return terminal.promise;},dispose:async()=>{counts.nodeDispose++;await source.disposeNode();}};
+    return {ready,done:terminal.promise,handoffPeer:(value,cap)=>{const peer=source.peer(value,cap);config.handoffEntered?.();if(config.handoffThrow)throw new Error('PRIVATE_SOURCE');return (config.peerWait?.promise??Promise.resolve()).then(()=>{if(config.handoffReject)throw new Error('PRIVATE_SOURCE');return peer;});},
+      close:async()=>{counts.nodeStop++;await scope.controller.stop(source.nodeCapability);return terminal.promise;},dispose:async()=>{counts.nodeDispose++;await source.disposeNode();}};
   }}),sessionParentDependencies(signals,timers));
   return {source,node,jvm,parent,signals,timers,cancellation,counts,line,terminal,
     launch:()=>parent.launchJvm((binding,executable,argv)=>{assert.equal(executable,source.executable);assert.deepEqual(argv,['@'+source.argumentFile.file]);assert.equal(binding.CRM_QA_CONTROL_RESOURCE,source.jvmBinding.CRM_QA_CONTROL_RESOURCE);return jvm;},(child,ack)=>{assert.equal(child,jvm);jvmAck=ack;}),
@@ -1186,4 +1187,85 @@ test('SESSION terminal proof denies original argfile PID or deadline drift after
     if(mode==='argfile')input.state.argument.file+='-foreign';if(mode==='pid')m.jvm.pid=99999;if(mode==='deadline')input.state.now=600100;
     assert.throws(()=>input.scope.closedBinding());input.state.argument.file=file;m.jvm.pid=pid;input.state.now=now;assert.throws(()=>input.scope.closedBinding());await m.parent.rollback();denied=true;
   });await assert.rejects(f.run());assert.equal(denied,true);assert.equal(f.state.argumentCloses,1);assert.ok(f.state.files.every(fd=>fd.closed));}
+});
+// Only the Node test runner is physical. JVM/streams/stdin/Node/FD/SDK are explicit EventEmitter/memory models.
+async function sessionJvmObserverFixture(config={}){
+  const entered=parentDeferred(),release=parentDeferred(),writeEntered=parentDeferred(),peerEntered=parentDeferred(),state={creates:0,frame:null,callback:null};let m,scope,observer;
+  const f=sessionSourceFixture(async input=>{scope=input.scope;m=await sessionParentModel(input,{...config,handoffEntered:()=>peerEntered.resolve()});
+    m.jvm.stdout=new EventEmitter();m.jvm.stderr=new EventEmitter();m.jvm.stdin=new EventEmitter();m.jvm.stdin.end=function(bytes,callback){state.bootAt=f.state.now;state.timeline?.push('BOOT');state.frame=Buffer.from(bytes);state.callback=callback;writeEntered.resolve();if(!config.writePending){callback(config.slowFenceMs&&state.bootAt>=state.authDeadline?new Error('PRIVATE_SOURCE'):undefined);this.emit('finish');this.emit('close');}return this;};
+    const prepared=await m.parent.prepareNode();state.bootstrap=prepared.bootstrap;
+    state.observerStarted=true;observer=scope.observeJvm((binding,executable,argv)=>{state.creates++;state.createdAt=f.state.now;state.authDeadline=state.createdAt+5000;state.timeline?.push('CREATOR');assert.equal(executable,m.source.executable);assert.deepEqual(argv,['@'+m.source.argumentFile.file]);assert.equal(binding.CRM_QA_CONTROL_RESOURCE,m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE);if(config.spawnThrow)throw new Error('PRIVATE_SOURCE');if(config.rejectAtCreator)f.state.allowed=false;return m.jvm;});
+    entered.resolve();await release.promise;return 'FAKE_JVM_OBSERVER_ONLY';
+  });let context;if(config.slowFenceMs){context=await sessionContextFixture();state.timeline=[];const sdk=context.operations.sdk;context.operations.sdk=async c=>{if(state.observerStarted)state.timeline.push('FULL_FENCE');f.state.now+=config.slowFenceMs;f.state.epoch+=config.slowFenceMs;return sdk(c);};}
+  const work=context?context.run(c=>c.prepare(f.dependencies)):f.run();void work.catch(()=>{});await entered.promise;
+  const emit=(value)=>m.jvm.stdout.emit('data',Buffer.from(value+'\n'));
+  const control=(phase,pid=m.jvm.pid)=>emit(`CRM_QA_CONTROL run=${scope.run} resource=${m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE} controlHash=${m.source.jvmBinding.CRM_QA_CONTROL_HASH} receiver=${pid} phase=${phase}`);
+  const peer=delta=>{const p={run:scope.run,operation:scope.operation,resource:m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE,port:45124,session:'33333333-3333-4333-8333-333333333333',...delta};return `CRM_QA_BUSINESS_BROKER run=${p.run} operation=${p.operation} resource=${p.resource} port=${p.port} session=${p.session}`;};
+  const finish=(summary=sessionJavaSummary(),flags={})=>{if(!flags.noControl)control('CLOSED');if(!flags.noSummary)emit('CRM_QA_BUSINESS_END '+JSON.stringify(summary));
+    if(!flags.noStdoutEnd)m.jvm.stdout.emit('end');if(!flags.noStderrEnd)m.jvm.stderr.emit('end');if(!flags.noStdoutClose)m.jvm.stdout.emit('close');if(!flags.noStderrClose)m.jvm.stderr.emit('close');
+    if(!flags.noExit)m.jvm.emit('exit',0,null);if(!flags.noClose)m.jvm.emit('close',0,null);if(config.writePending){if(!flags.noStdinFinish)m.jvm.stdin.emit('finish');if(!flags.noStdinClose)m.jvm.stdin.emit('close');}else if(!state.frame)m.jvm.stdin.emit('close');
+  };
+  return {f,m,scope,observer,state,work,emit,control,peer,finish,peerEntered,writeEntered,
+    async boot(){await observer.ready;control('BOUND');},
+    async handoff(delta){emit(peer(delta));await peerEntered.promise;await parentTurn();},
+    async cleanup(){const data=await observer.done;await m.finishNode(data.jvmTransportVerified);await m.parent.rollback();release.resolve();await work.catch(()=>{});},
+    releaseUnknown:()=>{release.resolve();},
+  };
+}
+test('SESSION JVM observer fixed private creator and lookup cannot consume FAKE proof or metadata as production authority',async()=>{
+  const f=await sessionJvmObserverFixture();await f.boot();await f.handoff();f.finish();const value=await f.observer.done;
+  assert.equal(value.jvmTransportVerified,true);assert.equal(value.rootAcceptance,false);assert.equal(value.passed,false);assert.ok(Object.isFrozen(value)&&Object.isFrozen(value.summary)&&Object.isFrozen(value.terminals));
+  assert.throws(()=>__privacySessionJvmObservation(productionSessionOptions(f.scope)));assert.throws(()=>__privacySessionJvmObservation({...productionSessionOptions(f.scope),launchProof:{...f.scope.launchProof}}));
+  const expected=Buffer.from(JSON.stringify(f.state.bootstrap));assert.equal(f.state.frame.readUInt32BE(0),expected.length);assert.ok(f.state.frame.subarray(4).equals(expected));assert.equal(f.state.creates,1);await f.cleanup();
+});
+test('SESSION JVM observer joins six independent originals and does not dispose JVM on process exit close alone',async()=>{
+  for(const flag of ['noExit','noClose','noStdoutEnd','noStderrEnd','noStdoutClose','noStderrClose']){const f=await sessionJvmObserverFixture();await f.boot();await f.handoff();let done=false;void f.observer.done.then(()=>{done=true;});f.finish(sessionJavaSummary(),{[flag]:true});await parentTurn();assert.equal(done,false);
+    const row=f.scope.controller.summary().resources.find(r=>r.resourceId===f.m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE);assert.equal(row.disposed,false);
+    if(flag==='noExit')f.m.jvm.emit('exit',0,null);if(flag==='noClose')f.m.jvm.emit('close',0,null);if(flag==='noStdoutEnd')f.m.jvm.stdout.emit('end');if(flag==='noStderrEnd')f.m.jvm.stderr.emit('end');if(flag==='noStdoutClose')f.m.jvm.stdout.emit('close');if(flag==='noStderrClose')f.m.jvm.stderr.emit('close');
+    await f.observer.done;await f.cleanup();}
+});
+test('SESSION JVM observer captures split original lines and enforces ACK PID ordering peer scope and terminal PF05',async()=>{
+  const split=await sessionJvmObserverFixture();await split.observer.ready;const line=split.m.line(split.m.source.jvmBinding,split.m.jvm,'BOUND')+'\n';split.m.jvm.stdout.emit('data',Buffer.from(line.slice(0,17)));split.m.jvm.stdout.emit('data',Buffer.from(line.slice(17)));await split.handoff();split.finish();assert.equal((await split.observer.done).jvmTransportVerified,true);await split.cleanup();
+  for(const mode of ['pid','beforeBound','wrongOp','wrongResource','portAlias','badSession','duplicatePeer','PF04']){const f=await sessionJvmObserverFixture();await f.observer.ready;if(mode!=='beforeBound')f.control('BOUND',mode==='pid'?99999:f.m.jvm.pid);
+    if(['wrongOp','wrongResource','portAlias','badSession'].includes(mode))f.emit(f.peer(mode==='wrongOp'?{operation:'00000000-0000-4000-8000-000000000000'}:mode==='wrongResource'?{resource:f.m.source.nodeBinding.CRM_QA_CONTROL_RESOURCE}:mode==='badSession'?{session:'-'.repeat(36)}:{port:8080}));
+    else if(mode==='pid'||mode==='beforeBound')f.emit(f.peer());else{await f.handoff();if(mode==='duplicatePeer')f.emit(f.peer());}
+    f.finish(mode==='PF04'?adminJavaSummary():sessionJavaSummary(),{noSummary:mode!=='PF04',noControl:mode==='pid'||mode==='beforeBound'});assert.equal((await f.observer.done).jvmTransportVerified,false);await f.cleanup();}
+});
+test('SESSION JVM original stderr unknown trailing duplicate nonce invalid UTF8 and aggregate quota never become clean output',async()=>{
+  for(const mode of ['stderr','unknown','trailing','duplicate','nonce','utf8','quota']){const f=await sessionJvmObserverFixture();await f.boot();await f.handoff();
+    if(mode==='stderr')f.m.jvm.stderr.emit('data',Buffer.from('PRIVATE_SOURCE'));if(mode==='unknown')f.emit('PRIVATE_SOURCE');if(mode==='trailing')f.m.jvm.stdout.emit('data',Buffer.from('CRM_QA_BUSINESS_END '));if(mode==='nonce')f.emit('Q'.repeat(43));if(mode==='utf8')f.m.jvm.stdout.emit('data',Buffer.from([195,40]));if(mode==='quota')f.m.jvm.stdout.emit('data',Buffer.alloc(8388609,65));
+    if(mode==='duplicate'){f.control('CLOSED');f.emit('CRM_QA_BUSINESS_END '+JSON.stringify(sessionJavaSummary()));}
+    f.finish(sessionJavaSummary(),{noSummary:mode!=='duplicate',noControl:mode==='duplicate'});const value=await f.observer.done;assert.equal(value.jvmTransportVerified,false);assert.equal(JSON.stringify(value).includes('PRIVATE_SOURCE'),false);await f.cleanup();}
+});
+test('SESSION JVM handoff original promise remains retained after all terminals and source fault until its real settlement',async()=>{
+  for(const fault of [false,true]){const wait=parentDeferred(),f=await sessionJvmObserverFixture({peerWait:wait});await f.boot();await f.handoff();let done=false;void f.observer.done.then(()=>{done=true;});f.finish();if(fault)f.f.state.allowed=false;await parentTurn();assert.equal(done,false);assert.equal(f.observer.summary().peerPending,true);
+    wait.resolve();const value=await f.observer.done;assert.equal(value.jvmTransportVerified,!fault);await f.cleanup();}
+  const unknown=await sessionJvmObserverFixture({handoffThrow:true});await unknown.boot();unknown.emit(unknown.peer());await unknown.peerEntered.promise;unknown.finish();await unknown.m.finishNode(false);
+  let done=false,returned=false,rolledBack=false;void unknown.observer.done.then(()=>{done=true;});void unknown.m.parent.rollback().then(()=>{rolledBack=true;});unknown.releaseUnknown();void unknown.work.then(()=>{returned=true;},()=>{returned=true;});await parentTurn();await parentTurn();
+  assert.equal(done,false);assert.equal(returned,false);assert.equal(rolledBack,false);assert.equal(unknown.m.counts.nodeDispose,1);assert.equal(unknown.f.state.argumentCloses,1);assert.equal(unknown.scope.controller.summary().resources.find(r=>r.resourceId===unknown.m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE).disposed,false);
+});
+test('SESSION JVM stdin original callback finish and close are barriers independent of six process and reader terminals',async()=>{
+  for(const flag of ['callback','finish','close']){const f=await sessionJvmObserverFixture({writePending:true});await f.writeEntered.promise;f.control('BOUND');await f.handoff();let done=false;void f.observer.done.then(()=>{done=true;});if(flag!=='callback')f.state.callback();
+    f.finish(sessionJavaSummary(),{noStdinFinish:flag==='finish',noStdinClose:flag==='close'});await parentTurn();assert.equal(done,false);
+    if(flag==='callback')f.state.callback();if(flag==='finish')f.m.jvm.stdin.emit('finish');if(flag==='close')f.m.jvm.stdin.emit('close');await f.observer.done;await f.cleanup();}
+  const early=await sessionJvmObserverFixture({writePending:true});await early.writeEntered.promise;early.control('BOUND');early.finish(sessionJavaSummary(),{noSummary:true});let done=false;void early.observer.done.then(()=>{done=true;});early.f.state.allowed=false;await parentTurn();assert.equal(done,false);
+  early.state.callback();await assert.rejects(early.observer.ready);assert.equal((await early.observer.done).jvmTransportVerified,false);await early.cleanup();
+});
+test('SESSION JVM pending peer blocks JVM FD disposal while parent closes known argfile and child-owned Node independently',async()=>{
+  const wait=parentDeferred(),f=await sessionJvmObserverFixture({peerWait:wait});await f.boot();await f.handoff();f.finish();let closed=false;const rollback=f.m.parent.rollback().then(()=>{closed=true;});await f.m.finishNode(false);await parentTurn();await parentTurn();
+  assert.equal(closed,false);assert.equal(f.f.state.argumentCloses,1);assert.equal(f.m.counts.nodeDispose,1);assert.equal(f.scope.controller.summary().resources.find(r=>r.resourceId===f.m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE).disposed,false);
+  wait.resolve();await f.observer.done;await rollback;f.releaseUnknown();await f.work.catch(()=>{});assert.ok(f.f.state.files.every(fd=>fd.closed));
+});
+test('SESSION JVM late source PID or deadline faults revoke a prior transport projection and cannot revive it',async()=>{
+  for(const mode of ['source','pid','deadline']){const f=await sessionJvmObserverFixture();await f.boot();await f.handoff();f.finish();assert.equal((await f.observer.done).jvmTransportVerified,true);
+    if(mode==='source')f.f.state.allowed=false;if(mode==='pid')f.m.jvm.pid=99999;if(mode==='deadline')f.f.state.now=600100;
+    assert.equal(f.observer.result().jvmTransportVerified,false);f.f.state.allowed=true;f.m.jvm.pid=31002;f.f.state.now=100;assert.equal(f.observer.result().jvmTransportVerified,false);await f.cleanup();}
+});
+test('SESSION JVM AUTH window keeps slow full SDK fences before creator and after original BOOT with fast source revocation intact',async()=>{
+  const f=await sessionJvmObserverFixture({slowFenceMs:6001});let ready=true;try{await f.observer.ready;}catch{ready=false;}
+  if(ready){f.control('BOUND');await f.handoff();f.finish();}else{f.control('BOUND');f.finish(sessionJavaSummary(),{noSummary:true});}
+  const data=await f.observer.done,timeline=[...f.state.timeline],delta=f.state.bootAt-f.state.createdAt;await f.cleanup();
+  assert.equal(ready,true,'BOOT_AUTH_WINDOW_EXPIRED');assert.ok(delta<5000,'BOOT_LATER_THAN_ORIGINAL_AUTH_DEADLINE');assert.equal(f.state.authDeadline-f.state.createdAt,5000);
+  assert.equal(timeline[0],'FULL_FENCE');assert.deepEqual(timeline.slice(timeline.indexOf('CREATOR'),timeline.indexOf('BOOT')+1),['CREATOR','BOOT']);assert.ok(timeline.indexOf('FULL_FENCE',timeline.indexOf('BOOT'))>timeline.indexOf('BOOT'));assert.equal(data.jvmTransportVerified,true);
+  const denied=await sessionJvmObserverFixture({slowFenceMs:6001,rejectAtCreator:true});await assert.rejects(denied.observer.ready);assert.equal(denied.state.frame,null);assert.equal(denied.state.creates,1);denied.finish(sessionJavaSummary(),{noControl:true,noSummary:true});assert.equal((await denied.observer.done).jvmTransportVerified,false);await denied.cleanup();
 });
