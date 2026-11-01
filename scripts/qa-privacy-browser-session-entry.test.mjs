@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { __runPrivacyBrowserSessionEntry,runPrivacyBrowserSessionEntry } from './qa-privacy-browser-session-entry.mjs';
 import { createPrivacyBrowserOriginals } from './qa-privacy-browser-child.mjs';
 import { privateMessages } from './qa-business-browser-child.mjs';
-import { privacySessionEnd } from './qa-privacy-session-contract.mjs';
+import { privacySessionEnd,privacySessionSetupSource,privacySessionSource } from './qa-privacy-session-contract.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 
 // Entry/private IPC/Capture/registry/collector genuine. Runtime/PID/FD/watch/SDK/receipt/setup and
@@ -29,7 +29,7 @@ function fixture(config={}){
   Object.assign(runtime,{argv:['node','fixed-session-entry'],versions:{node:'24.14.1'},pid:100,connected:true,
     env:{CRM_QA_RUN_ID:run,CRM_QA_BUSINESS_OPERATION:id(2),CRM_QA_CONTROL_RESOURCE:id(3),CRM_QA_CONTROL_HASH:hash,PATH:'FAKE_PATH',DEBUG:'not-forwarded',NODE_OPTIONS:'not-forwarded'},
     disconnect(){events.push('disconnect');runtime.connected=false;runtime.emit('disconnect');}});
-  const write=(channel,text,callback)=>{const kind=text.includes('phase=BOUND')?'BOUND':text.includes('phase=CLOSED')?'CLOSED':'END';events.push(kind);lines.push({channel,text});
+  const write=(channel,text,callback)=>{const kind=text.includes('phase=BOUND')?'BOUND':text.includes('phase=CLOSED')?'CLOSED':text.startsWith('CRM_QA_PRIVACY_SESSION_SOURCE ')?'SOURCE':'END';events.push(kind);lines.push({channel,text});
     if(config.onWrite)config.onWrite(kind,f,callback);else callback?.();return true;};
   for(const c of ['stdout','stderr'])runtime[c]={write(text,encoding,callback){return write(c,text,typeof encoding==='function'?encoding:callback);}};
   const stdout=runtime.stdout.write,stderr=runtime.stderr.write;
@@ -45,7 +45,9 @@ function fixture(config={}){
       if(source.state==='FROZEN'&&source.sourceComplete&&source.pending===0&&Object.values(s.counts).every(n=>n>0)){
         if(!s.sealed)capture.sealSecrets();ok=capture.evaluate().state==='CLEAN'&&original.checkRegistry(capture);}
       summary.sequenceObserved=summary.sessionSequenceObserved=summary.captureComplete=summary.originalsVerified=ok;
-      if(config.afterCheck)config.afterCheck(f);return ok;}};
+       if(config.afterCheck)config.afterCheck(f);return ok;},
+    sourceObservation(){events.push('sourceObservation');assert.ok(summary.originalsVerified);const s=capture.secretSummary(),c=capture.captureSummary(),e=capture.evaluate();assert.ok(original.checkRegistry(capture));
+      if(config.onObserve)config.onObserve(f);return privacySessionSetupSource({schema:1,collectorLocation:'OWNER',collectorInvokedInOwner:true,collectorVerifiedInOwner:true,collectorDirectlyAvailableInRoot:false,captureState:c.state,pending:c.pending,sealed:s.sealed,evaluation:e.state,captureSafe:e.captureSafe,sourceComplete:c.sourceComplete,...Object.fromEntries(Object.entries(s.counts).map(([k,v])=>[k.toUpperCase(),v])),registrations:s.values,captureEvents:e.events,captureBytes:e.bytes,checkerCalls:1,appClosed:true,channelClosed:true,watcherClosed:true,probesClosed:true,peerReaderJoined:true});}};
   runtime.send=(_value,callback)=>callback?.();
   const dep={originals:()=>{original=createPrivacyBrowserOriginals();return original;},messages:()=>{const actual=privateMessages(runtime);wire={send:actual.send,healthy:actual.healthy,next:ms=>{reads++;events.push(reads===1?'INITarmed':'PEERarmed');return actual.next(ms);}};return wire;},
     validate:async()=>{events.push('validate');if(config.validateWait)await config.validateWait.promise;runtime.emit('message',init);if(config.duplicate)runtime.emit('message',init);},
@@ -71,6 +73,17 @@ test('SESSION entry genuine IPC collector and registry model returns one matchin
   const f=fixture(),s=await f.start();check(f.events.indexOf('INITarmed')<f.events.indexOf('validate')&&f.reads===2&&f.runtime.exitCode===0&&s.code==='OK'&&s.sequenceObserved&&s.sessionSequenceObserved&&s.fdClosed&&s.captureComplete&&s.originalsVerified);
   check(JSON.stringify(s)===JSON.stringify(f.end())&&f.lines.filter(l=>l.text.startsWith('CRM_QA_PRIVACY_SESSION_END ')).length===1&&f.capture.secretSummary().sealed&&f.capture.secretSummary().values===9);
   check(s.counts.functional===6&&s.counts.assertions===4&&s.helperJavaHttp===null&&!s.passed&&!s.controlPassed&&!s.privacyVerified&&s.c3==='INCOMPLETE');safe(s);
+});
+test('SESSION entry source witness is one safe finite line after CLOSED and before END with exact source identities',async()=>{
+  const f=fixture(),s=await f.start();check(s.code==='OK');const lines=f.lines.filter(v=>v.text.startsWith('CRM_QA_PRIVACY_SESSION_SOURCE '));check(lines.length===1&&f.events.indexOf('CLOSED')<f.events.indexOf('SOURCE')&&f.events.indexOf('SOURCE')<f.events.indexOf('END'));
+  const w=privacySessionSource(JSON.parse(lines[0].text.slice('CRM_QA_PRIVACY_SESSION_SOURCE '.length)),{run,operation:id(2),nodeResource:id(3),jvmResource:id(4),receiver:100});check(w.BODY===1&&w.collectorVerifiedInOwner&&w.entryFdClosed&&w.entryWatcherClosed&&w.ipcDisconnected);safe(w);check(f.lines.every(l=>secrets.every(v=>!l.text.includes(v))));
+});
+test('SESSION entry SOURCE write late stop failure and source substitution revoke before END with no repaired witness',async()=>{
+  for(const mode of ['stop','write','method']){const f=fixture({onWrite:(kind,f,done)=>{if(kind==='SOURCE'){if(mode==='stop')f.stop();if(mode==='method')f.setup.sourceObservation=()=>({collectorVerifiedInOwner:true});}done?.(kind==='SOURCE'&&mode==='write'?raw():undefined);}}),s=await f.start();check(f.runtime.exitCode===1&&!s.sessionSequenceObserved&&f.end().code!=='OK'&&f.lines.filter(l=>l.text.startsWith('CRM_QA_PRIVACY_SESSION_SOURCE ')).length===1&&f.lines.filter(l=>l.text.startsWith('CRM_QA_PRIVACY_SESSION_END ')).length===1);safe(s);}
+});
+test('SESSION entry source witness is absent for incomplete owner and callbacks after END cannot repair historical SOURCE or END',async()=>{
+  const missing=fixture({missingKind:'body'});await missing.start();check(!missing.lines.some(v=>v.text.startsWith('CRM_QA_PRIVACY_SESSION_SOURCE ')));
+  for(const mode of ['END','cancel']){const f=fixture({onWrite:(kind,f,done)=>{if(kind==='END'&&mode==='END')f.stop();done?.();},onCancel:f=>{if(mode==='cancel')f.setup.sourceObservation=()=>{throw raw();};}}),s=await f.start();check(f.runtime.exitCode===1&&!s.sessionSequenceObserved&&f.lines.filter(l=>l.text.startsWith('CRM_QA_PRIVACY_SESSION_SOURCE ')).length===1&&f.lines.filter(l=>l.text.startsWith('CRM_QA_PRIVACY_SESSION_END ')).length===1);}
 });
 test('SESSION entry forwards exactly eleven original setup fields and only pinned allowlisted browser environment',async()=>{
   const f=fixture();await f.start();check(Object.keys(f.options).sort().join()==='actorId,admitEntry,browserConfig,deadlineEpoch,jvmResource,nodeResource,operation,originals,receiver,runId,wire');

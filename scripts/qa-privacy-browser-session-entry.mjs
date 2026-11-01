@@ -6,7 +6,7 @@ import { realpath } from 'node:fs/promises';
 import { root,owned,frontend,cache } from './qa-runtime.mjs';
 import { openControlReceiver,requireProcessEffectsActive } from './qa-process-effects.mjs';
 import { privateMessages } from './qa-business-browser-child.mjs';
-import { privacySessionEnd } from './qa-privacy-session-contract.mjs';
+import { privacySessionEnd,privacySessionSource } from './qa-privacy-session-contract.mjs';
 import { createPrivacyBrowserOriginals,retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 import { readPrivacyBrowserControlReceipt } from './qa-privacy-browser.mjs';
 import { browserReceipt } from './qa-frontend.mjs';
@@ -56,7 +56,7 @@ async function run(runtime,dep){
   const empty=()=>({schema:1,scope:'OWNED_USER_SESSION_PARTIAL',caseId:'SESSION',stage:'USER_SESSION',result:'INCOMPLETE',code:'PRIVACY_SESSION_ENTRY_ADMISSION',c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false,
     sequenceObserved:false,sessionSequenceObserved:false,captureComplete:false,originalsVerified:false,fdClosed:false,standbyProbes:0,indexProbeObserved:false,counts:null,helperJavaHttp:null,
     appJoined:false,browserJoined:false,channelJoined:false,closed:false,appCreating:false,channelCreating:false,ownerCreating:false,channelEof:false,channelFinished:false});
-  let verified=false,project;
+  let verified=false,project,sourceFrame,sourceEmitted=false,watchJoined=false,wrappersEnded=false;
   try{
     need(Object.values(dep).every(v=>typeof v==='function'&&!types.isProxy(v)));originals=dep.originals();originalFns=Object.freeze(Object.fromEntries(['healthy','writeWrapper','endWrapper','checkBootstrapNonce'].map(k=>[k,method(originals,k)])));
     protocol=runtime.stdout.write.bind(runtime.stdout);
@@ -83,7 +83,7 @@ async function run(runtime,dep){
       const d=Object.getOwnPropertyDescriptor(runtime.env,k);if(d){need('value'in d&&typeof d.value==='string');env[k]=d.value;}}
     await gate();active();setupAttempt=true;setup=dep.createSetup({runId:cfg.run,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource,receiver,wire,originals,
       browserConfig:Object.freeze({...pinned,env:Object.freeze(env)}),actorId:cfg.actorId,deadlineEpoch:cfg.deadlineEpoch,admitEntry});
-    if(types.isPromise(setup)){const pending=setup;setup=undefined;setup=await pending;}const s=retain(setup,['close','awaitClosed','summary','nonceRef','checkOriginals']);setupFns=s.f;need(s.valid);
+    if(types.isPromise(setup)){const pending=setup;setup=undefined;setup=await pending;}const s=retain(setup,['close','awaitClosed','summary','nonceRef','checkOriginals','sourceObservation']);setupFns=s.f;need(s.valid);
     if(!admitEntry()){requestKnown();throw failure();}nonce=call(setup,setupFns,'nonceRef');need(typeof nonce==='string'&&/^[A-Za-z0-9_-]{43}$/.test(nonce));
     await own(setup,'done');admitEntry();
   }catch{fail('PRIVACY_SESSION_ENTRY_ADMISSION');}
@@ -94,14 +94,14 @@ async function run(runtime,dep){
     if(setup){setupJoin=(async()=>{need(setupFns?.close&&setupFns.awaitClosed);await call(setup,setupFns,'close');admitEntry();await call(setup,setupFns,'awaitClosed');admitEntry();need(data(call(setup,setupFns,'summary')).closed===true);})();joins.push(setupJoin);}
     if(watchAttempt)joins.push((async()=>{if(nominalClose)try{await setupJoin;}finally{requestKnown();}else requestKnown();
       need(watchWork&&watchValid&&watchFns?.summary);await watchWork;admitEntry();const w=data(call(watcher,watchFns,'summary'));
-      need(w.sealed===true&&w.pending===false&&w.scheduled===false&&typeof w.stopObserved==='boolean'&&w.readFailed===false);})());
+       need(w.sealed===true&&w.pending===false&&w.scheduled===false&&typeof w.stopObserved==='boolean'&&w.readFailed===false);watchJoined=true;})());
     if(initial)joins.push(Promise.resolve(initial).then(()=>{},()=>{}));
     const settled=await Promise.allSettled(joins);if(settled.some(v=>v.status==='rejected')){fail('PRIVACY_SESSION_ENTRY_CLOSE');uncertain=true;}if(uncertain)await unknown;
     admitEntry();if(runtime.connected){try{const disconnected=new Promise(resolve=>runtime.once('disconnect',resolve));expectedDisconnect=true;runtime.disconnect();await disconnected;admitEntry();need(disconnectObserved&&runtime.connected===false);}catch{fail('PRIVACY_SESSION_ENTRY_CLOSE');await unknown;}}
     runtime.off('message',count);if(!wireFns||call(wire,wireFns,'healthy')!==true||setup&&messages!==2)fail('PRIVACY_SESSION_ENTRY_ADMISSION');
     if(receiver){try{need(receiverFns?.close);await call(receiver,receiverFns,'close');fdClosed=true;admitEntry();await ack('CLOSED');admitEntry();}catch{fail('PRIVACY_SESSION_ENTRY_CLOSE');await unknown;}}
     try{need(originalFns&&slots.length===2&&slots.every(s=>Object.getOwnPropertyDescriptor(s.stream,'write')?.value===s.write));
-      call(originals,originalFns,'endWrapper','stdout');call(originals,originalFns,'endWrapper','stderr');admitEntry();need(call(originals,originalFns,'checkBootstrapNonce',nonce)===true);admitEntry();
+      call(originals,originalFns,'endWrapper','stdout');call(originals,originalFns,'endWrapper','stderr');wrappersEnded=true;admitEntry();need(call(originals,originalFns,'checkBootstrapNonce',nonce)===true);admitEntry();
       if(setup){const before=privacySessionEnd(call(setup,setupFns,'summary'));if(before.code!=='OK')fail(before.code);}
       if(code==='OK'&&setup){need(admitEntry());need(call(setup,setupFns,'checkOriginals')===true);verified=admitEntry();}
     }catch{fail('PRIVACY_SESSION_ENTRY_SOURCE');}
@@ -109,9 +109,14 @@ async function run(runtime,dep){
       if(code==='OK'&&(!verified||!fdClosed||runtime.connected!==false||!disconnectObserved||observed.sequenceObserved!==true||observed.sessionSequenceObserved!==true||observed.captureComplete!==true||observed.originalsVerified!==true))fail('PRIVACY_SESSION_ENTRY_SOURCE');
       const nominal=code==='OK'&&verified&&fdClosed&&observed.sessionSequenceObserved===true;
       return privacySessionEnd({...observed,code,result:code==='OK'?'INCOMPLETE_PRIVACY':'INCOMPLETE',sequenceObserved:nominal,sessionSequenceObserved:nominal,originalsVerified:nominal,captureComplete:nominal&&observed.captureComplete===true,fdClosed});};
-    try{admitEntry();finalSummary=project();let line='CRM_QA_PRIVACY_SESSION_END '+JSON.stringify(finalSummary)+'\n';
+    const readSource=()=>{need(admitEntry()&&verified&&fdClosed&&watchJoined&&wrappersEnded&&method(setup,'sourceObservation')===setupFns.sourceObservation);const observed=call(setup,setupFns,'sourceObservation');need(admitEntry());return privacySessionSource({...observed,run:cfg.run,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource,receiver:identity.pid,caseId:'SESSION',stage:'USER_SESSION',entryFdClosed:fdClosed,entryWatcherClosed:watchJoined,wrapperEof:wrappersEnded,ipcDisconnected:disconnectObserved&&runtime.connected===false},
+      {run:cfg.run,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource,receiver:identity.pid});};
+    project.sourceCurrent=()=>{try{const current=readSource();need(sourceEmitted&&JSON.stringify(current)===JSON.stringify(sourceFrame));return true;}catch{fail('PRIVACY_SESSION_ENTRY_SOURCE');return false;}};
+    try{need(admitEntry());if(project().code==='OK'){sourceFrame=readSource();const line='CRM_QA_PRIVACY_SESSION_SOURCE '+JSON.stringify(sourceFrame)+'\n';need(Buffer.byteLength(line)<=4096&&admitEntry());await emit(line);sourceEmitted=true;need(project.sourceCurrent()&&admitEntry());}}
+    catch{fail('PRIVACY_SESSION_ENTRY_SOURCE');}
+    try{admitEntry();finalSummary=project();if(finalSummary.code==='OK')need(project.sourceCurrent());finalSummary=project();let line='CRM_QA_PRIVACY_SESSION_END '+JSON.stringify(finalSummary)+'\n';
       if(!admitEntry()&&finalSummary.code==='OK'){finalSummary=project();line='CRM_QA_PRIVACY_SESSION_END '+JSON.stringify(finalSummary)+'\n';}
-      await emit(line);admitEntry(); // Never emit a repaired second END; failed write/late STOP denies exit and returned leaf.
+      await emit(line);admitEntry();if(finalSummary.code==='OK')need(project.sourceCurrent()); // Never emit a repaired second END/witness.
     }catch{fail('PRIVACY_SESSION_ENTRY_SOURCE');}
     admitEntry();if(timer!==undefined)dep.cancel(timer);
     for(const s of slots)if(Object.getOwnPropertyDescriptor(s.stream,'write')?.value===s.write){if(s.original)Object.defineProperty(s.stream,'write',s.original);else delete s.stream.write;}
@@ -120,7 +125,7 @@ async function run(runtime,dep){
   const revoke=()=>{verified=false;if(finalSummary?.code==='OK')finalSummary=privacySessionEnd({...finalSummary,code,result:'INCOMPLETE',
     sequenceObserved:false,sessionSequenceObserved:false,originalsVerified:false,captureComplete:false});};
   // Re-read the retained setup source AFTER emit/cancel. Earlier END bytes are historical, never authority for this return.
-  if(finalSummary?.code==='OK')try{need(admitEntry());finalSummary=project();need(admitEntry());}catch{fail('PRIVACY_SESSION_ENTRY_SOURCE');revoke();}
+  if(finalSummary?.code==='OK')try{need(admitEntry()&&project.sourceCurrent());finalSummary=project();need(admitEntry());}catch{fail('PRIVACY_SESSION_ENTRY_SOURCE');revoke();}
   const nominal=admitEntry()&&fdClosed&&finalSummary?.code==='OK';
   if(!nominal)revoke();
   runtime.exitCode=nominal?0:1;return finalSummary; // No further callback between the final current cut and return.

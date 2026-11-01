@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createPrivacyBrowserApplication,openPrivacySessionChannel,__privacyPublicApplicationReference,__probePrivacyPublicStandby,watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
 import { openPrivacyUserSession } from './qa-privacy-browser-session-broker.mjs';
 import { openPreparedPrivacyBrowserSessionOwner } from './qa-privacy-browser-session-owner.mjs';
-import { privacySessionBootstrap,privacySessionPeer,privacySessionEnd,projectSessionOwnerDiagnostic,projectSessionDiagnostic } from './qa-privacy-session-contract.mjs';
+import { privacySessionBootstrap,privacySessionPeer,privacySessionEnd,projectSessionOwnerDiagnostic,projectSessionDiagnostic,privacySessionSetupSource } from './qa-privacy-session-contract.mjs';
 const failure=()=>new Error('PRIVACY_SESSION_SETUP_REJECTED'),need=ok=>{if(!ok)throw failure();};
 function data(value,keys){need(value&&typeof value==='object'&&!types.isProxy(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value)));
   const names=Reflect.ownKeys(value);need(names.length<=64&&names.every(k=>typeof k==='string')&&(!keys||names.length===keys.length&&names.every(k=>keys.includes(k))));
@@ -32,7 +32,7 @@ function open(options,dep){
   const expected=Object.freeze({run:cfg.runId,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource});
   let app,channel,owner,session,appFns,channelFns,ownerFns,watcher,watchFns,watchWork,incomingPeer,apiOrigin;
   let appCreating=false,channelCreating=false,ownerCreating=false,stopping=false,closed=false,workFinished=false,protocolEnded=false;
-  let watchAttempted=false,watchCreating=false,watchValid=false,watchJoined=false,checking=false;
+  let watchAttempted=false,watchCreating=false,watchValid=false,watchJoined=false,checking=false,sourceReading=false;
   let appJoined=false,browserJoined=false,channelJoined=false,indexProbeObserved=false,standby=0,code='OK',stage='BOOTSTRAP',failureStage,originalsVerified=false;
   let closeWork,closeView,settle;const workSettlement=new Promise(resolve=>{settle=resolve;});
   const call=(value,methods,key,...args)=>Reflect.apply(methods[key],value,args);
@@ -125,7 +125,7 @@ function open(options,dep){
     stage='OWNER_CREATE';await gate();ownerCreating=true;owner=dep.openOwner({application:app,channel,binding,session,originals:cfg.originals,
       actorDir:path.join(call(proof,p.methods,'actorParent'),'actor-'+cfg.actorId),browserConfig:cfg.browserConfig,stopGate:ownerAdmission});
     if(types.isPromise(owner)){const pending=owner;owner=undefined;owner=await pending;}
-    const o=retain(owner,['close','awaitClosed','summary','checkOriginals']);ownerFns=o.methods;need(o.valid);ownerCreating=false;
+    const o=retain(owner,['close','awaitClosed','summary','checkOriginals','sourceObservation']);ownerFns=o.methods;need(o.valid);ownerCreating=false;
     stage='OWNER_READY';await step(()=>own(owner,'ready'));stage='OWNER_JOIN';await step(()=>call(owner,ownerFns,'awaitClosed'));browserJoined=true;
     stage='OWNER_CHECK';const observed=ownerState();need(preliminary(observed)&&!observed.sequenceObserved&&!observed.captureComplete&&!observed.originalsVerified);
     stage='APP_CLOSE';await gate();await call(app,appFns,'close');await call(app,appFns,'awaitClosed');await gate();const a=appState();need(a.closed===true&&a.code==='OK');appJoined=true;
@@ -134,11 +134,14 @@ function open(options,dep){
   const close=()=>{const full=startClose();return closeView??=(async()=>{let timer;try{await Promise.race([full,new Promise(resolve=>{timer=setTimeout(()=>{fail('PRIVACY_SESSION_SETUP_CLOSE');resolve();},15000);})]);}
     finally{clearTimeout(timer);}return summary();})();};
   const checkOriginals=()=>{originalsVerified=false;stage='ORIGINALS_CHECK';let entered=false;try{
-    need(!checking);checking=entered=true;
+    need(!checking&&!sourceReading);checking=entered=true;
     need(admitted()&&closed&&protocolEnded&&appJoined&&browserJoined&&channelJoined&&watchJoined&&healthy()&&ended(channelState()));watchState();
     const a=appState();need(a.closed===true&&a.code==='OK'&&admitted());need(call(owner,ownerFns,'checkOriginals')===true);need(admitted());
     const o=ownerState();need(preliminary(o)&&o.sequenceObserved&&o.captureComplete&&o.originalsVerified&&ended(channelState())&&healthy());
     const after=appState();need(after.closed===true&&after.code==='OK');watchState();need(admitted()&&code==='OK');originalsVerified=true;return true;
   }catch{fail('PRIVACY_SESSION_SETUP_FAILED');return false;}finally{if(entered)checking=false;}};
-  const cap={};Object.defineProperties(cap,{ready:{value:ready},done:{value:done},close:{value:close},awaitClosed:{value:startClose},summary:{value:summary},nonceRef:{value:()=>nonce},checkOriginals:{value:checkOriginals}});return Object.freeze(cap);
+  const sourceObservation=(...extra)=>{try{need(extra.length===0&&!sourceReading&&!checking&&originalsVerified&&admitted()&&healthy()&&closed&&protocolEnded&&appJoined&&browserJoined&&channelJoined&&watchJoined&&ended(channelState()));sourceReading=true;watchState();need(appState().closed&&appState().code==='OK'&&[...probes].every(p=>p.closed)&&method(owner,'sourceObservation')===ownerFns.sourceObservation&&[[app,appFns],[channel,channelFns],[watcher,watchFns]].every(([v,f])=>Object.keys(f).every(k=>method(v,k)===f[k])));
+    const original=call(owner,ownerFns,'sourceObservation');need(admitted()&&healthy()&&ownerState().originalsVerified&&ended(channelState()));watchState();return privacySessionSetupSource({...original,appClosed:true,channelClosed:true,watcherClosed:true,probesClosed:true,peerReaderJoined:true});
+  }catch{fail('PRIVACY_SESSION_SETUP_FAILED');throw failure();}finally{sourceReading=false;}};
+  const cap={};Object.defineProperties(cap,{ready:{value:ready},done:{value:done},close:{value:close},awaitClosed:{value:startClose},summary:{value:summary},nonceRef:{value:()=>nonce},checkOriginals:{value:checkOriginals},sourceObservation:{value:sourceObservation}});return Object.freeze(cap);
 }

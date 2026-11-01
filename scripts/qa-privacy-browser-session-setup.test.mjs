@@ -105,6 +105,13 @@ test('SESSION setup genuine composition nine registers thirteen dispatches plus 
     assert.throws(()=>privacySessionEnd(final));check(privacySessionEnd({...final,fdClosed:true}).sessionSequenceObserved,'LITERAL_FD_TEST_DATA_NOT_PHYSICAL_PROOF');check(f.state.watchClosed&&f.state.enumerations===1&&f.originals.summary().builderComplete);safe(final);
   });
 });
+test('SESSION setup propagates original OWNER witness only after watchers channel app probes and final originals checks',async()=>{
+  await withSetup({},async f=>{const cap=f.open();await cap.done;f.endExternal();f.state.ipcClosed=true;check(cap.checkOriginals());const w=cap.sourceObservation();check(w.BODY===1&&w.collectorVerifiedInOwner&&w.appClosed&&w.channelClosed&&w.watcherClosed&&w.probesClosed&&w.peerReaderJoined&&Object.isFrozen(w));safe(w);f.state.allowed=false;assert.throws(()=>cap.sourceObservation());f.state.allowed=true;assert.throws(()=>cap.sourceObservation());});
+});
+test('SESSION setup premature or replaced OWNER source method never grants source observations from all true summaries',async()=>{
+  await withSetup({},async f=>{const cap=f.open();await cap.done;assert.throws(()=>cap.sourceObservation());f.endExternal();check(!cap.checkOriginals());});
+  await withSetup({ownerProjection:s=>s},async f=>{const cap=f.open();await cap.done;f.endExternal();check(cap.checkOriginals());const w=cap.sourceObservation();f.state.owner.sourceObservation=()=>w;assert.throws(()=>cap.sourceObservation());check(!cap.summary().sessionSequenceObserved);});
+});
 test('SESSION setup strict options deadlines distinct IDs and descriptor Proxy admission reject before effects',async()=>{
   await withSetup({},async f=>{for(const delta of [{profile:'SESSION'},{caseId:'SESSION'},{stage:'USER_SESSION'},{deadlineEpoch:1000000},{deadlineEpoch:1600001},{deadlineEpoch:'1600000'},{nodeResource:ids.jvmResource},{actorId:'bad'},{runId:'bad'}])assert.throws(()=>__createPrivacySessionSetup({...f.cfg,...delta},f.deps));
     let reads=0;const trap=()=>{reads++;throw raw();},get={...f.cfg};Object.defineProperty(get,'admitEntry',{get:trap});assert.throws(()=>__createPrivacySessionSetup(get,f.deps));assert.throws(()=>__createPrivacySessionSetup(new Proxy(f.cfg,{ownKeys:trap}),f.deps));

@@ -78,3 +78,14 @@ export function privacySessionEnd(value, ...extra) {
   if (optional) { need(s.code !== 'OK'); s.sessionDiagnostic = projectSessionDiagnostic(s.sessionDiagnostic); }
   return Object.freeze(s);
 }
+// Finite OWNER observation DATA only; parsing never grants collector/channel authority.
+const ownerSourceKeys='schema collectorLocation collectorInvokedInOwner collectorVerifiedInOwner collectorDirectlyAvailableInRoot captureState pending sealed evaluation captureSafe sourceComplete EMAIL PASSWORD ACCESS REFRESH VERIFICATION BODY registrations captureEvents captureBytes checkerCalls'.split(' ');
+const setupSourceKeys=['appClosed','channelClosed','watcherClosed','probesClosed','peerReaderJoined'];
+const entrySourceKeys=['entryFdClosed','entryWatcherClosed','wrapperEof','ipcDisconnected'];
+export function privacySessionOwnerSource(value,...extra){need(extra.length===0);const s=data(value,ownerSourceKeys);
+  need(s.schema===1&&s.collectorLocation==='OWNER'&&s.collectorInvokedInOwner===true&&s.collectorVerifiedInOwner===true&&s.collectorDirectlyAvailableInRoot===false&&s.captureState==='FROZEN'&&s.pending===0&&s.sealed===true&&s.evaluation==='CLEAN'&&s.captureSafe===true&&s.sourceComplete===true);
+  const kinds=['EMAIL','PASSWORD','ACCESS','REFRESH','VERIFICATION','BODY'];need(kinds.every(k=>integer(s[k],256)&&s[k]>0)&&integer(s.registrations,256)&&s.registrations>=Math.max(...kinds.map(k=>s[k]))&&s.registrations>=6&&integer(s.captureEvents,65536)&&s.captureEvents>0&&integer(s.captureBytes,8388608)&&integer(s.checkerCalls,256)&&s.checkerCalls>0);return Object.freeze(s);}
+export function privacySessionSetupSource(value,...extra){need(extra.length===0);const s=data(value,[...ownerSourceKeys,...setupSourceKeys]);privacySessionOwnerSource(Object.fromEntries(ownerSourceKeys.map(k=>[k,s[k]])));need(setupSourceKeys.every(k=>s[k]===true));return Object.freeze(s);}
+export function privacySessionSource(value,expected,...extra){need(extra.length===0);const e=data(expected,[...identityKeys,'receiver']);identities(e);need(integer(e.receiver,Number.MAX_SAFE_INTEGER)&&e.receiver>0);
+  const s=data(value,[...ownerSourceKeys,...setupSourceKeys,...identityKeys,'receiver','caseId','stage',...entrySourceKeys]);privacySessionSetupSource(Object.fromEntries([...ownerSourceKeys,...setupSourceKeys].map(k=>[k,s[k]])));
+  need(Object.keys(e).every(k=>s[k]===e[k])&&s.caseId==='SESSION'&&s.stage==='USER_SESSION'&&entrySourceKeys.every(k=>s[k]===true));return Object.freeze(s);}

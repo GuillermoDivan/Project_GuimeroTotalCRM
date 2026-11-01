@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { privacySessionBootstrap, privacySessionPeer, projectSessionOwnerDiagnostic, projectSessionDiagnostic, privacySessionEnd } from './qa-privacy-session-contract.mjs';
+import { privacySessionBootstrap, privacySessionPeer, projectSessionOwnerDiagnostic, projectSessionDiagnostic, privacySessionEnd,privacySessionOwnerSource,privacySessionSetupSource,privacySessionSource } from './qa-privacy-session-contract.mjs';
 
 // Pure DATA only. All joins/FD/checker/registry/source flags below are LITERAL FAKES, not ownership or runtime evidence.
 const check = (value, label = 'SESSION_CONTRACT_DATA') => assert.ok(value, label);
@@ -21,11 +21,14 @@ const partialOwner = delta => ({ ...owner(), sequenceObserved: false, captureCom
 const diagnostic = () => ({ schema: 1, stage: 'OWNER_CHECK', owner: owner() });
 const failure = delta => partialEnd({ code: 'PRIVACY_SESSION_SETUP_FAILED', result: 'INCOMPLETE', ...delta });
 const secret = 'PRIVATE_RAW_SESSION_CONTRACT';
+const ownerSource=()=>({schema:1,collectorLocation:'OWNER',collectorInvokedInOwner:true,collectorVerifiedInOwner:true,collectorDirectlyAvailableInRoot:false,captureState:'FROZEN',pending:0,sealed:true,evaluation:'CLEAN',captureSafe:true,sourceComplete:true,EMAIL:1,PASSWORD:2,ACCESS:2,REFRESH:2,VERIFICATION:1,BODY:1,registrations:9,captureEvents:1,captureBytes:23,checkerCalls:1});
+const setupSource=()=>({...ownerSource(),appClosed:true,channelClosed:true,watcherClosed:true,probesClosed:true,peerReaderJoined:true});
+const sourceFrame=()=>({...setupSource(),...identity(),receiver:100,caseId:'SESSION',stage:'USER_SESSION',entryFdClosed:true,entryWatcherClosed:true,wrapperEof:true,ipcDisconnected:true});
 const rejected = work => { let e; try { work(); } catch (error) { e = error; } check(e instanceof Error && e.message === 'PRIVACY_SESSION_MESSAGE' && e.cause === undefined, 'FINITE_CONTRACT_REJECTION');
   check(!JSON.stringify({ message: e.message, stack: e.stack }).includes(secret), 'NO_RAW_DIAGNOSTIC_DATA'); };
 
-test('SESSION contract import is inert exactly five exports and no activation ownership or source evaluation', async () => {
-  const m = await import('./qa-privacy-session-contract.mjs?inert'); check(Object.keys(m).sort().join() === 'privacySessionBootstrap,privacySessionEnd,privacySessionPeer,projectSessionDiagnostic,projectSessionOwnerDiagnostic');
+test('SESSION contract import is inert exactly eight exports and no activation ownership or source evaluation', async () => {
+  const m = await import('./qa-privacy-session-contract.mjs?inert'); check(Object.keys(m).sort().join() === 'privacySessionBootstrap,privacySessionEnd,privacySessionOwnerSource,privacySessionPeer,privacySessionSetupSource,privacySessionSource,projectSessionDiagnostic,projectSessionOwnerDiagnostic');
   const source = await readFile(new URL('./qa-privacy-session-contract.mjs', import.meta.url), 'utf8');
   check(!/process\.|spawn|createServer|createConnection|writeFile|readFile|console\.|\.seal\(|\.evaluate\(|checkRegistry|Date\.now|WeakMap/.test(source), 'PARSER_NOT_OWNER_OR_VERDICT_CACHE');
 });
@@ -33,6 +36,12 @@ test('SESSION bootstrap freezes exact ten fields and retains assigned identities
   const input = bootstrap(), result = privacySessionBootstrap(input, bound()); input.nonce = 'changed';
   check(Object.keys(result).length === 10 && Object.isFrozen(result) && Object.getPrototypeOf(result) === null && result.nonce.length === 43 && result.deadlineEpoch === bound().deadlineEpoch);
   check(!Object.hasOwn(result, 'healthy') && !Object.hasOwn(result, 'pid'));
+});
+test('SESSION source grammar is flat finite frozen OWNER attestation not remote pointers or caller authority',()=>{const a=privacySessionOwnerSource(ownerSource()),b=privacySessionSetupSource(setupSource()),c=privacySessionSource(sourceFrame(),{...identity(),receiver:100});check(Object.isFrozen(a)&&Object.isFrozen(b)&&Object.isFrozen(c)&&c.BODY===1&&c.collectorDirectlyAvailableInRoot===false);check(!Object.hasOwn(c,'nonce')&&!Object.hasOwn(c,'controller'));});
+test('SESSION source grammar rejects missing BODY unsealed pending unknown kinds values proxies getters and mismatched identities',()=>{
+  for(const delta of [{BODY:0},{BODY:'1'},{pending:1},{sealed:false},{evaluation:'EMPTY'},{collectorLocation:'ROOT'},{collectorDirectlyAvailableInRoot:true},{captureEvents:0},{captureBytes:8388609},{checkerCalls:0},{nonce:secret},{EMAIL:257}])rejected(()=>privacySessionOwnerSource({...ownerSource(),...delta}));
+  let reads=0;const accessor=Object.defineProperty(ownerSource(),'BODY',{get(){reads++;return 1;}});rejected(()=>privacySessionOwnerSource(accessor));rejected(()=>privacySessionOwnerSource(new Proxy(ownerSource(),{ownKeys(){reads++;return [];}})));check(reads===0);
+  for(const delta of [{run:'wrong'},{operation:peer().session},{receiver:101},{nodeResource:identity().jvmResource},{entryFdClosed:false},{wrapperEof:false}])rejected(()=>privacySessionSource({...sourceFrame(),...delta},{...identity(),receiver:100}));
 });
 test('SESSION bootstrap must match every original expected identity and absolute deadline', () => {
   for (const key of Object.keys(bound())) rejected(() => privacySessionBootstrap({ ...bootstrap(), [key]: key === 'deadlineEpoch' ? bound()[key] + 1 : 'foreign' }, bound()));
