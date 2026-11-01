@@ -6,6 +6,7 @@ import { __privacyPublicApplicationReference } from './qa-privacy-browser-e2b-wo
 import { claimPrivacyAdminAuthMailSession } from './qa-privacy-browser-admin-auth-mail-broker.mjs';
 import { runPrivacyBrowserAdminAuthMail } from './qa-privacy-browser-admin-auth-mail.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
+import { projectAdminOwnerDiagnostic } from './qa-privacy-admin-contract.mjs';
 
 const prefix='PRIVACY_ADMIN_OWNER_', codes=new WeakMap();
 const error=code=>{const value=new Error(code);codes.set(value,code);return value;};
@@ -25,12 +26,18 @@ export function openPreparedPrivacyBrowserAdminOwner(options){return open(option
 /** Explicit FAKE app/files/browser seams for Node tests. No CLI/env/IPC selector or replacement core/broker/checker. */
 export function __openPreparedPrivacyBrowserAdminOwner(options,adapters){return open(options,fields(adapters,['applicationReference','prepareFiles','openBrowser']));}
 function open(options,dep){
-  let cfg,app,files,browser,capture,bridge,claim,filesMethods,browserMethods,originalCheck,originalHealth,originalBrowserCapture;
+  let cfg,app,files,browser,capture,bridge,claim,filesMethods,browserMethods,originalCheck,originalHealth,originalBrowserCapture,originalStatus,brokerProgress=null,readingDiagnostic=false;
   let filesCreating=false,browserCreating=false,closing=false,closed=false,closeRequested=false,browserJoined=false,filesJoined=false;
   let artifactsObserved=false,artifactSafe=false,captureSourceComplete=false,originalsVerified=false,captureComplete=false;
   let code='OK',cleanupCode=null,runnerState=null,counts=null,registrations=0,fullClose,closeView,browserBarrier;
   const unknown=new Promise(()=>{});
-  const fail=value=>{if(code==='OK')code=value;originalsVerified=captureComplete=false;};
+  const fail=(value,observe=true)=>{const first=code==='OK';if(first)code=value;originalsVerified=captureComplete=false;
+    if(first&&observe&&!readingDiagnostic&&originalStatus)try{
+      const snapshot=Reflect.apply(originalStatus,bridge,[]);
+      if(types.isPromise(snapshot)){void Promise.prototype.then.call(snapshot,()=>{},()=>{});throw error(prefix+'SOURCE');}
+      brokerProgress=projectAdminOwnerDiagnostic({...diagnostic(),brokerProgress:snapshot}).brokerProgress;
+    }catch{brokerProgress=null;}
+  };
   const call=(methods,object,key)=>Reflect.apply(methods[key],object,[]);
   const captureState=()=>{
     need(capture&&!types.isProxy(capture)&&Object.getPrototypeOf(capture)===PrivacyBrowserCapture.prototype,'SOURCE');
@@ -62,15 +69,16 @@ function open(options,dep){
     return b.code==='OK'&&b.closeSettled===true&&b.environmentRestored===true&&b.guard?.restored===true&&b.guard.code==='OK'
       &&f.code==='OK'&&f.openDirs===0&&f.uncertainDirs===0;
   };
-  const summary=()=>{
-    if(capture){try{registrations=captureState().secrets.values;}catch{fail(prefix+'SOURCE');}}
+  const diagnostic=()=>({schema:1,scope:'OWN_ADMIN_BROWSER_ONLY',code,cleanupCode,state:closed?'CLOSED_PARTIAL':closing?'CLOSING':'OPENING_OR_RUNNING',
+    sequenceObserved:originalsVerified&&captureComplete&&code==='OK'&&closed&&runnerState==='ADMIN_RESEND_SEQUENCE_OBSERVED',
+    filesCreating,browserCreating,browserObserved:!!browser,browserJoined,filesJoined,closed,artifactsObserved,artifactSafe,captureSourceComplete,
+    captureComplete,originalsVerified,registrations,counts,c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false,brokerProgress});
+  const summary=()=>{const previous=readingDiagnostic;readingDiagnostic=true;try{
+    if(capture){try{registrations=captureState().secrets.values;}catch{fail(prefix+'SOURCE',false);}}
     // Current health/structure can revoke, but summary NEVER seals, evaluates or calls the originals checker.
     if(originalsVerified){try{need(health()&&closureFacts(),'SOURCE');const s=captureState();
-      need(s.source.sourceComplete&&s.secrets.complete,'SOURCE');}catch{fail(prefix+'SOURCE');}}
-    return Object.freeze({schema:1,scope:'OWN_ADMIN_BROWSER_ONLY',code,cleanupCode,state:closed?'CLOSED_PARTIAL':closing?'CLOSING':'OPENING_OR_RUNNING',
-      sequenceObserved:originalsVerified&&captureComplete&&code==='OK'&&closed&&runnerState==='ADMIN_RESEND_SEQUENCE_OBSERVED',
-      filesCreating,browserCreating,browserObserved:!!browser,browserJoined,filesJoined,closed,artifactsObserved,artifactSafe,captureSourceComplete,
-      captureComplete,originalsVerified,registrations,counts,c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false});
+      need(s.source.sourceComplete&&s.secrets.complete,'SOURCE');}catch{fail(prefix+'SOURCE',false);}}
+    return Object.freeze(diagnostic());}finally{readingDiagnostic=previous;}
   };
   const startClose=()=>{
     closing=true;try{bridge?.stop();claim?.stop();}catch{cleanupCode=prefix+'CLOSE';fail(cleanupCode);}requestBrowserClose();
@@ -124,7 +132,9 @@ function open(options,dep){
       const retainedBrowser=retain(browser,['close','awaitClosed','capture','page','drain','checkArtifacts','summary']);browserMethods=retainedBrowser.methods;
       need(retainedBrowser.valid);browserCreating=false;capture=call(browserMethods,browser,'capture');captureState();
       if(closing){requestBrowserClose();gate();}await step(()=>browser.ready);
-      bridge=await claim.attachCapture(capture);gate();need(bridge.apiOrigin()===origins.apiOrigin);
+      bridge=await claim.attachCapture(capture);
+      try{const status=method(bridge,'status');if(!types.isProxy(status))originalStatus=status;}catch{} // Observation only; before gates/core may fail.
+      gate();need(bridge.apiOrigin()===origins.apiOrigin);
       const page=call(browserMethods,browser,'page');let observed;
       try{observed=await runPrivacyBrowserAdminAuthMail({page,...origins,admin:bridge.admin,account:bridge.account,
         remember:bridge.remember,broker:bridge.broker,active});}
@@ -141,6 +151,7 @@ function open(options,dep){
     try{await Promise.race([full,new Promise(resolve=>{timer=setTimeout(()=>{fail(prefix+'CLOSE_TIMEOUT');resolve();},15000);})]);}
     finally{clearTimeout(timer);}return summary();})();};
   const checkOriginals=()=>{
+    const previous=readingDiagnostic;readingDiagnostic=true;
     originalsVerified=captureComplete=false;
     try{
       need(code==='OK'&&closed&&browserJoined&&filesJoined&&captureSourceComplete&&artifactsObserved&&artifactSafe
@@ -154,7 +165,7 @@ function open(options,dep){
         &&observed.secrets.sealed===true&&Object.values(observed.secrets.counts).every(value=>value>0),'SOURCE');
       need(Reflect.apply(originalCheck,cfg.originals,[capture])===true&&health(),'SOURCE');
       captureComplete=originalsVerified=true;return true;
-    }catch{fail(prefix+'SOURCE');return false;}
+    }catch{fail(prefix+'SOURCE',false);return false;}finally{readingDiagnostic=previous;}
   };
   const cap={};Object.defineProperties(cap,{ready:{value:ready},close:{value:close},awaitClosed:{value:startClose},summary:{value:summary},checkOriginals:{value:checkOriginals}});
   return Object.freeze(cap);

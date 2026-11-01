@@ -78,7 +78,7 @@ export function createPrivacyApplicationDiagnostic(now=()=>performance.now(),onN
       read:bytes=>{counts.bytesRead=Math.min(214748364800,counts.bytesRead+bytes);},file:()=>{counts.filesRead=Math.min(10000000,counts.filesRead+1);}}),
       source:tree=>{counts.sourceFiles=tree.files.size;counts.sourceBytes=tree.bytes;},
       copied:bytes=>{counts.copiedFiles=Math.min(100000,counts.copiedFiles+1);counts.copiedBytes=Math.min(2147483648,counts.copiedBytes+bytes);},
-      record:(trigger,error)=>record(trigger,error,trigger==='ERROR'?current??previous:undefined),snapshot:()=>failure});
+      record:(trigger,error)=>record(trigger,error,trigger==='ERROR'?current??previous:undefined),snapshot:()=>failure,hasPending:()=>!!oldestLeaf()});
   };return context();
 }
 function projectBinding(value) {
@@ -562,9 +562,9 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
       journalState='WRITTEN';
     }catch(error){journalErrorCode??=applicationErrorCode(error);journalState='FAILED';fail('DIAGNOSTIC_WRITE');}
   });};
-  const diagnostic=createPrivacyApplicationDiagnostic(undefined,publishDiagnostic),wait=diagnostic.wait;
+  const diagnostic=createPrivacyApplicationDiagnostic(undefined,publishDiagnostic),wait=diagnostic.wait,closeDiagnostic=diagnostic.fork();
   let code='OK',closing=false,closed=false,servable=false,created=false,identity,tempIdentity,server,listenDone=false,serverClosed=false,serverAttempt=false;
-  let building,workerCap,worker,workerAttempt=false,stopSent=false,producer,producerMessages=0,copy,sourceBefore,receiptBefore,verified=false,closeWork,closeComplete,closeCompleteDone=false,closeView,boundApiOrigin,httpFailure,verifications=0;
+  let building,workerCap,worker,workerAttempt=false,stopSent=false,producer,producerMessages=0,copy,sourceBefore,receiptBefore,verified=false,closeWork,closeOriginal,closeComplete,closeCompleteOriginal,closeCompleteDone=false,closeCompleteSettled=false,closeView,boundApiOrigin,httpFailure,verifications=0;
   const indexProbes=new Set();let indexProbeWork,indexProbed=false;
   const handles=new Set(),sockets=new Set(),socketJoins=new Set(),tasks=new Set(),streams=new Set(),expected=new Map(),expectedDirs=new Set(['']),directoryIds=new Map();let requests=0;
   let resolveServerClosed,serverTerminal=new Promise(resolve=>{resolveServerClosed=resolve;});
@@ -574,24 +574,25 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
   const observe=async work=>{let timer;try{return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(invalid('PRIVACY_APPLICATION_TIMEOUT')),dep.observationMs);})]);}finally{clearTimeout(timer);}};
   const primaryFingerprint=tree=>digest(Buffer.from(JSON.stringify([...tree.files].sort(([a],[b])=>a<b?-1:1).map(([file,row])=>({file,size:row.size,sha256:row.sha256})))));
   const receiptFingerprint=value=>digest(Buffer.from(JSON.stringify(value.actual)));
-  const verifyTree=async()=>{
+  const verifyTree=async(trace=diagnostic)=>{
+    const wait=trace.wait;
     verifications++;
     try{
       const postClose=closing,treeActive=()=>postClose||!closing&&code==='OK'; // A new post-close verification owns a NEW, unsealed traversal.
       need(created&&identity&&copy&&producer);const now=await lstat(await owned(directory),{bigint:true});need(now.dev===identity.dev&&now.ino===identity.ino&&!now.isSymbolicLink());
       const limitBytes=[...expected.values()].reduce((sum,row)=>sum+row.size,0);
-      const actual=await wait('OUTPUT_VERIFY','TREE',()=>applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,limitBytes,expected,dep.fileIo,diagnostic.scope('OUTPUT_VERIFY'),treeActive));need(actual.files.size===expected.size&&actual.dirs.size===expectedDirs.size);
+       const actual=await wait('OUTPUT_VERIFY','TREE',()=>applicationTree(directory,handles,false,expected.size+expectedDirs.size-1,limitBytes,expected,dep.fileIo,trace.scope('OUTPUT_VERIFY'),treeActive));need(actual.files.size===expected.size&&actual.dirs.size===expectedDirs.size);
       for(const name of actual.dirs){need(expectedDirs.has(name));const current=actual.dirIds.get(name),before=directoryIds.get(name);
         if(before)need(before.dev===current.dev&&before.ino===current.ino);else directoryIds.set(name,current);}
       for(const [name,row] of actual.files){const wanted=expected.get(name);need(wanted&&wanted.size===row.size&&wanted.sha256===row.sha256);
         if(wanted.identity)need(fileIdentity(wanted.identity,row.identity));else wanted.identity=row.identity;}
-      const source=await wait('SOURCE_RECHECK','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo,diagnostic.scope('SOURCE_RECHECK'),treeActive));need(primaryFingerprint(source)===sourceBefore);
+       const source=await wait('SOURCE_RECHECK','TREE',()=>applicationTree(dep.frontend,handles,true,100000,2147483648,copy.files,dep.fileIo,trace.scope('SOURCE_RECHECK'),treeActive));need(primaryFingerprint(source)===sourceBefore);
       for(const [name,row]of copy.files)need(fileIdentity(row.identity,source.files.get(name).identity));
       for(const [name,before]of copy.dirIds){const current=source.dirIds.get(name);need(current&&current.dev===before.dev&&current.ino===before.ino);}
       need(receiptFingerprint(await wait('RECEIPT_RECHECK','RECEIPT',()=>dep.receipt(dep.frontend)))===receiptBefore);
       const tempNow=await lstat(await owned(temp),{bigint:true});need(tempIdentity&&tempNow.dev===tempIdentity.dev&&tempNow.ino===tempIdentity.ino&&!tempNow.isSymbolicLink());
       const scratch=await applicationTree(temp,handles,false,0,0,undefined,dep.fileIo,undefined,treeActive);need(scratch.files.size===0&&scratch.dirs.size===1);verified=code==='OK';return verified;
-    }catch(error){diagnostic.record('ERROR',error);fail('VERIFY');verified=false;return false;}finally{verifications--;}
+    }catch(error){trace.record('ERROR',error);fail('VERIFY');verified=false;return false;}finally{verifications--;}
   };
   const sendFixed=(response,status)=>{response.writeHead(status,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});response.end();};
   const routes=new Set(['/','/iniciar-sesion','/registrarse','/verificar-email','/dashboard','/dashboard/clientes','/dashboard/usuarios','/dashboard/contactos','/dashboard/empresas','/dashboard/tareas']);
@@ -725,7 +726,9 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
       return Object.freeze({schema:1,scope:'OWN_INDEX_GET_HEAD_ONLY',size:row.size,sha256:row.sha256});
     }catch(error){diagnostic.record('ERROR',error);fail('HTTP_PROBE');throw invalid('PRIVACY_APPLICATION_INVALID');}
   })();
-  const closeActual=()=>closeWork??=(async()=>{
+  const closeActual=()=>{if(closeWork)return closeWork;let resolve,reject;
+    closeWork=new Promise((yes,no)=>{resolve=yes;reject=no;}); // Retain BEFORE record/publisher/resource callbacks can reenter.
+    closeOriginal=closeDiagnostic.wait('CLOSE_DRAIN','SETTLE',async()=>{
     if(building&&!servable)diagnostic.record('CLOSE_REQUESTED');
     closing=true;servable=false;
     const stopWorker=()=>{try{if(worker&&!stopSent&&!workerCap?.summary().exited){stopSent=true;worker.postMessage('STOP');}}catch{fail('STOP');}};stopWorker();
@@ -737,25 +740,36 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
     while(socketJoins.size)await Promise.all([...socketJoins]);while(tasks.size)await Promise.all([...tasks]);
     if(indexProbeWork)await indexProbeWork.catch(()=>{});while(indexProbes.size)await Promise.all([...indexProbes].map(slot=>slot.done));
     while(handles.size)await Promise.all([...handles].map(slot=>slot.done));await journalWork;closed=created&&!!identity&&!!tempIdentity&&(!server||serverClosed)&&(!workerCap||!workerCap.summary().pending);
-  })();
+    });void closeOriginal.then(resolve,reject);return closeWork;
+  };
   const summary=()=>Object.freeze({schema:1,scope:'OWN_FRONTEND_INFRA_NOT_E2B',code,ready:listenDone&&!closing&&!serverClosed&&code==='OK',servable,created,closed:closed&&closeCompleteDone&&verifications===0&&journalState!=='PENDING'&&(!journalHandle||journalClosed)&&handles.size===0&&streams.size===0&&sockets.size===0&&tasks.size===0,verified,
     buildAttempted:!!building,workerAttempted:workerAttempt,producerMessages,copiedFiles:copy?.files.size??0,outputFiles:producer?.rows.length??0,requests,openFiles:handles.size,openStreams:streams.size,openSockets:sockets.size,
      ...(httpFailure?{httpDiagnostic:Object.freeze({schema:1,stage:httpFailure.stage,errorCode:httpFailure.errorCode,...httpFailure.state})}:{}),
      ...(journalState?{applicationDiagnosticJournal:Object.freeze({state:journalState,closed:journalState!=='PENDING'&&(!journalHandle||journalClosed),...(journalErrorCode?{errorCode:journalErrorCode}:{})})}:{}),
     ...(diagnostic.snapshot()?{applicationDiagnostic:diagnostic.snapshot()}:{})});
   // Retain ONE complete close, independent of bounded observers. No snapshot/boolean can join or restart this work.
-  const awaitClosed=()=>closeComplete??=(async()=>{
-    await closeActual();if(copy&&producer)await verifyTree(); // Exactly one mandatory full post-physical verification.
-    while(handles.size)await Promise.all([...handles].map(slot=>slot.done)); // Includes FDs/UNKNOWN created by that verification.
-    let joinedJournal;do{joinedJournal=journalWork;await joinedJournal;}while(joinedJournal!==journalWork);
-    closeCompleteDone=true; // Seal synchronously after the LAST retained journal; no admission gap across the final await.
-  })();
+  const awaitClosed=()=>{if(closeComplete)return closeComplete;let resolve,reject;
+    closeComplete=new Promise((yes,no)=>{resolve=yes;reject=no;}); // Same original lifetime, installed BEFORE closeActual callbacks.
+    closeCompleteOriginal=(async()=>{
+      await closeActual();if(copy&&producer)await closeDiagnostic.wait('CLOSE_VERIFY','VERIFY',()=>verifyTree(closeDiagnostic));
+      await closeDiagnostic.wait('CLOSE_FILES','CLOSE_FD',async()=>{while(handles.size)await Promise.all([...handles].map(slot=>slot.done));});
+      await closeDiagnostic.wait('CLOSE_JOURNAL','CLOSE_FD',async()=>{let joinedJournal;do{joinedJournal=journalWork;await joinedJournal;}while(joinedJournal!==journalWork);
+        closeCompleteDone=true; // Seal synchronously after the LAST retained journal; no admission gap across the final await.
+      });
+    })();void closeCompleteOriginal.then(value=>{closeCompleteSettled=true;resolve(value);},error=>{closeCompleteSettled=true;reject(error);});return closeComplete;
+  };
   const close=()=>{const complete=awaitClosed(),view=closeView??=observe(closeActual()).then(()=>complete,()=>{closeView=undefined;fail('CLOSE_TIMEOUT');});
     // The 15s observer bounds RAW physical close only. Its success joins the SAME full proof, without a physical timer on crypto.
     return view.then(summary);}; // Re-observation gets live facts, never a cached evidence snapshot or another verification.
   const verify=async()=>{try{if(closing)await awaitClosed();const result=await verifyTree();if(closing)await journalWork;return result;}catch{fail('VERIFY');return false;}};
+  const capturePendingDiagnostic=(...args)=>{
+    if(args.length)throw invalid('PRIVACY_APPLICATION_DIAGNOSTIC_INVALID');
+    if(!closing||!closeComplete||closeCompleteSettled||closeCompleteDone)throw invalid('PRIVACY_APPLICATION_DIAGNOSTIC_UNAVAILABLE');
+    if(!diagnostic.snapshot()&&!diagnostic.hasPending())throw invalid('PRIVACY_APPLICATION_DIAGNOSTIC_UNAVAILABLE');
+    diagnostic.record('CLOSE_REQUESTED');return diagnostic.snapshot(); // Same immutable, projected first negative; no authority or new close.
+  };
   const capability={};Object.defineProperties(capability,{ready:{value:ready},origin:{value:()=>{need(listenDone&&!closing&&!serverClosed&&code==='OK');return `http://127.0.0.1:${server.address().port}`;}},
-      build:{value:build},probeIndex:{value:probeIndex},close:{value:close},awaitClosed:{value:awaitClosed},verify:{value:verify},summary:{value:summary}});
+      build:{value:build},probeIndex:{value:probeIndex},close:{value:close},awaitClosed:{value:awaitClosed},verify:{value:verify},capturePendingDiagnostic:{value:capturePendingDiagnostic},summary:{value:summary}});
     applicationProofs.set(capability,Object.freeze({runId:cfg.runId,originals:cfg.originals,awaitClosed,
       origins:()=>Object.freeze({origin:capability.origin(),apiOrigin:boundApiOrigin}),check:async()=>{
      await gate();need(indexProbed&&!closing&&servable&&verified&&code==='OK');

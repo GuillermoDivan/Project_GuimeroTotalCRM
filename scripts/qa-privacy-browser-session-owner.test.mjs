@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { root } from './qa-runtime.mjs';
+import { root,OriginalOutputCapture } from './qa-runtime.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 import { createPrivacyBrowserOriginals, installPrivacyBrowserNativeGuard } from './qa-privacy-browser-child.mjs';
 import { openPrivacyUserSession } from './qa-privacy-browser-session-broker.mjs';
@@ -128,6 +128,19 @@ test('SESSION owner late original capture genuine core nine registrations thirte
   f.endWrapper();need(cap.checkOriginals()&&cap.checkOriginals()&&f.state.checkCalls===2,'FRESH_FULL6_EACH_INVOCATION');const final=cap.summary();
   need(final.sequenceObserved&&final.scope==='OWN_SESSION_BROWSER_ONLY'&&final.originalsVerified&&final.captureComplete&&final.c3==='INCOMPLETE'&&!final.passed&&!final.controlPassed&&!final.privacyVerified);
   need(f.state.enumerations===1&&f.http.listenerCount('request')+f.http.listenerCount('response')===0&&f.baseOriginals.summary().browserStdoutEof);safe(final);
+});
+test('SESSION owner finite source observation freshly invokes the same real checker after final originals with six classes including BODY',async()=>{
+  const {f,cap}=await complete({observeChecker:true});f.endWrapper();need(cap.checkOriginals());const before=f.state.checkCalls,w=cap.sourceObservation();need(f.state.checkCalls===before+1&&w.collectorLocation==='OWNER'&&w.collectorInvokedInOwner&&w.collectorVerifiedInOwner&&!w.collectorDirectlyAvailableInRoot&&w.BODY===1&&w.registrations===9&&w.captureState==='FROZEN'&&w.pending===0&&w.sealed&&w.evaluation==='CLEAN'&&Object.isFrozen(w));safe(w);need(JSON.stringify(cap.sourceObservation())===JSON.stringify(w)&&f.state.checkCalls===before+2);
+});
+test('SESSION owner source observation premature extra argument capture checker and STOP faults deny sticky without a cached CLEAN revival',async()=>{
+  const early=await complete();assert.throws(()=>early.cap.sourceObservation());early.f.endWrapper();need(!early.cap.checkOriginals());
+  for(const mode of ['extra','checker','intrinsic','stop','captureExtra','outputIntrinsic']){const {f,cap}=await complete({mutableOriginals:true});f.endWrapper();need(cap.checkOriginals());const old=f.options.originals.checkRegistry,outputOriginal=OriginalOutputCapture.prototype.text;
+    if(mode==='checker')f.options.originals.checkRegistry=()=>true;if(mode==='intrinsic')f.capture.evaluate=()=>({state:'CLEAN'});if(mode==='stop')f.state.alive=false;if(mode==='captureExtra')try{f.baseOriginals.writeWrapper('stdout','late');}catch{}
+    if(mode==='outputIntrinsic')OriginalOutputCapture.prototype.text=()=>'';
+    try{assert.throws(()=>mode==='extra'?cap.sourceObservation(true):cap.sourceObservation());}finally{OriginalOutputCapture.prototype.text=outputOriginal;}f.options.originals.checkRegistry=old;delete f.capture.evaluate;f.state.alive=true;assert.throws(()=>cap.sourceObservation());need(!cap.summary().originalsVerified);}
+});
+test('SESSION owner source observation reentrant checker cannot mint a witness or resurrect previous owner success',async()=>{
+  let cap,reenter=false;const r=await complete({observeChecker:true,onCheck:()=>{if(reenter)try{cap.sourceObservation();}catch{}}});cap=r.cap;r.f.endWrapper();need(cap.checkOriginals());reenter=true;assert.throws(()=>cap.sourceObservation());reenter=false;assert.throws(()=>cap.sourceObservation());
 });
 test('SESSION owner genuine private application reference rejects DATA impostor without creating resources',async()=>{
   const f=fixture();await f.prepare();const cap=openPreparedPrivacyBrowserSessionOwner(f.options);await rejected(cap.ready);const s=await cap.awaitClosed();need(s.closed&&!s.browserObserved&&!f.events.includes('files')&&f.state.frames.length===1);

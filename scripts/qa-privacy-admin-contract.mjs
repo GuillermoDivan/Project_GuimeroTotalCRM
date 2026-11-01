@@ -1,5 +1,6 @@
 // Closed ADMIN metadata only. Parsing never grants FD/process/socket/browser ownership or Native admission.
 import { types } from 'node:util';
+import { projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 const fail=()=>{throw new Error('PRIVACY_ADMIN_MESSAGE');};
 const need=value=>{if(!value)fail();};
 function data(value,keys){need(value&&typeof value==='object'&&!types.isProxy(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value)));
@@ -12,10 +13,14 @@ const core=['STOPPED','HTTP','STATUS','BROKER','REGISTRATION','DENIAL','MAIL','L
 const ownerCodes=['OK',...['ADMISSION','STOPPED','CLOSE','SOURCE','ARTIFACTS','FILES','FAILED','CLOSE_TIMEOUT'].map(c=>'PRIVACY_ADMIN_OWNER_'+c),...core];
 const setupCodes=['OK',...['STOPPED','CLOSE','BOOTSTRAP','FAILED'].map(c=>'PRIVACY_ADMIN_SETUP_'+c),...['ADMISSION','SOURCE','CLOSE'].map(c=>'PRIVACY_ADMIN_ENTRY_'+c)];
 const stages=['BOOTSTRAP','APP_CREATE','APP_READY','STANDBY','BOOTSTRAP_SEND','PEER','CHANNEL_CREATE','CHANNEL_READY','AUTH_SESSION','APP_BUILD',
-  'INDEX_PROBE','INDEX_CHECK','OWNER_CREATE','OWNER_READY','OWNER_JOIN','OWNER_CHECK','APP_CLOSE','CHANNEL_END','COMPLETE','ORIGINALS_CHECK','CLOSE'];
+  'INDEX_PROBE','INDEX_CHECK','OWNER_CREATE','OWNER_READY','OWNER_JOIN','OWNER_CHECK','APP_CLOSE',
+  'APP_CLOSE_GATE','APP_CLOSE_REQUEST','APP_CLOSE_JOIN','APP_CLOSE_POST_GATE','CHANNEL_END','COMPLETE','ORIGINALS_CHECK','CLOSE'];
 function counts(value){if(value===null)return null;const c=data(value,['browser','options','responses','functional','assertions','auxiliary']);
   need(integer(c.browser,100)&&integer(c.options,100)&&integer(c.responses,200)&&integer(c.functional,9)&&integer(c.assertions,7)&&c.auxiliary===null);return Object.freeze(c);}
 const nominalCounts=c=>c&&c.functional===9&&c.assertions===7&&c.browser>=9&&c.responses>=9;
+function progress(value){const s=data(value,['schema','state','actions','registrations','phase','busy','c3']);
+  need(s.schema===1&&['OPEN','OBSERVED','STOPPED','INVALID'].includes(s.state)&&integer(s.actions,9)&&integer(s.registrations,9)
+    &&['INPUTS','TOKENS'].includes(s.phase)&&typeof s.busy==='boolean'&&s.c3==='INCOMPLETE');return Object.freeze(s);}
 export function privacyAdminBootstrap(value,expected,...extra){need(extra.length===0);
   const e=data(expected,['run','operation','nodeResource','jvmResource','deadlineEpoch']);
   need(run(e.run)&&[e.operation,e.nodeResource,e.jvmResource].every(uuid)&&e.nodeResource!==e.jvmResource
@@ -26,20 +31,24 @@ export function privacyAdminBootstrap(value,expected,...extra){need(extra.length
   let u;try{u=new URL(s.origin);}catch{fail();}const port=Number(u.port);
   need(u.protocol==='http:'&&u.hostname==='127.0.0.1'&&port>=1024&&port<=65535&&![8080,4200].includes(port)&&s.origin===u.origin);return Object.freeze(s);
 }
-export function projectAdminOwnerDiagnostic(value,...extra){need(extra.length===0);
+export function projectAdminOwnerDiagnostic(value,...extra){need(extra.length===0&&value&&typeof value==='object'&&!types.isProxy(value));
   const bools=['sequenceObserved','filesCreating','browserCreating','browserObserved','browserJoined','filesJoined','closed','artifactsObserved','artifactSafe',
     'captureSourceComplete','captureComplete','originalsVerified'];
-  const s=data(value,['schema','scope','code','cleanupCode','state',...bools,'registrations','counts','c3','passed','controlPassed','privacyVerified']);
+  const optional=Object.hasOwn(value,'brokerProgress'),s=data(value,['schema','scope','code','cleanupCode','state',...bools,'registrations','counts','c3','passed','controlPassed','privacyVerified',...(optional?['brokerProgress']:[])]);
   need(s.schema===1&&s.scope==='OWN_ADMIN_BROWSER_ONLY'&&ownerCodes.includes(s.code)
     &&[null,'PRIVACY_ADMIN_OWNER_CLOSE','PRIVACY_ADMIN_OWNER_ARTIFACTS'].includes(s.cleanupCode)
     &&['OPENING_OR_RUNNING','CLOSING','CLOSED_PARTIAL'].includes(s.state)&&bools.every(k=>typeof s[k]==='boolean')
     &&integer(s.registrations,256)&&s.c3==='INCOMPLETE'&&s.passed===false&&s.controlPassed===false&&s.privacyVerified===false);
   s.counts=counts(s.counts);
+  if(optional&&s.brokerProgress!==null)s.brokerProgress=progress(s.brokerProgress);
   if(s.sequenceObserved)need(s.code==='OK'&&s.closed&&s.browserJoined&&s.filesJoined&&s.captureSourceComplete&&s.captureComplete&&s.originalsVerified
     &&s.artifactsObserved&&s.artifactSafe&&!s.filesCreating&&!s.browserCreating&&nominalCounts(s.counts));return Object.freeze(s);
 }
-export function projectAdminDiagnostic(value,...extra){need(extra.length===0);const s=data(value,['schema','stage','owner']);
-  need(s.schema===1&&stages.includes(s.stage));s.owner=s.owner===null?null:projectAdminOwnerDiagnostic(s.owner);return Object.freeze(s);}
+export function projectAdminDiagnostic(value,...extra){need(extra.length===0&&value&&typeof value==='object'&&!types.isProxy(value));
+  const optional=Object.hasOwn(value,'applicationDiagnostic'),s=data(value,['schema','stage','owner',...(optional?['applicationDiagnostic']:[])]);
+  need(s.schema===1&&stages.includes(s.stage));s.owner=s.owner===null?null:projectAdminOwnerDiagnostic(s.owner);
+  if(optional&&s.applicationDiagnostic!==null)try{s.applicationDiagnostic=projectPrivacyApplicationDiagnostic(s.applicationDiagnostic);}catch{fail();}
+  return Object.freeze(s);}
 export function privacyAdminEnd(value,...extra){need(extra.length===0);
   need(value&&typeof value==='object'&&!types.isProxy(value));const optional=Object.hasOwn(value,'adminDiagnostic');
   const bools=['sequenceObserved','adminSequenceObserved','indexProbeObserved','appJoined','browserJoined','channelJoined','closed',

@@ -6,6 +6,7 @@ import { createPrivacyBrowserApplication,openPrivacyAdminChannel,__privacyPublic
 import { openPrivacyAdminAuthMailSession } from './qa-privacy-browser-admin-auth-mail-broker.mjs';
 import { openPreparedPrivacyBrowserAdminOwner } from './qa-privacy-browser-admin-owner.mjs';
 import { privacyAdminBootstrap,projectAdminOwnerDiagnostic,projectAdminDiagnostic } from './qa-privacy-admin-contract.mjs';
+import { projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
 const failure=()=>new Error('PRIVACY_ADMIN_SETUP_REJECTED'),need=value=>{if(!value)throw failure();};
 function data(value,keys){need(value&&typeof value==='object'&&!types.isProxy(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value)));
   const names=Reflect.ownKeys(value);need(names.length<=64&&names.every(k=>typeof k==='string')&&(!keys||names.length===keys.length&&names.every(k=>keys.includes(k))));
@@ -29,13 +30,20 @@ function open(options,dep){
   data(cfg.browserConfig,['executable','executableSha256','env']);
   const start=dep.now(),remaining=cfg.deadlineEpoch-dep.epoch();need(Number.isFinite(start)&&remaining>0&&remaining<=600000);
   const deadline=start+remaining,nonce=randomBytes(32).toString('base64url'),probes=new Set(),unknown=new Promise(()=>{}),requested=new WeakSet();
-  let app,channel,owner,session,appFns,channelFns,ownerFns,watcher,watchFns,watchWork,apiOrigin,binding,incomingPeer;
+  let app,channel,owner,session,appFns,channelFns,ownerFns,watcher,watchFns,watchWork,apiOrigin,binding,incomingPeer,captureApplicationDiagnostic,applicationDiagnostic=null;
   let appCreating=false,channelCreating=false,ownerCreating=false,stopping=false,closed=false,workFinished=false,protocolEnded=false;
-  let watchAttempted=false,watchCreating=false,watchValid=false,watchJoined=false;
+  let watchAttempted=false,watchCreating=false,watchValid=false,watchJoined=false,readingSummary=false;
   let appJoined=false,browserJoined=false,channelJoined=false,indexProbeObserved=false,standby=0,code='OK',stage='BOOTSTRAP',failureStage,originalsVerified=false;
   let closeWork,closeView,settle;const workSettlement=new Promise(resolve=>{settle=resolve;});
   const call=(value,methods,key,...args)=>Reflect.apply(methods[key],value,args);
-  const fail=value=>{if(code==='OK'){code=value;failureStage=stage;}originalsVerified=false;};
+  const fail=(value,capture=true)=>{if(code==='OK'){code=value;failureStage=stage;
+    // First fault only, BEFORE rollback may create a different wait. No source read from summary/projection.
+    if(capture&&!readingSummary&&['APP_CLOSE_REQUEST','APP_CLOSE_JOIN'].includes(failureStage)&&captureApplicationDiagnostic)try{
+      const snapshot=Reflect.apply(captureApplicationDiagnostic,app,[]);
+      if(types.isPromise(snapshot)){void Promise.prototype.then.call(snapshot,()=>{},()=>{});throw failure();} // Invalid async DATA; observe rejection, never await/accept it.
+      applicationDiagnostic=projectPrivacyApplicationDiagnostic(snapshot);
+    }catch{applicationDiagnostic=null;}
+  }originalsVerified=false;};
   const admitted=()=>{try{if(cfg.admitEntry()===true&&Number.isFinite(dep.now())&&dep.now()<deadline)return true;}catch{}
     fail('PRIVACY_ADMIN_SETUP_STOPPED');return false;};
   const healthy=()=>Reflect.apply(health,cfg.originals,[])===true;
@@ -57,17 +65,17 @@ function open(options,dep){
   const ended=c=>c&&c.schema===1&&c.scope==='OWN_NODE_CHANNEL_ONLY'&&c.code==='CLOSED_EARLY'&&c.attempted===true&&c.socketObserved===true&&c.creationUnknown===false&&c.connected===true
     &&c.pending===false&&c.transactionPending===false&&c.socketClosed===true&&c.peerEnded===true&&c.writeFinished===true&&c.hadError===false&&c.terminalAck===false&&c.complete===false
     &&c.source?.ended===true&&c.source.failed===false&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&c.source.pendingRead===false;
-  const summary=()=>{let o=null,c=null;try{if(ownerFns)o=ownerState();if(channelFns)c=channelState();}catch{fail('PRIVACY_ADMIN_SETUP_FAILED');}
-    if(ownerFns&&(!o||o.code!=='OK'))fail('PRIVACY_ADMIN_SETUP_FAILED');
+  const summary=()=>{const previous=readingSummary;readingSummary=true;try{let o=null,c=null;try{if(ownerFns)o=ownerState();if(channelFns)c=channelState();}catch{fail('PRIVACY_ADMIN_SETUP_FAILED',false);}
+    if(ownerFns&&(!o||o.code!=='OK'))fail('PRIVACY_ADMIN_SETUP_FAILED',false);
     if(originalsVerified){try{const a=appState();need(admitted()&&healthy()&&preliminary(o)&&o.sequenceObserved&&o.captureComplete&&o.originalsVerified&&ended(c)&&a.closed===true&&a.code==='OK');}
-      catch{fail('PRIVACY_ADMIN_SETUP_FAILED');}}
+      catch{fail('PRIVACY_ADMIN_SETUP_FAILED',false);}}
     const observed=code==='OK'&&originalsVerified&&closed&&protocolEnded&&appJoined&&browserJoined&&channelJoined&&preliminary(o)&&o.sequenceObserved&&ended(c);
-    let diagnostic;if(code!=='OK')diagnostic=projectAdminDiagnostic({schema:1,stage:failureStage,owner:o});
+    let diagnostic;if(code!=='OK')diagnostic=projectAdminDiagnostic({schema:1,stage:failureStage,owner:o,applicationDiagnostic});
     return Object.freeze({schema:1,scope:'OWNED_ADMIN_AUTH_MAIL_PARTIAL',caseId:'AUTH_MAIL',stage:'ADMIN_AUTH_MAIL',result:code==='OK'?'INCOMPLETE_PRIVACY':'INCOMPLETE',code,
       c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false,sequenceObserved:!!observed,adminSequenceObserved:!!observed,
       captureComplete:!!observed&&o.captureComplete,originalsVerified:!!observed,fdClosed:false, // Entry owns the control FD; it must bind its actual closure in END.
       standbyProbes:standby,indexProbeObserved,counts:o?.counts??null,helperJavaHttp:null,appJoined,browserJoined,channelJoined,closed,appCreating,channelCreating,ownerCreating,
-      channelEof:c?.peerEnded===true,channelFinished:c?.writeFinished===true,...(diagnostic?{adminDiagnostic:diagnostic}:{})});};
+      channelEof:c?.peerEnded===true,channelFinished:c?.writeFinished===true,...(diagnostic?{adminDiagnostic:diagnostic}:{})});}finally{readingSummary=previous;}};
   const requestKnown=()=>{try{session?.stop();}catch{fail('PRIVACY_ADMIN_SETUP_CLOSE');}
     for(const [value,methods]of [[owner,ownerFns],[app,appFns],[channel,channelFns]])if(value&&methods?.close&&!requested.has(value)){
       requested.add(value);try{void Promise.resolve(call(value,methods,'close')).catch(()=>fail('PRIVACY_ADMIN_SETUP_CLOSE'));}catch{fail('PRIVACY_ADMIN_SETUP_CLOSE');}}
@@ -105,7 +113,9 @@ function open(options,dep){
     stage='APP_CREATE';await gate();appCreating=true;app=dep.createApplication({runId:cfg.runId,originals:cfg.originals,admitApplication:gate,
       admitApi:async value=>!!apiOrigin&&value===apiOrigin&&await gate()});
     if(types.isPromise(app)){const work=app;app=undefined;app=await work;}
-    const retained=retain(app,['close','awaitClosed','summary','origin','build']);appFns=retained.methods;need(retained.valid);appCreating=false;
+    const retained=retain(app,['close','awaitClosed','summary','origin','build']);appFns=retained.methods;
+    try{const capture=method(app,'capturePendingDiagnostic');if(!types.isProxy(capture))captureApplicationDiagnostic=capture;}catch{} // Optional observation, never an admission/closer substitute.
+    need(retained.valid);appCreating=false;
     stage='APP_READY';await step(()=>own(app,'ready'));const origin=call(app,appFns,'origin');stage='STANDBY';await step(()=>dep.probe(origin,probes));standby=1;
     stage='BOOTSTRAP_SEND';await step(async()=>{
       const frame=privacyAdminBootstrap({schema:1,run:cfg.runId,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource,caseId:'AUTH_MAIL',stage:'ADMIN_AUTH_MAIL',nonce,origin,deadlineEpoch:cfg.deadlineEpoch},
@@ -129,7 +139,8 @@ function open(options,dep){
     if(types.isPromise(owner)){const work=owner;owner=undefined;owner=await work;}const o=retain(owner,['close','awaitClosed','summary','checkOriginals']);ownerFns=o.methods;need(o.valid);ownerCreating=false;
     stage='OWNER_READY';await step(()=>own(owner,'ready'));stage='OWNER_JOIN';await step(()=>call(owner,ownerFns,'awaitClosed'));browserJoined=true;
     stage='OWNER_CHECK';const observed=ownerState();need(preliminary(observed)&&observed.sequenceObserved===false&&observed.captureComplete===false&&observed.originalsVerified===false);
-    stage='APP_CLOSE';await gate();await call(app,appFns,'close');await call(app,appFns,'awaitClosed');await gate();const a=appState();need(a.closed===true&&a.code==='OK');appJoined=true;
+    stage='APP_CLOSE_GATE';await gate();stage='APP_CLOSE_REQUEST';await call(app,appFns,'close');
+    stage='APP_CLOSE_JOIN';await call(app,appFns,'awaitClosed');stage='APP_CLOSE_POST_GATE';await gate();const a=appState();need(a.closed===true&&a.code==='OK');appJoined=true;
     stage='CHANNEL_END';await step(()=>call(channel,channelFns,'endIncomplete'));need(ended(channelState()));protocolEnded=true;stage='COMPLETE';
   }catch{fail('PRIVACY_ADMIN_SETUP_FAILED');}finally{workFinished=true;settle();await startClose();}return summary();})();void done.catch(()=>{});
   const close=()=>{const full=startClose();return closeView??=(async()=>{let timer;try{await Promise.race([full,new Promise(resolve=>{timer=setTimeout(()=>{fail('PRIVACY_ADMIN_SETUP_CLOSE');resolve();},15000);})]);}
