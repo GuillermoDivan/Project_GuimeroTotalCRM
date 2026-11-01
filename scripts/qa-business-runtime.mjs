@@ -37,13 +37,17 @@ function sessionMethod(value,key){sessionNeed(value&&!types.isProxy(value));cons
 function sessionCurrent(record){try{
   sessionNeed(record&&!record.invalid&&!record.closing&&record.dependencies.admit()===true);
   if(record.context)sessionNeed(!record.context.invalid&&!record.context.closing&&record.context.record===record&&record.env===record.context.env);
+  sessionIdentity(record);
+}catch{if(record)record.invalid=true;throw sessionFailure();}}
+// Identity/deadline validation is shared, but terminal checks never request live BOUND/PREPARED roles or new functional admission.
+function sessionIdentity(record){
   sessionNeed(Object.keys(sessionResourceMethods).every(k=>DirectResources.prototype[k]===sessionResourceMethods[k]));
   const now=record.dependencies.now();sessionNeed(Number.isFinite(now)&&now>=record.lastNow&&now<record.monotonicEnd);record.lastNow=now;
   const epoch=record.dependencies.epoch();sessionNeed(Number.isFinite(epoch)&&epoch<record.deadlineEpoch);
   for(const [key,value] of Object.entries({runId:record.run,...record.controllerRefs})){const d=Object.getOwnPropertyDescriptor(record.controller,key);sessionNeed(d&&'value'in d&&d.value===value);}
   if(record.argumentFile){sessionNeed(sessionMethod(record.argumentFile,'close')===record.argumentClose);
     const a=sessionData(record.argumentFile,['file','encoding','close']);sessionNeed(a.file===record.argumentPath&&a.encoding===record.encoding);}
-}catch{if(record)record.invalid=true;throw sessionFailure();}}
+}
 function sessionPrepared(record){
   sessionCurrent(record);const jvm=privacySetupJvmBinding(record.controller,record.jvmCapability,'PREPARED'),node=privacySetupJvmBinding(record.controller,record.nodeCapability,'PREPARED');
   sessionNeed(jvm.CRM_QA_CONTROL_RESOURCE!==node.CRM_QA_CONTROL_RESOURCE&&node.CRM_QA_CONTROL_RESOURCE===record.nodeResource&&jvm.CRM_QA_CONTROL_RESOURCE===record.jvmResource);
@@ -85,6 +89,23 @@ async function prepareNativeSessionSource(javaHome){
 async function sessionSourceFence(record){sessionCurrent(record);if(record.context)await checkSessionSourceContext(record.context);sessionCurrent(record);}
 /** Prepared-role lookup ONLY, not permission to create a Node/JVM or a claim that Root finalization is wired. */
 export function __privacySessionLaunchBinding(options){return sessionLaunchBinding(options,sessionLaunchProofs);}
+/** Closed components only, not Root acceptance. Production still consults ONLY its own proof map. */
+export function __privacySessionClosedBinding(options,...extra){sessionNeed(extra.length===0);return sessionClosedBinding(options,sessionLaunchProofs);}
+function sessionClosedBinding(options,proofs){let known;try{const e=sessionData(options,['controller','launchProof','jvmCapability','run','operation','deadlineEpoch']),r=proofs.get(e.launchProof);
+  sessionNeed(r&&r.controller===e.controller&&r.jvmCapability===e.jvmCapability&&r.run===e.run&&r.operation===e.operation&&r.deadlineEpoch===e.deadlineEpoch&&!r.invalid);
+  known=r;
+  try{sessionIdentity(r);if(r.context)sessionNeed(!r.context.invalid&&r.context.record===r&&r.env===r.context.env);}catch{r.invalid=true;throw sessionFailure();}
+  if(r.setupParent)sessionNeed(!r.setupParent.failed&&!r.setupParent.timedOut&&Object.getOwnPropertyDescriptor(r.parentState,'cancelled')?.value===false);
+  const t=r.transport,m=sessionResourceMethods;sessionNeed(t?.finished&&t.disposed&&r.argumentClosed&&r.jvmLaunch?.child===r.jvmChild&&r.jvmBoundObserved&&r.jvmClosedObserved);
+  const caps=m.capabilities.call(r.controller);sessionNeed(caps.length===2&&caps.includes(r.nodeCapability)&&caps.includes(r.jvmCapability));
+  const resources=[];for(const [cap,child,pid] of [[r.nodeCapability,t.child,t.nodePid],[r.jvmCapability,r.jvmChild,r.jvmPid]]){
+    sessionNeed(child&&!types.isProxy(child)&&Object.getOwnPropertyDescriptor(child,'pid')?.value===pid);const binding=m.binding.call(r.controller,cap),row=m.summary.call(r.controller).resources.find(v=>v.resourceId===binding.CRM_QA_CONTROL_RESOURCE);
+    sessionNeed(row&&row.pid===pid&&row.phase==='CLOSED'&&row.verified&&row.disposed&&!row.failed&&row.exited&&row.streamClosed&&row.bindings===1&&row.closures===1&&row.controlHash===binding.CRM_QA_CONTROL_HASH);
+    resources.push(Object.freeze({...row}));}
+  sessionNeed(r.vector.at(-1)===m.binding.call(r.controller,r.nodeCapability).CRM_QA_CONTROL_RESOURCE&&r.vector.at(-2)===sessionSelector);
+  return Object.freeze({kind:'CLOSED_SESSION_COMPONENTS_NOT_ROOT_ACCEPTANCE',controller:r.controller,nodeCapability:r.nodeCapability,jvmCapability:r.jvmCapability,argumentFile:r.argumentFile,
+    executable:r.executable,classpath:r.classpath,vector:r.vector,resources:Object.freeze(resources),deadlineEpoch:r.deadlineEpoch});
+}catch{if(known?.transport?.finished&&known.transport.disposed&&known.argumentClosed)known.invalid=true;throw sessionFailure();}}
 /** Fixed transport operations, not a phase supplied by DATA. Production consults ONLY its private source map. */
 export function __privacySessionChildSource(options){return sessionChildSource(options,sessionLaunchProofs);}
 /** Production-only parent lookup. No caller epoch, phase, selector, clock, or FAKE closure is admitted. */
@@ -102,7 +123,7 @@ function sessionSetupParent(record,options,privateDeps={}){
   const keys=Reflect.ownKeys(privateDeps);sessionNeed(keys.every(k=>['signals','setTimeout','clearTimeout'].includes(k)));const deps=sessionData(privateDeps,keys);
   const parent=createPrivacySetupParent({controller:record.controller,capability:record.jvmCapability,argumentFile:Object.freeze({close:()=>sessionCloseArguments(record)}),state:o.state,
     startNode:o.startNode,changed:o.changed,incident:o.incident,selector:sessionSelector,nodeObservation:__privacySessionNodeObserved},deps,record);
-  record.setupParent=parent;return parent;
+  record.parentState=o.state;record.setupParent=parent;return parent;
 }
 function sessionCloseArguments(record){return record.argumentClosing??=(async()=>{sessionNeed(record.argumentClose&&!record.argumentBorrowed);
   await Reflect.apply(record.argumentClose,record.argumentFile,[]);record.argumentClosed=true;})();}
@@ -184,6 +205,7 @@ export function __runPrivacyBrowserUserSession(javaHome,dependencies){
 function fakeSessionSource(javaHome,d,context){const proofs=new WeakMap(); // Per-FAKE-invocation lookup, unreachable from production.
   const prepare=async record=>{await prepareSessionSource(record,fakeSessionArgumentOwners);const proof=Object.freeze({});proofs.set(proof,record);record.launchProof=proof;return proof;};
   return sessionSourceBranch(javaHome,{...d,usePrepared:scope=>d.usePrepared(Object.freeze({...scope,lookup:options=>sessionLaunchBinding(options,proofs),childSource:options=>sessionChildSource(options,proofs),
+    closedBinding:(...extra)=>{sessionNeed(extra.length===0);return sessionClosedBinding({controller:scope.controller,launchProof:scope.launchProof,jvmCapability:scope.jvmCapability,run:scope.run,operation:scope.operation,deadlineEpoch:scope.deadlineEpoch},proofs);},
     launchJvm:(create,install,...extra)=>{sessionNeed(extra.length===0);return sessionLaunchJvm(proofs.get(scope.launchProof),create,install);},
     setupParent:(options,privateDeps,...extra)=>{sessionNeed(extra.length===0);return sessionSetupParent(proofs.get(scope.launchProof),options,privateDeps);}}))},prepare,fakeSessionRetainedSources,context);
 }
@@ -216,7 +238,7 @@ async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources
 }
 import { root, backend, frontend, cache, owned, environment, command, wrapper, mavenArgs, sourceSnapshot, treeDigest, safeLine, javaPreflight, nodePreflight, shaFile, OriginalOutputCapture } from './qa-runtime.mjs';
 
-// Physical context only; no caller/selector activates it. No compilation/install/pull/service startup here.
+// Physical context only; no caller/selector activates it. SUT compilation is sealed between original source snapshots.
 const sessionCpFile=path.join(backend,'target','qa-classpath.txt'),sessionManifest=path.join(backend,'src','test','resources','business-selectors.json');
 const sessionTrees=Object.freeze(['src/main','src/test','target/classes','target/test-classes'].map(v=>path.join(backend,...v.split('/'))));
 const sessionAnchors=Object.freeze(['scripts/qa-business-runtime.mjs','scripts/qa-privacy-browser-session-child.mjs','scripts/qa-privacy-browser-session-entry.mjs',
@@ -249,6 +271,8 @@ const nativeSessionContextOperations=Object.freeze({active:requireProcessEffects
     return {receiptSha256:c.receiptOriginal.receiptSha256,installationSha256:c.installOriginal.actual.installationSha256,lockSha256:c.installOriginal.actual.lockSha256,
       executable:c.installOriginal.executable,executableSha256:c.receiptOriginal.receipt.browser.executableSha256,playwright:c.installOriginal.actual.installed.playwright,chromium:c.installOriginal.actual.chromium};},
   docker:sessionDefaultDocker,
+  source:async c=>{const source=await sourceSnapshot();c.active();const trees=[];for(const directory of sessionTrees.slice(0,2)){const tree=await treeDigest(directory);c.active();trees.push({directory,...tree});}return {source,trees};},
+  compile:compileSessionSources,
   inputs:async c=>{const cp=await sessionPhysicalFile(sessionCpFile,c),classpath=new TextDecoder('utf-8',{fatal:true}).decode(cp.bytes).trim().split(path.delimiter);cp.bytes=null;
     sessionNeed(classpath.length===151&&new Set(classpath).size===151&&classpath.every(v=>path.isAbsolute(v)&&!/[\\/]spring-dotenv[\\/]/.test(v)));const files=[];
     for(const file of [c.java,c.javac,process.execPath,c.sdk.executable,sessionCpFile,sessionManifest,...classpath]){const row=await sessionPhysicalFile(file,c);delete row.bytes;files.push(row);c.active();}
@@ -275,6 +299,10 @@ function sessionContextPart(key,value,c){let s;
       &&s.source.inventory==='public-git-files-including-uncommitted'&&s.source.files.every(r=>sessionHex(r.sha256))&&sessionHash(JSON.stringify(s.source.files))===s.source.sha256&&sessionAnchors.every(file=>s.source.files.some(r=>r.file===file)));Object.freeze(s.source);
   }sessionNeed(s);return Object.freeze(s);
 }
+function sessionSourceBefore(value){const s=sessionData(value,['source','trees']);s.source=sessionData(s.source,['head','dirty','inventory','sha256','files']);s.source.files=sessionRows(s.source.files,['file','sha256']);
+  sessionNeed(sessionHex(s.source.sha256)&&s.source.inventory==='public-git-files-including-uncommitted'&&typeof s.source.head==='string'&&typeof s.source.dirty==='boolean'&&s.source.files.every(r=>sessionHex(r.sha256))&&sessionHash(JSON.stringify(s.source.files))===s.source.sha256&&sessionAnchors.every(file=>s.source.files.some(r=>r.file===file)));
+  sessionNeed(Array.isArray(s.trees)&&!types.isProxy(s.trees)&&s.trees.length===2);s.trees=Object.freeze(Array.from({length:2},(_,i)=>{const d=Object.getOwnPropertyDescriptor(s.trees,String(i));sessionNeed(d&&'value'in d);const tree=sessionData(d.value,['directory','sha256','files']);tree.files=sessionRows(tree.files,['file','sha256']);sessionNeed(tree.directory===sessionTrees[i]&&tree.files.every(r=>sessionHex(r.sha256))&&sessionHash(JSON.stringify(tree.files))===tree.sha256);return Object.freeze(tree);}));Object.freeze(s.source);return Object.freeze(s);
+}
 async function sessionContextStep(c,key,fn){c.active();const op={key,work:null,returned:false,value:null};c.operations.push(op);op.work=fn();op.value=await op.work;op.returned=true;c.active();return op.value;}
 async function checkSessionSourceContext(c){try{c.active();for(const key of ['tools','sdk','docker','inputs']){const current=sessionContextPart(key,await sessionContextStep(c,key,()=>c.operationsSource[key](c)),c);sessionNeed(JSON.stringify(current)===JSON.stringify(c[key]));}c.active();return true;}catch{c.invalid=true;throw sessionFailure();}}
 function sessionAdmissionClosed(value){try{const a=sessionData(value,['schema','scope','passed','cancelled','tests','results']);sessionNeed(Array.isArray(a.results)&&!types.isProxy(a.results));
@@ -285,16 +313,23 @@ function sessionAdmissionClosed(value){try{const a=sessionData(value,['schema','
 async function closeSessionSourceContext(c){return c.closingWork??=(async()=>{c.closing=true;try{await c.operationsSource.close(c);}catch{c.uncertain=true;}
   const admission=c.operations.find(op=>op.key==='admission');if(admission?.returned&&!sessionAdmissionClosed(admission.value))c.uncertain=true;
   if(c.sourceWork)await c.sourceWork.then(()=>{},()=>{});
-  if(c.readers.some(r=>r.attempted&&(!r.fd||!r.closed))||c.operations.some(op=>!op.returned&&['reserve','admission','directory','sdk','inputs'].includes(op.key)))c.uncertain=true;
+  if(c.readers.some(r=>r.attempted&&(!r.fd||!r.closed))||c.operations.some(op=>!op.returned&&['reserve','admission','directory','sdk','source','inputs-before','compile','inputs'].includes(op.key)))c.uncertain=true;
   if(c.uncertain)await new Promise(()=>{});c.pending.delete(c);})();}
 async function createSessionSourceContext(javaHome,operationsSource,pending){sessionNeed(typeof javaHome==='string'&&path.isAbsolute(javaHome)&&Object.values(operationsSource).every(v=>typeof v==='function'&&!types.isProxy(v)));
   const run=new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),c={javaHome,run,operation:randomUUID(),directory:path.join(root,'reports','privacy-browser',run),java:path.join(javaHome,'bin',process.platform==='win32'?'java.exe':'java'),javac:path.join(javaHome,'bin',process.platform==='win32'?'javac.exe':'javac'),
     operationsSource,pending,readers:[],operations:[],invalid:false,closing:false,uncertain:false};c.active=()=>{try{sessionNeed(!c.invalid&&!c.closing);operationsSource.active();}catch{c.invalid=true;throw sessionFailure();}};pending.add(c);
   try{c.active();const originalEnv=c.environmentOriginal=operationsSource.environment(javaHome,run);sessionNeed(originalEnv&&!types.isProxy(originalEnv)&&[Object.prototype,null].includes(Object.getPrototypeOf(originalEnv)));c.env={};
     for(const key of Reflect.ownKeys(originalEnv)){sessionNeed(typeof key==='string'&&!['NODE_OPTIONS','JAVA_TOOL_OPTIONS','_JAVA_OPTIONS','JDK_JAVA_OPTIONS'].includes(key));const d=Object.getOwnPropertyDescriptor(originalEnv,key);sessionNeed(d&&'value'in d&&typeof d.value==='string');if(!/^(DOCKER|TESTCONTAINERS)_/.test(key))c.env[key]=d.value;}c.env.CRM_QA_BUSINESS_OPERATION=c.operation;
-    for(const key of ['tools','sdk','docker','inputs'])c[key]=sessionContextPart(key,await sessionContextStep(c,key,()=>operationsSource[key](c)),c);
+    for(const key of ['tools','sdk','docker'])c[key]=sessionContextPart(key,await sessionContextStep(c,key,()=>operationsSource[key](c)),c);
     Object.assign(c.env,{DOCKER_HOST:c.docker.endpoint,CRM_QA_DOCKER_ROUTE_HOST:c.docker.routeHost,TESTCONTAINERS_HOST_OVERRIDE:c.docker.routeHost,TESTCONTAINERS_RYUK_DISABLED:'false',CRM_QA_DOCKER_ID:c.docker.daemonId,TEMP:c.directory,TMP:c.directory,TMPDIR:c.directory});Object.freeze(c.env);
+    c.sourceBefore=sessionSourceBefore(await sessionContextStep(c,'source',()=>operationsSource.source(c)));
+    c.inputsBefore=sessionContextPart('inputs',await sessionContextStep(c,'inputs-before',()=>operationsSource.inputs(c)),c);
+    sessionNeed(JSON.stringify(c.sourceBefore.source)===JSON.stringify(c.inputsBefore.source)&&JSON.stringify(c.sourceBefore.trees)===JSON.stringify(c.inputsBefore.trees.slice(0,2)));
     await sessionContextStep(c,'directory',()=>operationsSource.directory(c));c.reservationOriginal=await sessionContextStep(c,'reserve',()=>operationsSource.reserve(c));
+    c.compilationOriginal=await sessionContextStep(c,'compile',()=>operationsSource.compile(c));const compilation=sessionData(c.compilationOriginal,['exitCode','signal','captureComplete']);sessionNeed(compilation.exitCode===0&&compilation.signal===null&&compilation.captureComplete===true);
+    c.inputs=sessionContextPart('inputs',await sessionContextStep(c,'inputs',()=>operationsSource.inputs(c)),c);
+    sessionNeed(JSON.stringify(c.sourceBefore.source)===JSON.stringify(c.inputs.source)&&JSON.stringify(c.sourceBefore.trees)===JSON.stringify(c.inputs.trees.slice(0,2))); // Never rebase source to post-compile bytes.
+    sessionNeed(JSON.stringify(c.inputsBefore.classpath)===JSON.stringify(c.inputs.classpath)&&c.inputsBefore.files.every((row,i)=>i===4?row.file===c.inputs.files[i].file&&row.sha256===c.inputs.files[i].sha256:JSON.stringify(row)===JSON.stringify(c.inputs.files[i]))); // Only compiler outputs may change, never tools/dependencies/source.
     c.admissionOriginal=await sessionContextStep(c,'admission',()=>operationsSource.admission({java:c.java,env:c.env,launcher:{executable:c.java,encoding:c.tools.encoding},classpath:[sessionTrees[3],sessionTrees[2],...c.inputs.classpath].join(path.delimiter),directory:c.directory}));
     const a=sessionData(c.admissionOriginal,['schema','scope','passed','cancelled','tests','results']);sessionNeed(sessionAdmissionClosed(c.admissionOriginal)&&a.schema===1&&a.scope==='NATIVE_SESSION_ONLY_NO_JUNIT_DOCKER_OR_APP'&&a.passed===true&&a.cancelled===false&&a.tests===8&&Array.isArray(a.results)&&!types.isProxy(a.results)&&a.results.length===8);
     for(let i=0;i<8;i++){const row=a.results[i];sessionNeed(row&&row.mode===businessAdmissionModes[i]&&row.passed===true&&row.rootClosed===true&&row.direct?.resources?.every(v=>v.exited&&v.streamClosed&&v.disposed&&!v.failed));}
@@ -345,6 +380,15 @@ export const businessNativeSelections = Object.freeze({
 export function __createPrivacySetupParent(options,privateDeps={}) {
   if(!['privacy-browser-auth-mail','privacy-browser-build-register-control','privacy-browser-public-auth-mail','privacy-browser-admin-auth-mail'].includes(options.selector??'privacy-browser-auth-mail'))throw new Error('PRIVACY_SETUP_SELECTOR_REJECTED');
   return createPrivacySetupParent(options,privateDeps);
+}
+// Same fixed SUT Maven command as PF00–04. This returns transport, not compilation/source authority.
+function businessCompilationCommand(){return command(wrapper().executable,mavenArgs(['--offline','resources:resources','resources:testResources','compiler:compile','compiler:testCompile','-DskipTests',
+  'org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath','-DincludeScope=test','-DexcludeArtifactIds=spring-dotenv','-Dmdep.outputFile=target/qa-classpath.txt']));}
+async function compileSessionSources(c){c.active();const tool=businessCompilationCommand();c.compilerOriginal=spawnSync(tool.executable,tool.args,{cwd:backend,env:c.env,windowsHide:true,windowsVerbatimArguments:tool.windowsVerbatimArguments,timeout:120000,maxBuffer:4*1024*1024});
+  c.active();const result=c.compilerOriginal,capture=c.compilerCapture=new OriginalOutputCapture(8388608);
+  for(const channel of ['stdout','stderr']){sessionNeed(Buffer.isBuffer(result[channel]));capture.write(channel,result[channel]);capture.end(channel);}sessionNeed(capture.verified()&&!result.error&&result.status===0&&result.signal===null&&capture.channels.stderr.bytes===0);
+  const text=capture.text('stdout'),lines=text.split(/\r?\n/);sessionNeed(text.endsWith('\n')&&lines.every(line=>line===''||/^\[INFO\](?: [^\r\n\0]{0,8192})?$/.test(line))&&lines.includes('[INFO] BUILD SUCCESS'));
+  c.active();return Object.freeze({exitCode:result.status,signal:result.signal,captureComplete:true});
 }
 function createPrivacySetupParent({ controller, capability, argumentFile, state, startNode, changed, incident, selector='privacy-browser-auth-mail', nodeObservation = outcome => outcome?.controlPassed===true }, privateDeps = {},sessionRecord) {
   const boundNodeDeadline=!!sessionRecord||['privacy-browser-public-auth-mail','privacy-browser-admin-auth-mail'].includes(selector);
@@ -834,8 +878,7 @@ async function runSelection(javaHome, selector, controls = null, release = async
   env.TEMP = env.TMP = env.TMPDIR = directory;
   const java = path.join(javaHome, 'bin', process.platform === 'win32' ? 'java.exe' : 'java');
   const launcher = probeJavaLauncher(java, env);
-  const tool = command(wrapper().executable, mavenArgs(['--offline', 'resources:resources', 'resources:testResources', 'compiler:compile', 'compiler:testCompile', '-DskipTests',
-    'org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath', '-DincludeScope=test', '-DexcludeArtifactIds=spring-dotenv', '-Dmdep.outputFile=target/qa-classpath.txt']));
+  const tool = businessCompilationCommand();
   const compilation = spawnSync(tool.executable, tool.args, { cwd: backend, env, windowsHide: true, windowsVerbatimArguments: tool.windowsVerbatimArguments, encoding: 'utf8', timeout: 120000, maxBuffer: 4 * 1024 * 1024 });
   for (const line of `${compilation.stdout ?? ''}\n${compilation.stderr ?? ''}`.split(/\r?\n/)) { const safe = safeLine(line); if (safe) console.log(safe); }
   if (compilation.error || compilation.status !== 0) throw new Error('BUSINESS_COMPILATION_FAILED');

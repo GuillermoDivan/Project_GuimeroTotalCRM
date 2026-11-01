@@ -13,7 +13,7 @@ import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __p
   runPrivacyBrowserPublicAuthMail, __privacyPublicNodeObserved, __privacyPublicSequenceCandidate, __privacyPublicSequenceEligible, __reconcilePrivacyPublicSequence, __privacyPublicResult,
   __finalizePrivacyPublicEvidence, runPrivacyBrowserAdminAuthMail, __privacyAdminNodeObserved, __privacyAdminSequenceCandidate,
   __privacyAdminSequenceEligible, __reconcilePrivacyAdminSequence, __privacyAdminResult, __privacyAdminRuntimeBootstrap,
-  runPrivacyBrowserUserSession,__runPrivacyBrowserUserSession,__privacySessionLaunchBinding,__privacySessionChildSource,__privacySessionSetupParent,__privacySessionNodeObserved,__privacySessionSequenceCandidate,__runPrivacySessionSourceContext } from './qa-business-runtime.mjs';
+  runPrivacyBrowserUserSession,__runPrivacyBrowserUserSession,__privacySessionLaunchBinding,__privacySessionClosedBinding,__privacySessionChildSource,__privacySessionSetupParent,__privacySessionNodeObserved,__privacySessionSequenceCandidate,__runPrivacySessionSourceContext } from './qa-business-runtime.mjs';
 import { DirectResources } from './qa-process-effects.mjs';
 import { cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
@@ -1078,17 +1078,19 @@ test('SESSION parent Node creator without an original return retains UNKNOWN whi
 // Context effects are ALL FAKE. Only the existing CP151 text is read; no Java/Docker/npm/SDK/install/preparation is invoked.
 async function sessionContextFixture(config={}){
   const cp=(await readFile(path.join(root,'backend/target/qa-classpath.txt'),'utf8')).trim().split(path.delimiter),h='a'.repeat(64),digest=rows=>createHash('sha256').update(JSON.stringify(rows)).digest('hex');
-  const state={active:true,order:[],directory:0,reserve:0,admission:0,close:0,drift:null,preflightReturned:false,environments:[]};
+  const state={active:true,order:[],directory:0,reserve:0,admission:0,close:0,drift:null,preflightReturned:false,environments:[],compiles:0};
   const anchors=['scripts/qa-business-runtime.mjs','scripts/qa-privacy-browser-session-child.mjs','scripts/qa-privacy-browser-session-entry.mjs','scripts/qa-privacy-session-contract.mjs',
     'backend/src/test/java/com/Guimero/GestionTotal/BusinessFixtureMain.java','backend/src/test/java/com/Guimero/GestionTotal/PrivacySessionBrowserFixtureIT.java','backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java','backend/src/test/java/com/Guimero/GestionTotal/BusinessAdmissionMain.java'];
   const operations={active:()=>{if(!state.active)throw new Error('PRIVATE_SOURCE');},environment:(_home,run)=>({PATH:'FAKE_CONTEXT_PATH',CRM_QA_RUN_ID:run,DOCKER_HOST:'ignored-foreign-env'}),
     tools:async c=>{state.order.push('tools');state.environments.push(c.env);if(config.failTools)throw new Error('PRIVATE_SOURCE');return {javaVersion:state.drift==='jdk'?'22.0.1':'21.0.12',javacVersion:'21.0.12',nodeVersion:'24.14.1',npmVersion:'11.11.0',executable:c.java,encoding:'UTF-8'};},
     sdk:async()=>{state.order.push('sdk');return {receiptSha256:h,installationSha256:state.drift==='sdk'?'b'.repeat(64):h,lockSha256:h,executable:path.join(root,'reports','tool-cache','browsers','FAKE_CONTEXT.exe'),executableSha256:h,playwright:'1.62.1',chromium:'151.0.7922.34'};},
     docker:async()=>{state.order.push('docker');return {endpoint:'npipe://./pipe/docker_engine',kind:'npipe',routeHost:'127.0.0.1',daemonId:'FAKE_DAEMON',image:state.drift==='docker'?'sha256:'+'0'.repeat(64):'sha256:a532724022429812ec797c285c1b540a644c15e248579c6bfdf12a8fbaab4964',minimumApi:'1.44'};},
+    source:async c=>{state.order.push('source');const inputs=await operations.inputs(c);config.afterSource?.(state);return {source:inputs.source,trees:inputs.trees.slice(0,2)};},
+    compile:async c=>{state.order.push('compile');state.compiles++;config.afterCompile?.(c,state);return {exitCode:config.compileFail?1:0,signal:null,captureComplete:!config.compilePartial};},
     inputs:async c=>{state.order.push('inputs');const classpath=[...cp];if(config.shortCp)classpath.pop();if(config.dotEnv)classpath[0]=path.join(root,'FAKE','spring-dotenv','FAKE.jar');if(state.drift==='cp')classpath.reverse();
       const files=[c.java,c.javac,process.execPath,c.sdk.executable,path.join(root,'backend/target/qa-classpath.txt'),path.join(root,'backend/src/test/resources/business-selectors.json'),...classpath]
-        .map((file,i)=>({file,realpath:file,dev:'1',ino:String(i+1),size:'1',mtime:'1',ctime:'1',sha256:state.drift==='binary'&&i===0?'b'.repeat(64):h}));
-      const trees=['src/main','src/test','target/classes','target/test-classes'].map((v,i)=>{const rows=[{file:'FAKE_CONTEXT_ONLY',sha256:state.drift==='compiled'&&i===3?'b'.repeat(64):h}];return {directory:path.join(root,'backend',...v.split('/')),files:rows,sha256:digest(rows)};});
+        .map((file,i)=>({file,realpath:file,dev:'1',ino:String(i+1),size:'1',mtime:'1',ctime:'1',sha256:(state.drift==='binary'&&i===0||state.drift==='dependency'&&i===6)?'b'.repeat(64):h}));
+      const trees=['src/main','src/test','target/classes','target/test-classes'].map((v,i)=>{const rows=[{file:'FAKE_CONTEXT_ONLY',sha256:state.drift==='compiled'&&i===3?'c'.repeat(64):state.compiles>0&&i>=2?'b'.repeat(64):h}];return {directory:path.join(root,'backend',...v.split('/')),files:rows,sha256:digest(rows)};});
       const rows=anchors.map((file,i)=>({file,sha256:state.drift==='source'&&i===0?'b'.repeat(64):h}));return {classpath,files,trees,source:{head:'f'.repeat(40),dirty:true,inventory:'public-git-files-including-uncommitted',files:rows,sha256:digest(rows)}};},
     directory:async()=>{state.order.push('directory');state.directory++;if(config.directoryThrow)throw new Error('PRIVATE_SOURCE');},
     reserve:async()=>{state.order.push('reserve');state.reserve++;return Object.freeze({FAKE_RESERVATION_ONLY:true});},
@@ -1098,11 +1100,11 @@ async function sessionContextFixture(config={}){
   };
   return {state,operations,cp,run:action=>__runPrivacySessionSourceContext(path.resolve('FAKE_JDK21_SOURCE'),operations,async scope=>{state.preflightReturned=true;return action(scope);})};
 }
-test('SESSION physical context source code uses original preflight SDK installation admission bindings without a compile or operational entry',async()=>{
+test('SESSION physical context code uses original preflight SDK causal SUT compilation and admission without an operational entry',async()=>{
   const source=await readFile(path.join(root,'scripts/qa-business-runtime.mjs'),'utf8');
   for(const literal of ['await javaPreflight(c.javaHome,p)','await nodePreflight(p)','probeJavaLauncher(c.java,c.env)','await browserReceipt(frontend,cache,c.receiptOriginal.receipt)',
     'await readPrivacyBrowserControlReceipt(c.receiptOriginal.receiptSha256)','admission:runBusinessAdmission','await treeDigest(directory)','await sourceSnapshot()','reader.fd=await io.open(file,\'r\')','const sessionFileIO=Object.freeze({realpath,lstat,open})',
-    'nativeSessionContexts.add(context)','record.context===context'])assert.equal(source.includes(literal),true,'FIXED_NATIVE_CONTEXT_HELPER_MISSING');
+    'nativeSessionContexts.add(context)','record.context===context','compile:compileSessionSources','const tool = businessCompilationCommand()'])assert.equal(source.includes(literal),true,'FIXED_NATIVE_CONTEXT_HELPER_MISSING');
   const producer=source.slice(source.indexOf('const sessionCpFile='),source.indexOf('\nfunction docker('));assert.equal(producer.includes('spawnSync('),false);assert.equal(producer.includes('mavenArgs('),false);
   const module=await import('./qa-business-runtime.mjs');for(const name of ['prepareNativeSessionSource','createSessionSourceContext','nativeSessionContextOperations','nativeSessionContexts'])assert.equal(Object.hasOwn(module,name),false);
   await assert.rejects(runPrivacyBrowserUserSession(path.resolve('FAKE_JDK21_SOURCE')));assert.equal(businessNativeSelections['privacy-browser-user-session'],undefined);
@@ -1151,4 +1153,37 @@ test('SESSION original file FD EOF binding and unknown directory admission or re
     assert.equal(returned,false);assert.equal(c.state.preflightReturned,false);assert.equal(c.state.directory,1);assert.equal(c.state.reserve,config.directoryThrow?0:1);assert.equal(c.state.close,1);}
   const failed=await sessionContextFixture(),bad=model(true),entered=parentDeferred();let returned=false;void failed.run(async context=>{await assert.rejects(context.readBinding(path.join(context.data().javaHome,'bin','FAKE_READONLY'),bad.io),error=>error.message==='PRIVACY_SESSION_SOURCE_REJECTED'&&error.cause===undefined);entered.resolve();}).then(()=>{returned=true;},()=>{returned=true;});
   await entered.promise;await parentTurn();assert.equal(returned,false);assert.equal(bad.state.closes,1);assert.equal(bad.state.closed,false);assert.equal(failed.state.close,1);
+});
+test('SESSION SUT compiler runs once before sealing new compiled trees while source and all dependencies remain original',async()=>{
+  const c=await sessionContextFixture();await c.run(async context=>{assert.equal(c.state.compiles,1);assert.ok(c.state.order.indexOf('source')<c.state.order.indexOf('compile'));assert.ok(c.state.order.indexOf('compile')<c.state.order.indexOf('admission'));
+    const data=context.data();assert.ok(data.trees.slice(2).every(tree=>tree.files[0].sha256==='b'.repeat(64)));assert.ok(data.trees.slice(0,2).every(tree=>tree.files[0].sha256==='a'.repeat(64)));
+    await context.check();await context.check();assert.equal(c.state.compiles,1);assert.equal(c.state.admission,1);assert.equal(businessNativeSelections['privacy-browser-user-session'],undefined);
+  });assert.equal(c.state.close,1);
+});
+test('SESSION failed or incomplete compiler capture never seals context or starts admission or Root roles',async()=>{
+  for(const config of [{compileFail:true},{compilePartial:true}]){const c=await sessionContextFixture(config),f=sessionSourceFixture(()=>{throw new Error('NO_ROOT_ALLOWED');});
+    await assert.rejects(c.run(context=>context.prepare(f.dependencies)));assert.equal(c.state.compiles,1);assert.equal(c.state.admission,0);assert.equal(c.state.preflightReturned,false);assert.equal(f.state.files.length,0);assert.equal(c.state.close,1);}
+});
+test('SESSION compilation cannot rebase changed source binary dependencies or classpath into its postcompile seal',async()=>{
+  for(const drift of ['source','binary','dependency','cp']){const c=await sessionContextFixture({afterCompile:(_context,state)=>{state.drift=drift;}});
+    await assert.rejects(c.run(()=>{throw new Error('NO_CONTEXT_ALLOWED');}));assert.equal(c.state.compiles,1);assert.equal(c.state.admission,0);assert.equal(c.state.preflightReturned,false);assert.equal(c.state.close,1);}
+  const early=await sessionContextFixture({afterSource:state=>{state.drift='source';},afterCompile:(_context,state)=>{state.drift=null;}});await assert.rejects(early.run(()=>{throw new Error('NO_CONTEXT_ALLOWED');}));assert.equal(early.state.compiles,0);assert.equal(early.state.directory,0);assert.equal(early.state.close,1);
+});
+async function closedSessionModel(input){const m=await sessionParentModel(input);await m.parent.prepareNode();await m.launch();assert.equal(m.ackJvm('BOUND'),true);
+  m.source.peer({run:input.scope.run,operation:input.scope.operation,resource:m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE,port:45124,session:'33333333-3333-4333-8333-333333333333'},input.scope.jvmCapability);
+  await m.finishNode();assert.equal(m.ackJvm('CLOSED'),true);m.jvm.emit('exit',0,null);m.jvm.emit('close',0,null);await m.parent.disposeRoots();return m;
+}
+test('SESSION terminal lookup validates original CLOSED disposed roles without live phase admission or promoting Root acceptance',async()=>{
+  let observed=false;const f=sessionSourceFixture(async input=>{assert.throws(()=>input.scope.closedBinding());input.scope.controller.summary=()=>({registeredResourcesClosed:true,resources:[]});assert.throws(()=>input.scope.closedBinding());
+    delete input.scope.controller.summary;const m=await closedSessionModel(input),terminal=input.scope.closedBinding();assert.equal(terminal.kind,'CLOSED_SESSION_COMPONENTS_NOT_ROOT_ACCEPTANCE');assert.equal(terminal.controller,input.scope.controller);assert.equal(terminal.argumentFile,input.state.argument);
+    assert.equal(terminal.resources.length,2);assert.ok(terminal.resources.every(r=>r.verified&&r.disposed&&r.phase==='CLOSED'));assert.ok(Object.isFrozen(terminal)&&Object.isFrozen(terminal.resources));
+    assert.equal(Object.hasOwn(terminal,'sessionSourcesVerified'),false);assert.equal(Object.hasOwn(terminal,'rootAcceptance'),false);assert.throws(()=>__privacySessionClosedBinding(productionSessionOptions(input.scope)));
+    await m.parent.rollback();assert.throws(()=>input.scope.closedBinding());observed=true;
+  });await assert.rejects(f.run());assert.equal(observed,true);assert.equal(f.state.argumentCloses,1);assert.ok(f.state.files.every(fd=>fd.closed));
+});
+test('SESSION terminal proof denies original argfile PID or deadline drift after closure and cannot revive from restored fields',async()=>{
+  for(const mode of ['argfile','pid','deadline']){let denied=false;const f=sessionSourceFixture(async input=>{const m=await closedSessionModel(input),file=input.state.argument.file,pid=m.jvm.pid,now=input.state.now;
+    if(mode==='argfile')input.state.argument.file+='-foreign';if(mode==='pid')m.jvm.pid=99999;if(mode==='deadline')input.state.now=600100;
+    assert.throws(()=>input.scope.closedBinding());input.state.argument.file=file;m.jvm.pid=pid;input.state.now=now;assert.throws(()=>input.scope.closedBinding());await m.parent.rollback();denied=true;
+  });await assert.rejects(f.run());assert.equal(denied,true);assert.equal(f.state.argumentCloses,1);assert.ok(f.state.files.every(fd=>fd.closed));}
 });
