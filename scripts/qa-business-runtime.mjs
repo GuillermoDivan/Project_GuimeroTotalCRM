@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { mkdir, readFile, writeFile, open, lstat,realpath } from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { hostname } from 'node:os';
 import { types } from 'node:util';
 import { DirectResources, requireProcessEffectsActive } from './qa-process-effects.mjs';
@@ -11,7 +11,10 @@ import { FrontendReservationOwner as ReservationOwner } from './qa-privacy-front
 import { validateDockerSelection, mappedSocketOverride } from './qa-docker.mjs';
 import { writeJavaArguments, probeJavaLauncher } from './qa-java-arguments.mjs';
 import { releaseReservation, cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
-import { runBusinessAdmission } from './qa-business-admission.mjs';
+import { runBusinessAdmission, businessAdmissionModes } from './qa-business-admission.mjs';
+import { browserReceipt } from './qa-frontend.mjs';
+import { readPrivacyBrowserControlReceipt } from './qa-privacy-browser.mjs';
+import { samePhysicalPath } from './qa-path-identity.mjs';
 import { businessApiEntries } from './qa-business.mjs';
 import { startBusinessBrowserChild, startPrivacyBrowserE2BChild, startPrivacyBrowserBuildChild, privacySetupJvmBinding, privacyPublicEndWithInvalid, businessBrowserCases,browserOutcomeAccepted,privacySetupBudgets } from './qa-business-browser-child.mjs';
 import { knownSecretVariants } from './qa-privacy-browser-capture.mjs';
@@ -23,6 +26,7 @@ import { privacySessionBootstrap, privacySessionPeer, privacySessionEnd } from '
 // Prepared SESSION source only. No Root selector/finalizer/Native route is connected by this checkpoint.
 const sessionLaunchProofs=new WeakMap(),sessionArgumentOwners=new WeakSet(),sessionRetainedSources=new Set(); // Production only.
 const fakeSessionArgumentOwners=new WeakSet(),fakeSessionRetainedSources=new Set(); // Never consulted as production authority.
+const nativeSessionContexts=new WeakSet(),nativeSessionPendingContexts=new Set(); // Only the fixed physical producer can register here.
 const sessionSelector='privacy-browser-user-session',sessionSelection=Object.freeze({ids:Object.freeze(['PF05']),deadlineMs:600000,cancellation:false});
 const sessionResourceMethods=Object.freeze(Object.fromEntries(['prepare','launch','stop','dispose','owns','binding','summary','capabilities'].map(k=>[k,DirectResources.prototype[k]])));
 const sessionFailure=()=>new Error('PRIVACY_SESSION_SOURCE_REJECTED'),sessionNeed=value=>{if(!value)throw sessionFailure();};
@@ -32,6 +36,7 @@ function sessionData(value,keys){sessionNeed(value&&typeof value==='object'&&!ty
 function sessionMethod(value,key){sessionNeed(value&&!types.isProxy(value));const d=Object.getOwnPropertyDescriptor(value,key);sessionNeed(d&&'value'in d&&typeof d.value==='function'&&!types.isProxy(d.value));return d.value;}
 function sessionCurrent(record){try{
   sessionNeed(record&&!record.invalid&&!record.closing&&record.dependencies.admit()===true);
+  if(record.context)sessionNeed(!record.context.invalid&&!record.context.closing&&record.context.record===record&&record.env===record.context.env);
   sessionNeed(Object.keys(sessionResourceMethods).every(k=>DirectResources.prototype[k]===sessionResourceMethods[k]));
   const now=record.dependencies.now();sessionNeed(Number.isFinite(now)&&now>=record.lastNow&&now<record.monotonicEnd);record.lastNow=now;
   const epoch=record.dependencies.epoch();sessionNeed(Number.isFinite(epoch)&&epoch<record.deadlineEpoch);
@@ -46,27 +51,38 @@ function sessionPrepared(record){
 }
 // Shared preparation algorithm, NOT a mint or source discriminator. Each entry owns separate registries.
 async function prepareSessionSource(record,argumentOwners){
-  const d=record.dependencies,m=DirectResources.prototype;sessionCurrent(record);
+  const d=record.dependencies,m=DirectResources.prototype;await sessionSourceFence(record);
   record.preparePending=true;record.jvmCapability=await m.prepare.call(record.controller,path.join(record.directory,'privacy-session-jvm-control.ctl'));record.preparePending=false;sessionCurrent(record);
+  await sessionSourceFence(record);
   record.preparePending=true;record.nodeCapability=await m.prepare.call(record.controller,path.join(record.directory,'privacy-session-node-control.ctl'));record.preparePending=false;sessionCurrent(record);
+  await sessionSourceFence(record);
   const jvm=privacySetupJvmBinding(record.controller,record.jvmCapability,'PREPARED'),node=privacySetupJvmBinding(record.controller,record.nodeCapability,'PREPARED');
   record.nodeResource=node.CRM_QA_CONTROL_RESOURCE;record.jvmResource=jvm.CRM_QA_CONTROL_RESOURCE;sessionNeed(record.nodeResource!==record.jvmResource);
   const cp=await d.classpath();sessionCurrent(record);sessionNeed(Array.isArray(cp)&&!types.isProxy(cp)&&Object.getPrototypeOf(cp)===Array.prototype&&cp.length===151&&Reflect.ownKeys(cp).length===152);
   record.classpath=Object.freeze(Array.from({length:151},(_,i)=>{const v=Object.getOwnPropertyDescriptor(cp,String(i));sessionNeed(v&&'value'in v&&typeof v.value==='string'&&path.isAbsolute(v.value));return v.value;}));sessionNeed(new Set(record.classpath).size===151);
+  if(record.context)sessionNeed(record.classpath.every((file,i)=>file===record.context.inputs.classpath[i]));
   const executable=path.join(record.javaHome,'bin',process.platform==='win32'?'java.exe':'java'),launcher=await d.launcher(executable);sessionCurrent(record);
   const l=sessionData(launcher,['executable','encoding']);sessionNeed(l.executable===executable&&['UTF-8','windows-1252'].includes(l.encoding));record.executable=executable;record.encoding=l.encoding;
+  if(record.context)sessionNeed(executable===record.context.tools.executable&&l.encoding===record.context.tools.encoding);
   record.vector=Object.freeze(['-Dspring.dotenv.enabled=false','-Dspring.devtools.restart.enabled=false','-Duser.home='+record.directory,'-Djava.io.tmpdir='+record.directory,
-    '-cp',[path.join(backend,'target','test-classes'),path.join(backend,'target','classes'),...record.classpath].join(path.delimiter),'com.Guimero.GestionTotal.BusinessFixtureMain','privacy-browser-user-session',record.nodeResource]);
+    ...(record.context?['-Dapi.version='+record.context.docker.minimumApi]:[]),'-cp',[path.join(backend,'target','test-classes'),path.join(backend,'target','classes'),...record.classpath].join(path.delimiter),'com.Guimero.GestionTotal.BusinessFixtureMain','privacy-browser-user-session',record.nodeResource]);
+  await sessionSourceFence(record);
   record.argumentPending=true;record.argumentFile=await d.arguments(path.join(record.directory,'arguments'),record.vector,launcher); // FIRST original return, before validation/gate.
   record.argumentBorrowed=!!record.argumentFile&&argumentOwners.has(record.argumentFile);
   try{record.argumentClose=sessionMethod(record.argumentFile,'close');}catch{}record.argumentPending=false;
   const a=sessionData(record.argumentFile,['file','encoding','close']);sessionNeed(record.argumentClose&&a.encoding===record.encoding&&typeof a.file==='string'&&path.isAbsolute(a.file)
     &&path.dirname(a.file)===path.join(record.directory,'arguments')&&!argumentOwners.has(record.argumentFile));record.argumentPath=a.file;argumentOwners.add(record.argumentFile);
-  sessionPrepared(record);
+  sessionPrepared(record);await sessionSourceFence(record);
 }
 // Only the fixed production entry can call this private mint; no dependency/flag/JSON chooses this registry.
-async function prepareNativeSessionSource(record){await prepareSessionSource(record,sessionArgumentOwners);
-  const proof=Object.freeze({});sessionLaunchProofs.set(proof,record);record.launchProof=proof;return proof;}
+async function prepareNativeSessionSource(javaHome){
+  const context=await createSessionSourceContext(javaHome,nativeSessionContextOperations,nativeSessionPendingContexts);nativeSessionContexts.add(context);
+  try{return await sessionSourceBranch(context.javaHome,sessionContextSourceDependencies(context,nativeSessionSource),async record=>{
+    sessionNeed(nativeSessionContexts.has(context)&&record.context===context);await prepareSessionSource(record,sessionArgumentOwners);await sessionSourceFence(record);
+    const proof=Object.freeze({});sessionLaunchProofs.set(proof,record);record.launchProof=proof;return proof;
+  },sessionRetainedSources,context);}finally{await closeSessionSourceContext(context);}
+}
+async function sessionSourceFence(record){sessionCurrent(record);if(record.context)await checkSessionSourceContext(record.context);sessionCurrent(record);}
 /** Prepared-role lookup ONLY, not permission to create a Node/JVM or a claim that Root finalization is wired. */
 export function __privacySessionLaunchBinding(options){return sessionLaunchBinding(options,sessionLaunchProofs);}
 /** Fixed transport operations, not a phase supplied by DATA. Production consults ONLY its private source map. */
@@ -157,21 +173,27 @@ const nativeSessionSource=Object.freeze({validate:async()=>{requireProcessEffect
   controller:cfg=>new DirectResources(cfg),classpath:async()=>{const raw=await readFile(path.join(backend,'target','qa-classpath.txt'),'utf8');return raw.trim().split(path.delimiter);},
   launcher:async executable=>({executable,encoding:probeJavaLauncher(executable,process.env).encoding}),arguments:writeJavaArguments,
   usePrepared:async()=>{throw new Error('PRIVACY_SESSION_ROOT_NOT_CONNECTED');}});
-export function runPrivacyBrowserUserSession(javaHome){return retainPrivacyBrowserLifetime(sessionSourceBranch(javaHome,nativeSessionSource,prepareNativeSessionSource,sessionRetainedSources));}
+export function runPrivacyBrowserUserSession(javaHome){return retainPrivacyBrowserLifetime((async()=>{
+  await nativeSessionSource.validate(javaHome); // Still rejects BEFORE context/tool/reservation/directory/FD creators.
+  return prepareNativeSessionSource(javaHome);
+})());}
 /** Explicit FAKE effect seam for this fixed source branch; not a JSON/CLI selector or an exported proof factory. */
 export function __runPrivacyBrowserUserSession(javaHome,dependencies){
-  const d=sessionData(dependencies,Object.keys(nativeSessionSource)),proofs=new WeakMap(); // Per-FAKE-invocation lookup, unreachable from production.
+  return fakeSessionSource(javaHome,sessionData(dependencies,Object.keys(nativeSessionSource)));
+}
+function fakeSessionSource(javaHome,d,context){const proofs=new WeakMap(); // Per-FAKE-invocation lookup, unreachable from production.
   const prepare=async record=>{await prepareSessionSource(record,fakeSessionArgumentOwners);const proof=Object.freeze({});proofs.set(proof,record);record.launchProof=proof;return proof;};
   return sessionSourceBranch(javaHome,{...d,usePrepared:scope=>d.usePrepared(Object.freeze({...scope,lookup:options=>sessionLaunchBinding(options,proofs),childSource:options=>sessionChildSource(options,proofs),
     launchJvm:(create,install,...extra)=>{sessionNeed(extra.length===0);return sessionLaunchJvm(proofs.get(scope.launchProof),create,install);},
-    setupParent:(options,privateDeps,...extra)=>{sessionNeed(extra.length===0);return sessionSetupParent(proofs.get(scope.launchProof),options,privateDeps);}}))},prepare,fakeSessionRetainedSources);
+    setupParent:(options,privateDeps,...extra)=>{sessionNeed(extra.length===0);return sessionSetupParent(proofs.get(scope.launchProof),options,privateDeps);}}))},prepare,fakeSessionRetainedSources,context);
 }
-async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources){
+async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources,context){
   sessionNeed(typeof javaHome==='string'&&path.isAbsolute(javaHome)&&Object.values(dependencies).every(f=>typeof f==='function'&&!types.isProxy(f)));
   await dependencies.validate(javaHome); // Native checkpoint rejects HERE, before directory/FD/argfile/Node/JVM creators.
   const epoch=dependencies.epoch(),now=dependencies.now();sessionNeed(Number.isSafeInteger(epoch)&&epoch>0&&epoch<=Number.MAX_SAFE_INTEGER-600000&&Number.isFinite(now));
-  const run=new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),r={dependencies,javaHome,run,operation:randomUUID(),startedAt:epoch,deadlineEpoch:epoch+600000,monotonicEnd:now+600000,lastNow:now,
+  const run=context?context.run:new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),r={dependencies,javaHome,run,operation:context?context.operation:randomUUID(),startedAt:epoch,deadlineEpoch:epoch+600000,monotonicEnd:now+600000,lastNow:now,
     directory:path.join(root,'reports','privacy-browser',run),invalid:false,closing:false,preparePending:false,argumentPending:false};
+  if(context){sessionNeed(!context.record&&!context.invalid&&!context.closing&&javaHome===context.javaHome);r.context=context;r.env=context.env;context.record=r;}
   retainedSources.add(r);try{
     sessionNeed(process.version==='v24.14.1');await dependencies.directory(r.directory);sessionNeed(dependencies.admit()===true);
     r.controller=dependencies.controller({runId:run,guard:owned,checkoutRoot:root});sessionNeed(r.controller&&!types.isProxy(r.controller)&&r.controller instanceof DirectResources&&r.controller.runId===run);
@@ -192,7 +214,104 @@ async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources
     retainedSources.delete(r);
   }
 }
-import { root, backend, owned, environment, command, wrapper, mavenArgs, sourceSnapshot, treeDigest, safeLine, javaPreflight, shaFile, OriginalOutputCapture } from './qa-runtime.mjs';
+import { root, backend, frontend, cache, owned, environment, command, wrapper, mavenArgs, sourceSnapshot, treeDigest, safeLine, javaPreflight, nodePreflight, shaFile, OriginalOutputCapture } from './qa-runtime.mjs';
+
+// Physical context only; no caller/selector activates it. No compilation/install/pull/service startup here.
+const sessionCpFile=path.join(backend,'target','qa-classpath.txt'),sessionManifest=path.join(backend,'src','test','resources','business-selectors.json');
+const sessionTrees=Object.freeze(['src/main','src/test','target/classes','target/test-classes'].map(v=>path.join(backend,...v.split('/'))));
+const sessionAnchors=Object.freeze(['scripts/qa-business-runtime.mjs','scripts/qa-privacy-browser-session-child.mjs','scripts/qa-privacy-browser-session-entry.mjs',
+  'scripts/qa-privacy-session-contract.mjs','backend/src/test/java/com/Guimero/GestionTotal/BusinessFixtureMain.java','backend/src/test/java/com/Guimero/GestionTotal/PrivacySessionBrowserFixtureIT.java',
+  'backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java','backend/src/test/java/com/Guimero/GestionTotal/BusinessAdmissionMain.java']);
+const sessionHash=bytes=>createHash('sha256').update(bytes).digest('hex'),sessionHex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const sessionFileIO=Object.freeze({realpath,lstat,open});
+async function sessionPhysicalFile(file,c,io=sessionFileIO){const reader={file,attempted:false,fd:null,closed:false};c.readers.push(reader);let bytes;
+  try{c.active();const physical=await io.realpath(file);c.active();sessionNeed(samePhysicalPath(file,physical));const before=await io.lstat(file,{bigint:true});c.active();sessionNeed(before.isFile()&&!before.isSymbolicLink()&&before.nlink===1n);
+    reader.attempted=true;reader.fd=await io.open(file,'r');const identity=await reader.fd.stat({bigint:true});c.active();sessionNeed(identity.isFile()&&identity.nlink===1n&&identity.dev===before.dev&&identity.ino===before.ino&&identity.size===before.size&&identity.mtimeNs===before.mtimeNs&&identity.ctimeNs===before.ctimeNs);
+    sessionNeed(identity.size>0n&&identity.size<=BigInt(Number.MAX_SAFE_INTEGER));if(file===sessionCpFile)sessionNeed(identity.size<=8388608n);
+    const h=createHash('sha256'),buffer=Buffer.alloc(65536),chunks=[];let offset=0;
+    for(;;){const length=Math.min(buffer.length,Math.max(1,Number(identity.size)-offset)),result=await reader.fd.read(buffer,0,length,offset);c.active();sessionNeed(Number.isInteger(result.bytesRead)&&result.bytesRead>=0&&result.bytesRead<=length);
+      if(!result.bytesRead)break;offset+=result.bytesRead;sessionNeed(BigInt(offset)<=identity.size);h.update(buffer.subarray(0,result.bytesRead));if(file===sessionCpFile)chunks.push(Buffer.from(buffer.subarray(0,result.bytesRead)));}
+    const final=await reader.fd.stat({bigint:true});c.active();const after=await io.lstat(file,{bigint:true});c.active();
+    sessionNeed([final,after].every(s=>s.isFile()&&s.nlink===1n&&s.dev===identity.dev&&s.ino===identity.ino&&s.size===identity.size&&s.mtimeNs===before.mtimeNs&&s.ctimeNs===before.ctimeNs)&&!after.isSymbolicLink()&&BigInt(offset)===identity.size);
+    bytes=file===sessionCpFile?Buffer.concat(chunks):null;return {file,realpath:physical,dev:String(identity.dev),ino:String(identity.ino),size:String(identity.size),mtime:String(after.mtimeNs),ctime:String(after.ctimeNs),sha256:h.digest('hex'),bytes};
+  }finally{if(reader.fd){await reader.fd.close();reader.closed=true;}}
+}
+async function sessionDefaultDocker(c){c.active();const env={...c.env};for(const k of Object.keys(env))if(/^(DOCKER|TESTCONTAINERS)_/.test(k))delete env[k];
+  const endpoint=docker(['context','inspect','--format','{{.Endpoints.docker.Host}}'],env);c.active();const selected=await validateDockerSelection(endpoint,{hostAlias:'127.0.0.1'});c.active();
+  env.DOCKER_HOST=selected.endpoint;env.CRM_QA_DOCKER_ROUTE_HOST=env.TESTCONTAINERS_HOST_OVERRIDE=selected.routeHost;env.TESTCONTAINERS_RYUK_DISABLED='false';
+  const daemonId=docker(['info','--format','{{.ID}}'],env);c.active();const image=docker(['image','inspect','mysql:8.0.36','--format','{{.Id}}'],env);c.active();
+  const minimumApi=docker(['version','--format','{{.Server.MinAPIVersion}}'],env);c.active();return {endpoint:selected.endpoint,kind:selected.kind,routeHost:selected.routeHost,daemonId,image,minimumApi};}
+const nativeSessionContextOperations=Object.freeze({active:requireProcessEffectsActive,environment,
+  tools:async c=>{const p={env:c.env};c.active();await javaPreflight(c.javaHome,p);c.active();const node=await nodePreflight(p);c.active();
+    c.launcherOriginal=probeJavaLauncher(c.java,c.env);c.active();return {javaVersion:p.versions.java,javacVersion:p.versions.javac.replace(/^javac /,''),nodeVersion:node.node,npmVersion:node.npm,executable:c.java,encoding:c.launcherOriginal.encoding};},
+  sdk:async c=>{c.active();c.receiptOriginal=await readPrivacyBrowserControlReceipt();c.active();c.installOriginal=await browserReceipt(frontend,cache,c.receiptOriginal.receipt);c.active();
+    await readPrivacyBrowserControlReceipt(c.receiptOriginal.receiptSha256);c.active();sessionNeed(c.installOriginal.executable===c.receiptOriginal.executable);
+    return {receiptSha256:c.receiptOriginal.receiptSha256,installationSha256:c.installOriginal.actual.installationSha256,lockSha256:c.installOriginal.actual.lockSha256,
+      executable:c.installOriginal.executable,executableSha256:c.receiptOriginal.receipt.browser.executableSha256,playwright:c.installOriginal.actual.installed.playwright,chromium:c.installOriginal.actual.chromium};},
+  docker:sessionDefaultDocker,
+  inputs:async c=>{const cp=await sessionPhysicalFile(sessionCpFile,c),classpath=new TextDecoder('utf-8',{fatal:true}).decode(cp.bytes).trim().split(path.delimiter);cp.bytes=null;
+    sessionNeed(classpath.length===151&&new Set(classpath).size===151&&classpath.every(v=>path.isAbsolute(v)&&!/[\\/]spring-dotenv[\\/]/.test(v)));const files=[];
+    for(const file of [c.java,c.javac,process.execPath,c.sdk.executable,sessionCpFile,sessionManifest,...classpath]){const row=await sessionPhysicalFile(file,c);delete row.bytes;files.push(row);c.active();}
+    sessionNeed(files[4].sha256===cp.sha256);const trees=[];for(const directory of sessionTrees){const tree=await treeDigest(directory);c.active();trees.push({directory,...tree});}
+    const source=await sourceSnapshot();c.active();return {classpath,files,trees,source};},
+  directory:async c=>{await owned(c.directory);c.active();await mkdir(c.directory,{recursive:true});c.active();},
+  reserve:async c=>{c.reservationFile=await owned(path.join(root,'reports','qa-reservation.lock'));c.active();c.owner=new ReservationOwner();c.reserveAttempted=true;await c.owner.acquire(open,c.reservationFile);c.reserved=true;c.active();return c.owner;},
+  admission:runBusinessAdmission,
+  close:async c=>{if(c.owner)await ReservationOwner.prototype.close.call(c.owner);},
+});
+function sessionRows(value,keys){sessionNeed(Array.isArray(value)&&!types.isProxy(value)&&Object.getPrototypeOf(value)===Array.prototype&&value.length>0&&value.length<=20000&&Reflect.ownKeys(value).length===value.length+1);
+  return Object.freeze(Array.from({length:value.length},(_,i)=>{const d=Object.getOwnPropertyDescriptor(value,String(i));sessionNeed(d&&'value'in d);const row=sessionData(d.value,keys);sessionNeed(Object.values(row).every(v=>typeof v==='string'));return Object.freeze(row);}));}
+function sessionContextPart(key,value,c){let s;
+  if(key==='tools'){s=sessionData(value,['javaVersion','javacVersion','nodeVersion','npmVersion','executable','encoding']);sessionNeed(Object.values(s).every(v=>typeof v==='string')&&/^21\./.test(s.javaVersion)&&/^21\./.test(s.javacVersion)&&s.nodeVersion==='24.14.1'&&s.npmVersion==='11.11.0'&&s.executable===c.java&&['UTF-8','windows-1252'].includes(s.encoding));}
+  if(key==='sdk'){s=sessionData(value,['receiptSha256','installationSha256','lockSha256','executable','executableSha256','playwright','chromium']);sessionNeed(['receiptSha256','installationSha256','lockSha256','executableSha256'].every(k=>sessionHex(s[k]))&&typeof s.executable==='string'&&path.isAbsolute(s.executable)&&typeof s.playwright==='string'&&typeof s.chromium==='string');}
+  if(key==='docker'){s=sessionData(value,['endpoint','kind','routeHost','daemonId','image','minimumApi']);sessionNeed(Object.values(s).every(v=>typeof v==='string')&&['npipe','unix','tcp'].includes(s.kind)&&s.routeHost==='127.0.0.1'&&s.daemonId.length>0
+    &&s.image==='sha256:a532724022429812ec797c285c1b540a644c15e248579c6bfdf12a8fbaab4964'&&/^1\.\d+$/.test(s.minimumApi));}
+  if(key==='inputs'){s=sessionData(value,['classpath','files','trees','source']);sessionNeed(Array.isArray(s.classpath)&&!types.isProxy(s.classpath)&&s.classpath.length===151&&Reflect.ownKeys(s.classpath).length===152);
+    s.classpath=Object.freeze(Array.from({length:151},(_,i)=>{const d=Object.getOwnPropertyDescriptor(s.classpath,String(i));sessionNeed(d&&'value'in d&&typeof d.value==='string'&&path.isAbsolute(d.value)&&!/[\\/]spring-dotenv[\\/]/.test(d.value));return d.value;}));sessionNeed(new Set(s.classpath).size===151);
+    s.files=sessionRows(s.files,['file','realpath','dev','ino','size','mtime','ctime','sha256']);const expected=[c.java,c.javac,process.execPath,c.sdk.executable,sessionCpFile,sessionManifest,...s.classpath];sessionNeed(s.files.length===157&&s.files.every((r,i)=>r.file===expected[i]&&samePhysicalPath(r.file,r.realpath)&&sessionHex(r.sha256)&&/^\d+$/.test(r.size)));
+    sessionNeed(Array.isArray(s.trees)&&!types.isProxy(s.trees)&&s.trees.length===4);s.trees=Object.freeze(Array.from({length:4},(_,i)=>{const d=Object.getOwnPropertyDescriptor(s.trees,String(i));sessionNeed(d&&'value'in d);const tree=sessionData(d.value,['directory','sha256','files']);
+      sessionNeed(tree.directory===sessionTrees[i]&&sessionHex(tree.sha256));tree.files=sessionRows(tree.files,['file','sha256']);sessionNeed(tree.files.every(r=>sessionHex(r.sha256))&&sessionHash(JSON.stringify(tree.files))===tree.sha256);return Object.freeze(tree);}));
+    s.source=sessionData(s.source,['head','dirty','inventory','sha256','files']);s.source.files=sessionRows(s.source.files,['file','sha256']);sessionNeed(sessionHex(s.source.sha256)&&typeof s.source.head==='string'&&typeof s.source.dirty==='boolean'
+      &&s.source.inventory==='public-git-files-including-uncommitted'&&s.source.files.every(r=>sessionHex(r.sha256))&&sessionHash(JSON.stringify(s.source.files))===s.source.sha256&&sessionAnchors.every(file=>s.source.files.some(r=>r.file===file)));Object.freeze(s.source);
+  }sessionNeed(s);return Object.freeze(s);
+}
+async function sessionContextStep(c,key,fn){c.active();const op={key,work:null,returned:false,value:null};c.operations.push(op);op.work=fn();op.value=await op.work;op.returned=true;c.active();return op.value;}
+async function checkSessionSourceContext(c){try{c.active();for(const key of ['tools','sdk','docker','inputs']){const current=sessionContextPart(key,await sessionContextStep(c,key,()=>c.operationsSource[key](c)),c);sessionNeed(JSON.stringify(current)===JSON.stringify(c[key]));}c.active();return true;}catch{c.invalid=true;throw sessionFailure();}}
+function sessionAdmissionClosed(value){try{const a=sessionData(value,['schema','scope','passed','cancelled','tests','results']);sessionNeed(Array.isArray(a.results)&&!types.isProxy(a.results));
+  return a.results.length>0&&a.results.every(value=>{sessionNeed(value&&!types.isProxy(value));const closed=Object.getOwnPropertyDescriptor(value,'rootClosed'),d=Object.getOwnPropertyDescriptor(value,'direct');sessionNeed(closed&&'value'in closed&&d&&'value'in d&&!types.isProxy(d.value));
+    const resources=Object.getOwnPropertyDescriptor(d.value,'resources');sessionNeed(resources&&'value'in resources&&Array.isArray(resources.value)&&!types.isProxy(resources.value)&&resources.value.length>0);
+    return closed.value===true&&resources.value.every(v=>{sessionNeed(v&&!types.isProxy(v));const row=sessionData(v,Reflect.ownKeys(v));return row.exited===true&&row.streamClosed===true&&row.disposed===true&&row.failed===false;});});
+}catch{return false;}}
+async function closeSessionSourceContext(c){return c.closingWork??=(async()=>{c.closing=true;try{await c.operationsSource.close(c);}catch{c.uncertain=true;}
+  const admission=c.operations.find(op=>op.key==='admission');if(admission?.returned&&!sessionAdmissionClosed(admission.value))c.uncertain=true;
+  if(c.sourceWork)await c.sourceWork.then(()=>{},()=>{});
+  if(c.readers.some(r=>r.attempted&&(!r.fd||!r.closed))||c.operations.some(op=>!op.returned&&['reserve','admission','directory','sdk','inputs'].includes(op.key)))c.uncertain=true;
+  if(c.uncertain)await new Promise(()=>{});c.pending.delete(c);})();}
+async function createSessionSourceContext(javaHome,operationsSource,pending){sessionNeed(typeof javaHome==='string'&&path.isAbsolute(javaHome)&&Object.values(operationsSource).every(v=>typeof v==='function'&&!types.isProxy(v)));
+  const run=new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),c={javaHome,run,operation:randomUUID(),directory:path.join(root,'reports','privacy-browser',run),java:path.join(javaHome,'bin',process.platform==='win32'?'java.exe':'java'),javac:path.join(javaHome,'bin',process.platform==='win32'?'javac.exe':'javac'),
+    operationsSource,pending,readers:[],operations:[],invalid:false,closing:false,uncertain:false};c.active=()=>{try{sessionNeed(!c.invalid&&!c.closing);operationsSource.active();}catch{c.invalid=true;throw sessionFailure();}};pending.add(c);
+  try{c.active();const originalEnv=c.environmentOriginal=operationsSource.environment(javaHome,run);sessionNeed(originalEnv&&!types.isProxy(originalEnv)&&[Object.prototype,null].includes(Object.getPrototypeOf(originalEnv)));c.env={};
+    for(const key of Reflect.ownKeys(originalEnv)){sessionNeed(typeof key==='string'&&!['NODE_OPTIONS','JAVA_TOOL_OPTIONS','_JAVA_OPTIONS','JDK_JAVA_OPTIONS'].includes(key));const d=Object.getOwnPropertyDescriptor(originalEnv,key);sessionNeed(d&&'value'in d&&typeof d.value==='string');if(!/^(DOCKER|TESTCONTAINERS)_/.test(key))c.env[key]=d.value;}c.env.CRM_QA_BUSINESS_OPERATION=c.operation;
+    for(const key of ['tools','sdk','docker','inputs'])c[key]=sessionContextPart(key,await sessionContextStep(c,key,()=>operationsSource[key](c)),c);
+    Object.assign(c.env,{DOCKER_HOST:c.docker.endpoint,CRM_QA_DOCKER_ROUTE_HOST:c.docker.routeHost,TESTCONTAINERS_HOST_OVERRIDE:c.docker.routeHost,TESTCONTAINERS_RYUK_DISABLED:'false',CRM_QA_DOCKER_ID:c.docker.daemonId,TEMP:c.directory,TMP:c.directory,TMPDIR:c.directory});Object.freeze(c.env);
+    await sessionContextStep(c,'directory',()=>operationsSource.directory(c));c.reservationOriginal=await sessionContextStep(c,'reserve',()=>operationsSource.reserve(c));
+    c.admissionOriginal=await sessionContextStep(c,'admission',()=>operationsSource.admission({java:c.java,env:c.env,launcher:{executable:c.java,encoding:c.tools.encoding},classpath:[sessionTrees[3],sessionTrees[2],...c.inputs.classpath].join(path.delimiter),directory:c.directory}));
+    const a=sessionData(c.admissionOriginal,['schema','scope','passed','cancelled','tests','results']);sessionNeed(sessionAdmissionClosed(c.admissionOriginal)&&a.schema===1&&a.scope==='NATIVE_SESSION_ONLY_NO_JUNIT_DOCKER_OR_APP'&&a.passed===true&&a.cancelled===false&&a.tests===8&&Array.isArray(a.results)&&!types.isProxy(a.results)&&a.results.length===8);
+    for(let i=0;i<8;i++){const row=a.results[i];sessionNeed(row&&row.mode===businessAdmissionModes[i]&&row.passed===true&&row.rootClosed===true&&row.direct?.resources?.every(v=>v.exited&&v.streamClosed&&v.disposed&&!v.failed));}
+    await checkSessionSourceContext(c);return c;
+  }catch{c.invalid=true;await closeSessionSourceContext(c);throw sessionFailure();}
+}
+function sessionContextSourceDependencies(context,d){return {...d,validate:async()=>{context.active();await checkSessionSourceContext(context);},admit:()=>{context.active();return d.admit();},
+  classpath:async()=>context.inputs.classpath,launcher:async executable=>{sessionNeed(executable===context.java);return {executable,encoding:context.tools.encoding};}};}
+/** FAKE physical-context algorithm only. Its local WeakSet and source maps NEVER register production authority. */
+export async function __runPrivacySessionSourceContext(javaHome,dependencies,action,...extra){sessionNeed(extra.length===0&&typeof action==='function'&&!types.isProxy(action));const d=sessionData(dependencies,Object.keys(nativeSessionContextOperations)),pending=new Set(),local=new WeakSet();
+  const c=await createSessionSourceContext(javaHome,d,pending);local.add(c);const proof=Object.freeze({});
+  try{return await action(Object.freeze({contextProof:proof,check:()=>{sessionNeed(local.has(c));return checkSessionSourceContext(c);},
+    data:()=>Object.freeze({run:c.run,operation:c.operation,directory:c.directory,javaHome:c.javaHome,classpath:c.inputs.classpath,trees:c.inputs.trees,source:c.inputs.source,env:c.env}),
+    readBinding:async(file,io)=>{try{sessionNeed(local.has(c));const d=sessionData(io,Object.keys(sessionFileIO));sessionNeed(Object.values(d).every(v=>typeof v==='function'&&!types.isProxy(v)));return await sessionPhysicalFile(file,c,d);}catch{c.invalid=true;throw sessionFailure();}},
+    prepare:dependencies=>{sessionNeed(local.has(c)&&!c.sourceWork);c.sourceWork=fakeSessionSource(c.javaHome,sessionContextSourceDependencies(c,sessionData(dependencies,Object.keys(nativeSessionSource))),c);void c.sourceWork.catch(()=>{});return c.sourceWork;}}));
+  }finally{await closeSessionSourceContext(c);}
+}
 
 function docker(args, env) {
   const result = spawnSync('docker', args, { env, encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024 });

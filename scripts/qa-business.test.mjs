@@ -3,6 +3,7 @@ import { businessAdmissionModes } from './qa-business-admission.mjs';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
+import { createHash } from 'node:crypto';
 import { readFile, readdir } from 'node:fs/promises';
 import { businessApiEntries, validateBusinessManifest, parseBusinessManifest, requireBusinessApiRuntime } from './qa-business.mjs';
 import { options, main, businessControlJavaMethods, preservePureJavaReports } from './qa.mjs';
@@ -12,7 +13,7 @@ import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __p
   runPrivacyBrowserPublicAuthMail, __privacyPublicNodeObserved, __privacyPublicSequenceCandidate, __privacyPublicSequenceEligible, __reconcilePrivacyPublicSequence, __privacyPublicResult,
   __finalizePrivacyPublicEvidence, runPrivacyBrowserAdminAuthMail, __privacyAdminNodeObserved, __privacyAdminSequenceCandidate,
   __privacyAdminSequenceEligible, __reconcilePrivacyAdminSequence, __privacyAdminResult, __privacyAdminRuntimeBootstrap,
-  runPrivacyBrowserUserSession,__runPrivacyBrowserUserSession,__privacySessionLaunchBinding,__privacySessionSetupParent,__privacySessionNodeObserved,__privacySessionSequenceCandidate } from './qa-business-runtime.mjs';
+  runPrivacyBrowserUserSession,__runPrivacyBrowserUserSession,__privacySessionLaunchBinding,__privacySessionChildSource,__privacySessionSetupParent,__privacySessionNodeObserved,__privacySessionSequenceCandidate,__runPrivacySessionSourceContext } from './qa-business-runtime.mjs';
 import { DirectResources } from './qa-process-effects.mjs';
 import { cancellationState, admitCancellation, finalizeRun } from './qa-finalizer.mjs';
 import { FrontendReservationOwner } from './qa-privacy-frontend-lifecycle.mjs';
@@ -1073,4 +1074,81 @@ test('SESSION parent Node creator without an original return retains UNKNOWN whi
     await assert.rejects(parent.prepareNode());let settled=false;void parent.rollback().then(()=>{settled=true;});await parentTurn();assert.equal(settled,false);assert.equal(state.argumentCloses,1);
     const rows=scope.controller.summary().resources;assert.equal(rows.filter(v=>v.disposed).length,1);entered();await new Promise(()=>{});
   });let returned=false;void f.run().then(()=>{returned=true;},()=>{returned=true;});await seen;await parentTurn();assert.equal(returned,false);
+});
+// Context effects are ALL FAKE. Only the existing CP151 text is read; no Java/Docker/npm/SDK/install/preparation is invoked.
+async function sessionContextFixture(config={}){
+  const cp=(await readFile(path.join(root,'backend/target/qa-classpath.txt'),'utf8')).trim().split(path.delimiter),h='a'.repeat(64),digest=rows=>createHash('sha256').update(JSON.stringify(rows)).digest('hex');
+  const state={active:true,order:[],directory:0,reserve:0,admission:0,close:0,drift:null,preflightReturned:false,environments:[]};
+  const anchors=['scripts/qa-business-runtime.mjs','scripts/qa-privacy-browser-session-child.mjs','scripts/qa-privacy-browser-session-entry.mjs','scripts/qa-privacy-session-contract.mjs',
+    'backend/src/test/java/com/Guimero/GestionTotal/BusinessFixtureMain.java','backend/src/test/java/com/Guimero/GestionTotal/PrivacySessionBrowserFixtureIT.java','backend/src/test/java/com/Guimero/GestionTotal/PrivacyTestLauncher.java','backend/src/test/java/com/Guimero/GestionTotal/BusinessAdmissionMain.java'];
+  const operations={active:()=>{if(!state.active)throw new Error('PRIVATE_SOURCE');},environment:(_home,run)=>({PATH:'FAKE_CONTEXT_PATH',CRM_QA_RUN_ID:run,DOCKER_HOST:'ignored-foreign-env'}),
+    tools:async c=>{state.order.push('tools');state.environments.push(c.env);if(config.failTools)throw new Error('PRIVATE_SOURCE');return {javaVersion:state.drift==='jdk'?'22.0.1':'21.0.12',javacVersion:'21.0.12',nodeVersion:'24.14.1',npmVersion:'11.11.0',executable:c.java,encoding:'UTF-8'};},
+    sdk:async()=>{state.order.push('sdk');return {receiptSha256:h,installationSha256:state.drift==='sdk'?'b'.repeat(64):h,lockSha256:h,executable:path.join(root,'reports','tool-cache','browsers','FAKE_CONTEXT.exe'),executableSha256:h,playwright:'1.62.1',chromium:'151.0.7922.34'};},
+    docker:async()=>{state.order.push('docker');return {endpoint:'npipe://./pipe/docker_engine',kind:'npipe',routeHost:'127.0.0.1',daemonId:'FAKE_DAEMON',image:state.drift==='docker'?'sha256:'+'0'.repeat(64):'sha256:a532724022429812ec797c285c1b540a644c15e248579c6bfdf12a8fbaab4964',minimumApi:'1.44'};},
+    inputs:async c=>{state.order.push('inputs');const classpath=[...cp];if(config.shortCp)classpath.pop();if(config.dotEnv)classpath[0]=path.join(root,'FAKE','spring-dotenv','FAKE.jar');if(state.drift==='cp')classpath.reverse();
+      const files=[c.java,c.javac,process.execPath,c.sdk.executable,path.join(root,'backend/target/qa-classpath.txt'),path.join(root,'backend/src/test/resources/business-selectors.json'),...classpath]
+        .map((file,i)=>({file,realpath:file,dev:'1',ino:String(i+1),size:'1',mtime:'1',ctime:'1',sha256:state.drift==='binary'&&i===0?'b'.repeat(64):h}));
+      const trees=['src/main','src/test','target/classes','target/test-classes'].map((v,i)=>{const rows=[{file:'FAKE_CONTEXT_ONLY',sha256:state.drift==='compiled'&&i===3?'b'.repeat(64):h}];return {directory:path.join(root,'backend',...v.split('/')),files:rows,sha256:digest(rows)};});
+      const rows=anchors.map((file,i)=>({file,sha256:state.drift==='source'&&i===0?'b'.repeat(64):h}));return {classpath,files,trees,source:{head:'f'.repeat(40),dirty:true,inventory:'public-git-files-including-uncommitted',files:rows,sha256:digest(rows)}};},
+    directory:async()=>{state.order.push('directory');state.directory++;if(config.directoryThrow)throw new Error('PRIVATE_SOURCE');},
+    reserve:async()=>{state.order.push('reserve');state.reserve++;return Object.freeze({FAKE_RESERVATION_ONLY:true});},
+    admission:async cfg=>{state.order.push('admission');state.admission++;state.environments.push(cfg.env);assert.equal(cfg.classpath.split(path.delimiter).length,153);config.afterAdmission?.();return {schema:1,scope:'NATIVE_SESSION_ONLY_NO_JUNIT_DOCKER_OR_APP',passed:!config.admissionFail,cancelled:false,tests:8,
+      results:businessAdmissionModes.map(mode=>({mode,passed:true,rootClosed:true,direct:{resources:[{exited:true,streamClosed:true,disposed:!config.admissionUnclosed,failed:false}]}}))};},
+    close:async()=>{state.order.push('close');state.close++;},
+  };
+  return {state,operations,cp,run:action=>__runPrivacySessionSourceContext(path.resolve('FAKE_JDK21_SOURCE'),operations,async scope=>{state.preflightReturned=true;return action(scope);})};
+}
+test('SESSION physical context source code uses original preflight SDK installation admission bindings without a compile or operational entry',async()=>{
+  const source=await readFile(path.join(root,'scripts/qa-business-runtime.mjs'),'utf8');
+  for(const literal of ['await javaPreflight(c.javaHome,p)','await nodePreflight(p)','probeJavaLauncher(c.java,c.env)','await browserReceipt(frontend,cache,c.receiptOriginal.receipt)',
+    'await readPrivacyBrowserControlReceipt(c.receiptOriginal.receiptSha256)','admission:runBusinessAdmission','await treeDigest(directory)','await sourceSnapshot()','reader.fd=await io.open(file,\'r\')','const sessionFileIO=Object.freeze({realpath,lstat,open})',
+    'nativeSessionContexts.add(context)','record.context===context'])assert.equal(source.includes(literal),true,'FIXED_NATIVE_CONTEXT_HELPER_MISSING');
+  const producer=source.slice(source.indexOf('const sessionCpFile='),source.indexOf('\nfunction docker('));assert.equal(producer.includes('spawnSync('),false);assert.equal(producer.includes('mavenArgs('),false);
+  const module=await import('./qa-business-runtime.mjs');for(const name of ['prepareNativeSessionSource','createSessionSourceContext','nativeSessionContextOperations','nativeSessionContexts'])assert.equal(Object.hasOwn(module,name),false);
+  await assert.rejects(runPrivacyBrowserUserSession(path.resolve('FAKE_JDK21_SOURCE')));assert.equal(businessNativeSelections['privacy-browser-user-session'],undefined);
+});
+test('SESSION context algorithm runs prereqs before root roles and starts the single source 600 budget only after preflight',async()=>{
+  const f=sessionSourceFixture(({scope,lookup})=>{const b=lookup();assert.equal(b.classpath.length,151);assert.equal(b.vector.at(-1),b.nodeBinding.CRM_QA_CONTROL_RESOURCE);assert.equal(b.vector.includes('-Dapi.version=1.44'),true);
+    assert.equal(b.monotonicEnd,800100);assert.equal(scope.deadlineEpoch,1800000);assert.throws(()=>__privacySessionLaunchBinding(productionSessionOptions(scope)));assert.throws(()=>__privacySessionChildSource(productionSessionOptions(scope)));return 'FAKE_CONTEXT_PREPARED_NOT_ROOT';});
+  const c=await sessionContextFixture({afterAdmission:()=>{f.state.now+=200000;f.state.epoch+=200000;}});
+  assert.equal(await c.run(async context=>{assert.equal(f.state.files.length,0);assert.equal(c.state.admission,1);const data=context.data();assert.equal(data.trees.length,4);assert.deepEqual(data.classpath,c.cp);assert.equal(Object.isFrozen(data.env),true);
+    assert.notEqual(data.env.DOCKER_HOST,'ignored-foreign-env');assert.throws(()=>{data.env.CRM_QA_RUN_ID='replaced';});assert.throws(()=>{data.classpath[0]='replaced';});const result=await context.prepare(f.dependencies);assert.throws(()=>context.prepare(f.dependencies));return result;}), 'FAKE_CONTEXT_PREPARED_NOT_ROOT');
+  assert.ok(c.state.order.indexOf('tools')<c.state.order.indexOf('directory'));assert.ok(c.state.order.indexOf('inputs')<c.state.order.indexOf('admission'));
+  assert.equal(c.state.close,1);assert.equal(c.state.admission,1);assert.ok(c.state.environments.every(env=>env===c.state.environments[0]&&Object.isFrozen(env)));assert.equal(f.state.argumentCloses,1);assert.ok(f.state.files.every(fd=>fd.closed));
+});
+test('SESSION FAKE context proof original clone and reflected DATA cannot enter production proof parent or child lookups',async()=>{
+  const c=await sessionContextFixture();let effects=0;await c.run(context=>{const data=context.data();for(const launchProof of [context.contextProof,{...context.contextProof},{...data},Object.freeze({sourceVerified:true,profile:'SESSION'})]){
+    const options={controller:{},launchProof,jvmCapability:{},run:data.run,operation:data.operation,deadlineEpoch:1600000};assert.throws(()=>__privacySessionLaunchBinding(options));assert.throws(()=>__privacySessionChildSource(options));assert.throws(()=>__privacySessionSetupParent({...options,state:cancellationState(),startNode:()=>{effects++;},changed:()=>{},incident:()=>{}}));}
+    assert.equal(effects,0);});assert.equal(c.state.close,1);
+});
+test('SESSION failed tools or incomplete CP admission prevents context return and all Root creators',async()=>{
+  for(const config of [{failTools:true},{shortCp:true},{dotEnv:true},{admissionFail:true}]){const c=await sessionContextFixture(config),f=sessionSourceFixture(()=>{throw new Error('ROOT_MUST_NOT_RUN');});
+    await assert.rejects(c.run(context=>context.prepare(f.dependencies)),error=>error.message==='PRIVACY_SESSION_SOURCE_REJECTED'&&error.cause===undefined);
+    assert.equal(c.state.preflightReturned,false);assert.equal(f.state.files.length,0);assert.equal(f.state.argumentCloses,0);assert.equal(c.state.close,1);if(!config.admissionFail)assert.equal(c.state.directory,0);}
+});
+test('SESSION context rechecks binary JDK SDK Docker CP compiled and source drift without cached CLEAN or production authority',async()=>{
+  for(const drift of ['binary','jdk','sdk','docker','cp','compiled','source']){const c=await sessionContextFixture(),f=sessionSourceFixture(()=>{throw new Error('ROOT_MUST_NOT_RUN');});
+    await c.run(async context=>{c.state.drift=drift;await assert.rejects(context.check());const before=c.state.order.length;c.state.drift=null;await assert.rejects(context.check());assert.equal(c.state.order.length,before);
+      await assert.rejects(context.prepare(f.dependencies));assert.equal(f.state.files.length,0);assert.equal(f.state.writes,0);});assert.equal(c.state.close,1);}
+  const late=await sessionContextFixture(),f=sessionSourceFixture(()=>{throw new Error('NO_PROOF_EXPECTED');}),controllerFactory=f.dependencies.controller;
+  f.dependencies.controller=cfg=>{const controller=controllerFactory(cfg),openOriginal=controller.openFile;controller.openFile=async(...args)=>{const original=await openOriginal(...args);late.state.drift='compiled';return original;};return controller;};
+  await late.run(async context=>{await assert.rejects(context.prepare(f.dependencies));assert.equal(f.state.files.length,1);assert.ok(f.state.files[0].closed);assert.equal(f.state.writes,0);assert.equal(f.state.scope,null);});assert.equal(late.state.close,1);
+});
+test('SESSION late preflight source STOP before root directory denies both FD roles and argfile without promotion',async()=>{
+  const c=await sessionContextFixture(),f=sessionSourceFixture(()=>{throw new Error('ROOT_MUST_NOT_RUN');});await c.run(async context=>{c.state.active=false;await assert.rejects(context.prepare(f.dependencies));assert.equal(f.state.files.length,0);assert.equal(f.state.order.length,0);});assert.equal(c.state.close,1);
+});
+test('SESSION malformed context environment and argument aliases reject without getters or tool effects',async()=>{
+  let getters=0;const c=await sessionContextFixture();c.operations.environment=()=>Object.defineProperty({},'PATH',{get(){getters++;return 'PRIVATE_SOURCE';}});await assert.rejects(c.run(()=>{}));assert.equal(getters,0);assert.equal(c.state.directory,0);assert.equal(c.state.order.includes('tools'),false);
+  await assert.rejects(__runPrivacySessionSourceContext(path.resolve('FAKE_JDK21_SOURCE'),c.operations,()=>{},true));assert.equal(c.state.close,1);
+});
+test('SESSION original file FD EOF binding and unknown directory admission or reader close retain exact lifetimes',async()=>{
+  const model=failClose=>{const state={closes:0,closed:false,lengths:[]},stat=()=>({dev:1n,ino:7n,size:3n,mtimeNs:1n,ctimeNs:1n,nlink:1n,isFile:()=>true,isSymbolicLink:()=>false}),bytes=Buffer.from('abc');
+    const fd={stat:async()=>stat(),read:async(buffer,offset,length,position)=>{state.lengths.push(length);const count=Math.min(length,Math.max(0,bytes.length-position));bytes.copy(buffer,offset,position,position+count);return {bytesRead:count};},close:async()=>{state.closes++;if(failClose)throw new Error('PRIVATE_SOURCE');state.closed=true;}};
+    return {state,fd,io:{realpath:async file=>file,lstat:async()=>stat(),open:async()=>fd}};};
+  const good=await sessionContextFixture(),reader=model(false);await good.run(async context=>{const file=path.join(context.data().javaHome,'bin','FAKE_READONLY');const binding=await context.readBinding(file,reader.io);
+    assert.equal(binding.sha256,createHash('sha256').update('abc').digest('hex'));assert.deepEqual(reader.state.lengths,[3,1]);assert.equal(reader.state.closed,true);assert.equal(reader.state.closes,1);});
+  for(const config of [{directoryThrow:true},{admissionUnclosed:true}]){const c=await sessionContextFixture(config);let returned=false;void c.run(()=>{throw new Error('NO_CONTEXT_EXPECTED');}).then(()=>{returned=true;},()=>{returned=true;});await parentTurn();await parentTurn();
+    assert.equal(returned,false);assert.equal(c.state.preflightReturned,false);assert.equal(c.state.directory,1);assert.equal(c.state.reserve,config.directoryThrow?0:1);assert.equal(c.state.close,1);}
+  const failed=await sessionContextFixture(),bad=model(true),entered=parentDeferred();let returned=false;void failed.run(async context=>{await assert.rejects(context.readBinding(path.join(context.data().javaHome,'bin','FAKE_READONLY'),bad.io),error=>error.message==='PRIVACY_SESSION_SOURCE_REJECTED'&&error.cause===undefined);entered.resolve();}).then(()=>{returned=true;},()=>{returned=true;});
+  await entered.promise;await parentTurn();assert.equal(returned,false);assert.equal(bad.state.closes,1);assert.equal(bad.state.closed,false);assert.equal(failed.state.close,1);
 });
