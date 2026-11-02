@@ -39,6 +39,8 @@ async function sessionFailureBoundary(l,action){try{return await action();}catch
 const sessionSelector='privacy-browser-user-session',sessionSelection=Object.freeze({ids:Object.freeze(['PF05']),deadlineMs:600000,cancellation:false});
 const sessionResourceMethods=Object.freeze(Object.fromEntries(['prepare','launch','stop','dispose','owns','binding','summary','capabilities'].map(k=>[k,DirectResources.prototype[k]])));
 const sessionObservationMethods=Object.freeze({verified:OriginalOutputCapture.prototype.verified,text:OriginalOutputCapture.prototype.text,reservationSnapshot:ReservationOwner.prototype.snapshot});
+const sessionReservationMethods=Object.freeze({close:ReservationOwner.prototype.close,release:ReservationOwner.prototype.release,snapshot:ReservationOwner.prototype.snapshot});
+const sessionRollbackAcknowledge=DirectResources.prototype.acknowledge;
 const sessionFailure=()=>new Error('PRIVACY_SESSION_SOURCE_REJECTED'),sessionNeed=value=>{if(!value)throw sessionFailure();};
 function sessionData(value,keys){sessionNeed(value&&typeof value==='object'&&!types.isProxy(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value)));
   const names=Reflect.ownKeys(value);sessionNeed(names.length===keys.length&&names.every(k=>keys.includes(k)));const out=Object.create(null);
@@ -91,10 +93,10 @@ async function prepareSessionSource(record,argumentOwners){
 // Only the fixed production entry can call this private mint; no dependency/flag/JSON chooses this registry.
 async function prepareNativeSessionSource(javaHome,failureLedger){
   const context=await createSessionSourceContext(javaHome,nativeSessionContextOperations,nativeSessionPendingContexts,failureLedger);nativeSessionContexts.add(context);
-  let value;try{value=await sessionSourceBranch(context.javaHome,sessionContextSourceDependencies(context,nativeSessionSource),async record=>{
+  let value;try{context.sourceWork=context.sourceWorkOriginal=sessionSourceBranch(context.javaHome,sessionContextSourceDependencies(context,nativeSessionSource),async record=>{
     sessionNeed(nativeSessionContexts.has(context)&&record.context===context);await prepareSessionSource(record,sessionArgumentOwners);await sessionSourceFence(record);
     const proof=Object.freeze({});sessionLaunchProofs.set(proof,record);record.launchProof=proof;return proof;
-  },sessionRetainedSources,context);}finally{await closeSessionSourceContext(context);}
+  },sessionRetainedSources,context);value=await context.sourceWork;}finally{await closeSessionSourceContext(context);}
   if(context.finalization&&value===context.finalization.cap){sessionPhase(context,'LAST_RETURN');const result=await context.finalization.complete();
     sessionNeed(nativeSessionContexts.has(context)&&sessionLaunchProofs.get(context.record.launchProof)===context.record);registerSessionResultObservation(result,context.record,sessionResultObservations);return result;}return value;
 }
@@ -259,7 +261,7 @@ async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources
   const run=context?context.run:new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),r={dependencies,javaHome,run,operation:context?context.operation:randomUUID(),startedAt:epoch,deadlineEpoch:epoch+600000,monotonicEnd:now+600000,lastNow:now,
     directory:path.join(root,'reports','privacy-browser',run),invalid:false,closing:false,preparePending:false,argumentPending:false,failureLedger};
   if(failureLedger)failureLedger.record=r;
-  if(context){sessionNeed(!context.record&&!context.invalid&&!context.closing&&javaHome===context.javaHome);r.context=context;r.env=context.env;context.record=r;}
+  if(context){sessionNeed(!context.record&&!context.invalid&&!context.closing&&javaHome===context.javaHome);r.context=context;r.env=context.env;context.record=context.sourceRecordOriginal=r;}
   let value;retainedSources.add(r);try{
     sessionNeed(process.version==='v24.14.1');sessionPhase(r,'DIRECTORY');await dependencies.directory(r.directory);sessionPhase(r,'DIRECTORY','RETURNED',true);sessionNeed(dependencies.admit()===true);
     sessionPhase(r,'CONTROLLER');r.controller=dependencies.controller({runId:run,guard:owned,checkoutRoot:root});sessionPhase(r,'CONTROLLER','RETURNED',true);sessionNeed(r.controller&&!types.isProxy(r.controller)&&r.controller instanceof DirectResources&&r.controller.runId===run);
@@ -327,10 +329,33 @@ const nativeSessionContextOperations=Object.freeze({active:requireProcessEffects
   directory:async c=>{await owned(c.directory);c.active();await mkdir(c.directory,{recursive:true});c.active();},
   reserve:async c=>{c.reservationFile=await owned(path.join(root,'reports','qa-reservation.lock'));c.active();c.owner=new ReservationOwner();c.reserveAttempted=true;await c.owner.acquire(open,c.reservationFile);c.reserved=true;c.active();return c.owner;},
   admission:runBusinessAdmission,
-  close:async c=>{if(c.owner){const admission=c.operations.find(op=>op.key==='admission'),safe=!c.record&&c.reservationOriginal===c.owner&&c.operations.every(op=>op.returned)&&c.readers.every(reader=>!reader.attempted||reader.closed)&&(!admission||sessionAdmissionClosed(admission.value));
-    if(safe){await ReservationOwner.prototype.release.call(c.owner,true,(handle,identity)=>releaseReservation(handle,c.reservationFile,identity));try{await lstat(await owned(c.reservationFile));throw sessionFailure();}catch(error){if(error.code!=='ENOENT')throw error;}}
-    else await ReservationOwner.prototype.close.call(c.owner);}},
+  close:closeOwnedSessionContext,
 });
+const nativeSessionContextCloseOperations=Object.freeze({release:releaseReservation,absent:async file=>{try{await lstat(await owned(file));return false;}catch(error){if(error.code==='ENOENT')return true;throw error;}}});
+function sessionContextClosedInputs(c){const admission=c.operations.find(op=>op.key==='admission');return c.operations.every(op=>op.returned)&&c.readers.every(reader=>!reader.attempted||reader.fd&&reader.closed)&&(!admission||sessionAdmissionClosed(admission.value));}
+function sessionPreJvmRollbackClosed(c){const r=c.record,m=sessionResourceMethods,a=c.reservationOwnershipOriginal;sessionNeed(r===c.sourceRecordOriginal&&r.context===c&&r.env===c.env&&r.invalid&&r.closing&&c.failureLedger?.failed&&c.failureLedger.record===r&&c.failureLedger.sourceCloseSettled&&c.sourceWork===c.sourceWorkOriginal&&c.sourceWorkJoined&&!c.finalization);
+  sessionNeed(!r.jvmAttempted&&!r.jvmCreatorAttempted&&!r.jvmChild&&!r.jvmObserver&&!r.jvmLaunch&&sessionContextClosedInputs(c)&&r.argumentClosed&&types.isPromise(r.argumentClosing)&&!r.argumentBorrowed&&r.argumentFile&&sessionMethod(r.argumentFile,'close')===r.argumentClose);
+  sessionNeed(a&&a.owner===c.owner&&c.owner===c.reservationOriginal&&Object.getPrototypeOf(c.owner)===ReservationOwner.prototype&&c.owner.handle===a.handle&&c.owner.identity===a.identity&&c.owner.identity.dev===a.dev&&c.owner.identity.ino===a.ino&&c.reservationFile===a.file&&sessionInheritedMethod(a.handle,'close')===a.handleClose);
+  sessionNeed(Object.keys(sessionReservationMethods).every(k=>ReservationOwner.prototype[k]===sessionReservationMethods[k]&&!Object.hasOwn(c.owner,k))&&Object.keys(m).every(k=>DirectResources.prototype[k]===m[k])&&DirectResources.prototype.acknowledge===sessionRollbackAcknowledge&&sessionInheritedMethod(r.controller,'acknowledge')===sessionRollbackAcknowledge&&r.controller.runId===r.run&&Object.entries(r.controllerRefs).every(([k,v])=>Object.getOwnPropertyDescriptor(r.controller,k)?.value===v)&&r.initialCapabilities.size===0);
+  const caps=m.capabilities.call(r.controller);sessionNeed(caps.length===2&&caps.includes(r.nodeCapability)&&caps.includes(r.jvmCapability)&&r.nodeCapability!==r.jvmCapability);const rows=m.summary.call(r.controller).resources;
+  for(const [cap,id]of [[r.nodeCapability,r.nodeResource],[r.jvmCapability,r.jvmResource]]){sessionNeed(m.owns.call(r.controller,cap));const b=m.binding.call(r.controller,cap),row=rows.find(v=>v.resourceId===id);sessionNeed(b.CRM_QA_CONTROL_RESOURCE===id&&row&&row.controlHash===b.CRM_QA_CONTROL_HASH&&row.disposed&&!row.failed);if(cap===r.jvmCapability)sessionNeed(row.phase==='PREPARED'&&row.pid===null&&row.bindings===0&&row.closures===0&&!row.exited&&!row.streamClosed);}
+  if(r.nodeOwnerFactoryAttempted){sessionNeed(r.nodeOwner&&r.nodeOwner===r.nodeOwnerOriginal&&r.nodeDoneSettled&&types.isPromise(r.nodeDoneOriginal)&&r.nodeOutcome===r.nodeOutcomeOriginal&&Object.getOwnPropertyDescriptor(r.nodeOwner,'done')?.value===r.nodeDoneOriginal&&r.nodeDisposeSettled&&types.isPromise(r.nodeDisposeOriginal)&&sessionMethod(r.nodeOwner,'dispose')===r.nodeDisposeMethod&&r.nodeDisposeMethod===r.nodeDisposeExpected&&sessionMethod(r.nodeOwner,'summary')===r.nodeSummaryOriginalMethod&&sessionMethod(r.nodeOwner,'rollbackObservation')===r.nodeRollbackObservationMethod);
+    const state=Reflect.apply(r.nodeSummaryOriginalMethod,r.nodeOwner,[]);sessionNeed(state.disposed===true&&state.creationUnknown===false);if(r.nodeCreatorAttempted)sessionNeed(['exited','closed','stdoutEof','stderrEof','stdoutClosed','stderrClosed','disconnectObserved','boundObserved','fdClosedObserved'].every(k=>state[k]===true)&&Array.isArray(state.observers)&&state.observers.length===2&&state.observers.every(v=>v.invoked&&v.returned&&v.closeStarted&&v.closed&&!v.closeFailed));
+    const proof=Reflect.apply(r.nodeRollbackObservationMethod,r.nodeOwner,[r.nodeOutcome]);sessionNeed(proof?.scope==='SESSION_PRE_JVM_CHILD_CLOSURE_ONLY'&&proof.closed===true&&proof.bootstrapReaderJoined===true&&proof.receiversClosed===true&&proof.nodeCreated===(r.nodeCreatorAttempted===true));
+  }else sessionNeed(!r.nodeOwner&&!r.nodeCreatorAttempted&&!r.transport?.retained&&!r.transport?.child);
+  const node=rows.find(v=>v.resourceId===r.nodeResource);if(r.nodeCreatorAttempted){sessionNeed(r.transport?.child&&Object.getOwnPropertyDescriptor(r.transport.child,'pid')?.value===r.transport.nodePid&&node.pid===r.transport.nodePid&&node.verified&&node.phase==='CLOSED'&&node.bindings===1&&node.closures===1&&node.exited&&node.streamClosed&&r.transport.disposed);}else sessionNeed(!r.transport?.child&&node.phase==='PREPARED'&&node.pid===null&&node.bindings===0&&node.closures===0&&!node.exited&&!node.streamClosed);
+  return true;
+}
+function closeOwnedSessionContext(c,ops=nativeSessionContextCloseOperations){return c.ownedContextCloseWork??=(async()=>{if(!c.owner)return;
+  // Known FD closure starts before waiting an UNKNOWN sibling/source. Release requires the SAME settled source afterwards.
+  if(c.record){const a=c.reservationOwnershipOriginal;if(!a||c.owner!==a.owner||c.owner.handle!==a.handle||c.owner.identity!==a.identity||c.owner.identity.dev!==a.dev||c.owner.identity.ino!==a.ino||sessionInheritedMethod(a.handle,'close')!==a.handleClose||Object.getPrototypeOf(c.owner)!==ReservationOwner.prototype||Object.keys(sessionReservationMethods).some(k=>ReservationOwner.prototype[k]!==sessionReservationMethods[k]||Object.hasOwn(c.owner,k))){c.uncertain=true;await new Promise(()=>{});}}
+  c.ownedFdCloseOriginal=sessionReservationMethods.close.call(c.owner);await c.ownedFdCloseOriginal;
+  if(c.record){if(c.finalization||c.record.jvmAttempted||c.record.jvmCreatorAttempted||c.record.jvmChild||c.record.jvmObserver)return;if(!c.record.invalid)return;
+    if(c.sourceWork){await Promise.prototype.then.call(c.sourceWork,()=>{},()=>{});c.sourceWorkJoined=true;}try{sessionPreJvmRollbackClosed(c);}catch{c.uncertain=true;await new Promise(()=>{});}
+  }else if(!(c.reservationOriginal===c.owner&&sessionContextClosedInputs(c)))return;
+  c.rollbackReservationReleaseOriginal=sessionReservationMethods.release.call(c.owner,true,(handle,identity)=>{c.rollbackRemovalOriginal=ops.release(handle,c.reservationFile,identity);return c.rollbackRemovalOriginal;});await c.rollbackReservationReleaseOriginal;
+  c.rollbackAbsenceOriginal=ops.absent(c.reservationFile);sessionNeed(await c.rollbackAbsenceOriginal===true);const state=sessionReservationMethods.snapshot.call(c.owner);sessionNeed(state.fdClosed&&state.removalVerified);c.rollbackReleaseSnapshot=Object.freeze(state);
+})();}
 function sessionRows(value,keys){sessionNeed(Array.isArray(value)&&!types.isProxy(value)&&Object.getPrototypeOf(value)===Array.prototype&&value.length>0&&value.length<=20000&&Reflect.ownKeys(value).length===value.length+1);
   return Object.freeze(Array.from({length:value.length},(_,i)=>{const d=Object.getOwnPropertyDescriptor(value,String(i));sessionNeed(d&&'value'in d);const row=sessionData(d.value,keys);sessionNeed(Object.values(row).every(v=>typeof v==='string'));return Object.freeze(row);}));}
 function sessionContextPart(key,value,c){let s;
@@ -373,7 +398,7 @@ async function createSessionSourceContext(javaHome,operationsSource,pending,fail
     c.sourceBefore=sessionSourceBefore(await sessionContextStep(c,'source',()=>operationsSource.source(c)));
     c.inputsBefore=sessionContextPart('inputs',await sessionContextStep(c,'inputs-before',()=>operationsSource.inputs(c)),c);
     sessionNeed(JSON.stringify(c.sourceBefore.source)===JSON.stringify(c.inputsBefore.source)&&JSON.stringify(c.sourceBefore.trees)===JSON.stringify(c.inputsBefore.trees.slice(0,2)));
-    await sessionContextStep(c,'directory',()=>operationsSource.directory(c));c.reservationOriginal=await sessionContextStep(c,'reserve',()=>operationsSource.reserve(c));
+    await sessionContextStep(c,'directory',()=>operationsSource.directory(c));c.reservationOriginal=await sessionContextStep(c,'reserve',()=>operationsSource.reserve(c));if(c.owner===c.reservationOriginal&&c.owner instanceof ReservationOwner)c.reservationOwnershipOriginal=Object.freeze({owner:c.owner,handle:c.owner.handle,identity:c.owner.identity,dev:c.owner.identity?.dev,ino:c.owner.identity?.ino,file:c.reservationFile,handleClose:sessionInheritedMethod(c.owner.handle,'close')});
     c.compilationOriginal=await sessionContextStep(c,'compile',()=>operationsSource.compile(c));const compilation=sessionData(c.compilationOriginal,['exitCode','signal','captureComplete']);sessionNeed(compilation.exitCode===0&&compilation.signal===null&&compilation.captureComplete===true);
     c.inputs=sessionContextPart('inputs',await sessionContextStep(c,'inputs',()=>operationsSource.inputs(c)),c);
     sessionNeed(JSON.stringify(c.sourceBefore.source)===JSON.stringify(c.inputs.source)&&JSON.stringify(c.sourceBefore.trees)===JSON.stringify(c.inputs.trees.slice(0,2))); // Never rebase source to post-compile bytes.
@@ -394,7 +419,8 @@ export async function __runPrivacySessionSourceContext(javaHome,dependencies,act
   let value;try{value=await action(Object.freeze({contextProof:proof,check:()=>{sessionNeed(local.has(c));return checkSessionSourceContext(c);},
     data:()=>Object.freeze({run:c.run,operation:c.operation,directory:c.directory,javaHome:c.javaHome,classpath:c.inputs.classpath,trees:c.inputs.trees,source:c.inputs.source,env:c.env}),
     readBinding:async(file,io)=>{try{sessionNeed(local.has(c));const d=sessionData(io,Object.keys(sessionFileIO));sessionNeed(Object.values(d).every(v=>typeof v==='function'&&!types.isProxy(v)));return await sessionPhysicalFile(file,c,d);}catch{c.invalid=true;throw sessionFailure();}},
-    prepare:dependencies=>{sessionNeed(local.has(c)&&!c.sourceWork);c.sourceWork=fakeSessionSource(c.javaHome,sessionContextSourceDependencies(c,sessionData(dependencies,Object.keys(nativeSessionSource))),c);void c.sourceWork.catch(()=>{});return c.sourceWork;}}));
+    closeOwned:ops=>{sessionNeed(local.has(c));const d=sessionData(ops,['release','absent']);sessionNeed(Object.values(d).every(v=>typeof v==='function'&&!types.isProxy(v)));return closeOwnedSessionContext(c,d);},
+    prepare:dependencies=>{sessionNeed(local.has(c)&&!c.sourceWork);c.sourceWork=c.sourceWorkOriginal=fakeSessionSource(c.javaHome,sessionContextSourceDependencies(c,sessionData(dependencies,Object.keys(nativeSessionSource))),c);void c.sourceWork.catch(()=>{});return c.sourceWork;}}));
   }catch{sessionPhaseFailed(c);throw sessionFailure();}finally{await closeSessionSourceContext(c);}
   if(c.finalization&&value===c.finalization.cap){const result=await c.finalization.complete();registerSessionResultObservation(result,c.record,c.observationRegistry);return result;}return value;});
 }
@@ -566,7 +592,7 @@ function createPrivacySetupParent({ controller, capability, argumentFile, state,
   const disposeRoots = () => rootsDisposal ??= (async () => {
     // Start safe sibling/argfile closure even while the JVM prefix is physically UNKNOWN.
     const nodeDisposal = safeCall(async () => {
-      if (node) { await node.done;if(sessionRecord){sessionRecord.nodeDisposeMethod=sessionMethod(node,'dispose');sessionRecord.nodeDisposeOriginal=Reflect.apply(sessionRecord.nodeDisposeMethod,node,[]);await sessionRecord.nodeDisposeOriginal;sessionRecord.nodeDisposeSettled=true;}else await node.dispose(); }
+      if (node) { await node.done;if(sessionRecord){sessionRecord.nodeDisposeMethod=sessionRecord.nodeDisposeExpected??sessionMethod(node,'dispose');sessionRecord.nodeDisposeOriginal=Reflect.apply(sessionRecord.nodeDisposeMethod,node,[]);await sessionRecord.nodeDisposeOriginal;sessionRecord.nodeDisposeSettled=true;}else await node.dispose(); }
       else if(sessionRecord&&nodeAttempted)await uncertain(); // Creator invoked without original return: never infer no Node from null.
     });
     const jvmDisposal = safeCall(async () => { await awaitJvmTerminal();if(sessionRecord)await sessionResourceMethods.dispose.call(controller,capability);else await controller.dispose(capability); });
@@ -579,8 +605,8 @@ function createPrivacySetupParent({ controller, capability, argumentFile, state,
     async prepareNode() {
       gate(); nodeAttempted=true;if(sessionRecord)sessionRecord.nodeOwnerFactoryAttempted=true;node = boundNodeDeadline?startNode(deadlineAt):startNode();if(sessionRecord)sessionRecord.nodeOwner=node;
       // Observe rejection from creation onward, not only after the JVM/stdin already exist.
-      if(sessionRecord){sessionRecord.nodeDoneOriginal=Object.getOwnPropertyDescriptor(node,'done')?.value;const summary=Object.getOwnPropertyDescriptor(node,'summary')?.value;if(typeof summary==='function'&&!types.isProxy(summary))sessionRecord.nodeSummaryOriginalMethod=summary;const source=Object.getOwnPropertyDescriptor(node,'sourceObservation')?.value;if(typeof source==='function'&&!types.isProxy(source))sessionRecord.nodeSourceObservationMethod=source;}
-      void node.done.then(outcome => { if(sessionRecord)sessionRecord.nodeOutcome=outcome;if (!nodeObservation(outcome)) reject(); }, reject);
+      if(sessionRecord){sessionRecord.nodeOwnerOriginal=node;sessionRecord.nodeDoneOriginal=Object.getOwnPropertyDescriptor(node,'done')?.value;try{sessionRecord.nodeDisposeExpected=sessionMethod(node,'dispose');}catch{}const summary=Object.getOwnPropertyDescriptor(node,'summary')?.value;if(typeof summary==='function'&&!types.isProxy(summary))sessionRecord.nodeSummaryOriginalMethod=summary;const source=Object.getOwnPropertyDescriptor(node,'sourceObservation')?.value;if(typeof source==='function'&&!types.isProxy(source))sessionRecord.nodeSourceObservationMethod=source;const rollback=Object.getOwnPropertyDescriptor(node,'rollbackObservation')?.value;if(typeof rollback==='function'&&!types.isProxy(rollback))sessionRecord.nodeRollbackObservationMethod=rollback;}
+      void node.done.then(outcome => { if(sessionRecord){sessionRecord.nodeOutcome=sessionRecord.nodeOutcomeOriginal=outcome;sessionRecord.nodeDoneSettled=true;}if (!nodeObservation(outcome)) reject(); }, reject);
       if (sealed) stopKnown();
       const bootstrap = await node.ready;if(sessionRecord)sessionRecord.nodeBootstrap=bootstrap;gate(); return { node, bootstrap };
     },
