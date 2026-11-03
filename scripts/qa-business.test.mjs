@@ -1685,3 +1685,41 @@ test('QA285 CONTACT genuine invalid ADMISSION exact promise and error stay reado
   const p=runPrivacyBrowserContact(null),first=observePrivacyBrowserContactAttempt(p);assert.equal(first.kind,'CONTACT_SOURCE_ATTEMPT');assert.equal(first.rootRecordStarted,false);let error;try{await p;}catch(value){error=value;}assert.ok(error);let reads=0;for(const key of ['message','stack','cause','nativeDiagnostic'])Object.defineProperty(error,key,{configurable:true,get(){reads++;throw new Error('PRIVATE_SOURCE');}});
   const result=observePrivacyBrowserContactFailure(error);assert.equal(result.kind,'CONTACT_SOURCE_FAILURE');assert.equal(result.phase,'ADMISSION');assert.equal(result.rootRecordStarted,false);assert.equal(result.cleanup.r10,'UNKNOWN');assert.equal(result.rootAcceptance,false);assert.equal(observePrivacyBrowserContactAttempt(p).apiState,'REJECTED');assert.equal(reads,0);assert.throws(()=>observePrivacyBrowserUserSessionFailure(error));assert.throws(()=>observePrivacyBrowserContactFailure(new Error('PRIVACY_CONTACT_SOURCE_REJECTED')));
 });
+test('QA290 first original OUTPUT site and finite capture metadata stay frozen diagnostic only through later failures and unsafe corruption',async()=>{
+  const blank=await sessionContextFixture(),empty=blank.run(()=> 'FAKE_NO_OBSERVER');assert.equal(__observePrivacyBrowserUserSessionAttempt(empty).jvmOutputFailure,null);await empty;
+  const positive=await sessionJvmObserverFixture({withContext:true});await positive.boot();await positive.handoff();assert.equal(__observePrivacyBrowserUserSessionAttempt(positive.work).jvmOutputFailure,null);positive.finish();assert.equal((await positive.observer.done).jvmTransportVerified,true);await positive.cleanup();assert.equal(__observePrivacyBrowserUserSessionAttempt(positive.work).jvmOutputFailure,null);
+  const modes=['STREAM_ERROR','STDERR_NONEMPTY','CAPTURE_WRITE','STDOUT_LIMIT','BUFFER_LIMIT','LINE_LIMIT','UTF8_EOF','EVENT_COUNT','CONTROL','REFERENCES','BROKER','END','NOTICE','SESSION','AUXILIARY','RESOURCE','ROUTE','CAPTURE_RECORD','UNKNOWN_RECORD','CAPTURE_FOREIGN','CAPTURE_BOUNDS','CAPTURE_INCOMPLETE'];
+  for(const mode of modes){const f=await sessionJvmObserverFixture({withContext:true});await f.boot();const r=f.context.state.originalContext.record,o=r.jvmObserver,now=f.f.state.now;let noControl=false,reads=0;
+    const record=(tail,delta={})=>`CRM_QA_BUSINESS_CAPTURE run=${delta.run??f.scope.run} operation=${delta.operation??f.scope.operation} resource=${delta.resource??f.m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE} ${tail}`;
+    if(mode==='STREAM_ERROR'){const error=new Proxy(new Error(),{get(){reads++;throw new Error('PRIVATE_SOURCE');}});f.m.jvm.stdout.emit('error',error);}
+    if(mode==='STDERR_NONEMPTY')f.m.jvm.stderr.emit('data',Buffer.from('PRIVATE_SOURCE'));
+    if(mode==='CAPTURE_WRITE')f.m.jvm.stdout.emit('data',Buffer.from([0xc3,0x28]));
+    if(mode==='STDOUT_LIMIT')f.m.jvm.stdout.emit('data',Buffer.alloc(65537,120));
+    if(mode==='BUFFER_LIMIT')f.m.jvm.stdout.emit('data',Buffer.alloc(16385,120));
+    if(mode==='LINE_LIMIT')f.m.jvm.stdout.emit('data',Buffer.alloc(8193,120));
+    if(mode==='UTF8_EOF'){f.m.jvm.stdout.emit('data',Buffer.from([0xc3]));f.m.jvm.stdout.emit('end');}
+    if(mode==='EVENT_COUNT'){o.events=66;f.emit(qa270Metadata(f,'RUNTIME_OBSERVED'));}
+    if(mode==='CONTROL')f.control('BOUND',99999);
+    if(mode==='REFERENCES'){f.f.state.now=600100;f.emit(qa270Metadata(f,'RUNTIME_OBSERVED'));}
+    if(mode==='BROKER')f.emit(f.peer({port:8080}));
+    if(mode==='END'){await f.handoff();f.control('CLOSED');noControl=true;f.emit('CRM_QA_BUSINESS_END {}');}
+    if(mode==='NOTICE')f.emit(qa270Metadata(f,'UNKNOWN_NOTICE'));
+    const session='33333333-3333-4333-8333-333333333333';
+    if(mode==='SESSION'){const line=`CRM_QA_BUSINESS_SESSION run=${f.scope.run} session=${session}`;f.emit(line);f.emit(line);}
+    if(mode==='AUXILIARY')f.emit(`CRM_QA_BUSINESS_AUXILIARY run=${f.scope.run} container=${'a'.repeat(64)} session=${session} kind=RYUK`);
+    if(mode==='RESOURCE')f.emit(`CRM_QA_BUSINESS_RESOURCE run=${f.scope.run} container=${'a'.repeat(64)} session=${session} volumes=none phase=CREATED`);
+    if(mode==='ROUTE')f.emit(`CRM_QA_BUSINESS_ROUTE run=${f.scope.run} operation=${f.scope.operation} resource=${f.m.source.jvmBinding.CRM_QA_CONTROL_RESOURCE} container=${'a'.repeat(64)} host=127.0.0.1 mapped=45126 jdbc=45126`);
+    if(mode==='CAPTURE_RECORD')f.emit(record('sink=LOGBACK state=LEAK kinds=63 sqlErrors=100'));
+    if(mode==='CAPTURE_INCOMPLETE')f.emit(record('sink=MAIL_DEBUG state=INCOMPLETE kinds=0 sqlErrors=0'));
+    if(mode==='CAPTURE_FOREIGN')f.emit(record('sink=LOGBACK state=LEAK kinds=3 sqlErrors=1',{resource:'00000000-0000-4000-8000-000000000000'}));
+    if(mode==='CAPTURE_BOUNDS')f.emit(record('sink=LOGBACK state=LEAK kinds=64 sqlErrors=101'));
+    if(mode==='UNKNOWN_RECORD')f.emit('PRIVATE_SOURCE');
+    const v=__observePrivacyBrowserUserSessionAttempt(f.work),expected=mode.startsWith('CAPTURE_')&&!['CAPTURE_WRITE'].includes(mode)?'CAPTURE_RECORD':mode;diagnosticAttempt(v);assert.equal(v.kind,'SESSION_SOURCE_ATTEMPT');assert.equal(v.jvmObserverCode,'OUTPUT');assert.equal(v.firstFailure.phase,'JVM_STREAM');assert.equal(v.jvmOutputFailure.site,expected);assert.ok(Object.isFrozen(v.jvmOutputFailure));assert.equal(reads,0);
+    if(mode==='CAPTURE_RECORD')assert.deepEqual(v.jvmOutputFailure.capture,{sink:'LOGBACK',state:'LEAK',kinds:63,sqlErrors:100});else if(mode==='CAPTURE_INCOMPLETE')assert.deepEqual(v.jvmOutputFailure.capture,{sink:'MAIL_DEBUG',state:'INCOMPLETE',kinds:0,sqlErrors:0});else assert.equal(v.jvmOutputFailure.capture,null);
+    if(v.jvmOutputFailure.capture)assert.ok(Object.isFrozen(v.jvmOutputFailure.capture));const saved=JSON.stringify(v.jvmOutputFailure);assert.equal(saved.includes('PRIVATE_SOURCE'),false);assert.equal(saved.includes(f.scope.run),false);
+    f.m.jvm.stdout.emit('error',new Error());assert.equal(JSON.stringify(__observePrivacyBrowserUserSessionAttempt(f.work).jvmOutputFailure),saved);f.f.state.now=now;f.finish(sessionJavaSummary(),{noSummary:true,noControl});await f.cleanup();assert.equal(JSON.stringify(__observePrivacyBrowserUserSessionAttempt(f.work).jvmOutputFailure),saved);
+  }
+  for(const mode of ['getter','proxy','forged']){const f=await sessionJvmObserverFixture({withContext:true});await f.boot();f.m.jvm.stdout.emit('error',new Error());const o=f.context.state.originalContext.record.jvmObserver,descriptor=Object.getOwnPropertyDescriptor(o,'outputFailure');let reads=0;const bomb=()=>{reads++;throw new Error('PRIVATE_SOURCE');};
+    try{if(mode==='getter')Object.defineProperty(o,'outputFailure',{get:bomb,configurable:true});else o.outputFailure=mode==='proxy'?new Proxy({}, {get:bomb,ownKeys:bomb,getPrototypeOf:bomb}):Object.freeze({site:'NOTICE',capture:null});const v=__observePrivacyBrowserUserSessionAttempt(f.work);assert.equal(v.kind,'SESSION_SOURCE_ATTEMPT_UNKNOWN');assert.equal(v.jvmObserverCode,null);assert.equal(v.jvmOutputFailure,null);assert.equal(reads,0);}finally{Object.defineProperty(o,'outputFailure',descriptor);}assert.equal(__observePrivacyBrowserUserSessionAttempt(f.work).jvmOutputFailure,null);f.finish(sessionJavaSummary(),{noSummary:true});await f.cleanup();assert.equal(reads,0);}
+  const contact=await sessionCallsiteFixture({contact:true,sourceWire:true});await contact.boot();await contact.peer();const r=contact.context.state.originalContext.record;contact.jvm.stdout.emit('data',Buffer.from(`CRM_QA_BUSINESS_CAPTURE run=${r.run} operation=${r.operation} resource=${r.jvmResource} sink=LOGBACK state=LEAK kinds=1 sqlErrors=1\n`));const view=__observePrivacyBrowserContactAttempt(contact.work);assert.equal(view.jvmObserverCode,'OUTPUT');assert.equal(view.jvmOutputFailure.site,'CAPTURE_RECORD');assert.equal(view.rootAcceptance,false);await contact.finishNode();contact.finishJvm({noSummary:true});await contact.work.catch(()=>{});
+});
