@@ -34,6 +34,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     private JavaMailSenderImpl sender;
     private ServletWebServerApplicationContext context;
     private BoundSource source;
+    private PrivacyContactErrorOracle contactErrorOracle;
     private HttpClient http;
     private final List<HttpClient> clients = new ArrayList<>();
     private final List<java.util.concurrent.ExecutorService> clientWorkers = new ArrayList<>();
@@ -467,13 +468,42 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         }
         return Map.copyOf(graph);
     }
+    /** Future CONTACT caller only; no selector, profile or existing fixture invokes this preparation. */
+    PrivacyContactErrorOracle prepareContactErrorOracle() throws Exception {
+        final PrivacyContactErrorOracle original;
+        synchronized (this) {
+        active(); check(privacyBrowser && contactErrorOracle == null && mysql != null && source != null && source.mysql == mysql
+                && smtp != null && owner == BusinessFixtureSession.current());
+        var originalMysql = mysql; var originalSource = source; var originalSmtp = smtp; var originalOwner = owner;
+        var originalContext = context;
+        var data = new PrivacyContactErrorOracle.Data() {
+            private BusinessMysql.ContactCleanup lease;
+            private void references() {
+                check(mysql == originalMysql && source == originalSource && source.mysql == originalMysql
+                        && smtp == originalSmtp && owner == originalOwner && context == originalContext);
+            }
+            public void active() throws Exception { references(); BusinessAcceptanceFixture.this.active(); }
+            public Connection reserve() throws Exception {
+                active(); lease = originalMysql.reserveContactCleanup(originalOwner); // Retain BEFORE open/validation.
+                return lease.openOriginal();
+            }
+            public void identity(Connection exact) throws Exception { references(); check(lease != null); lease.identity(exact); }
+            public LoopbackSmtpFixture.Observation mail() { references(); return originalSmtp.observation(); }
+            public void close(Connection exact) throws Exception { references(); check(lease != null); lease.closeOriginal(exact); }
+        };
+        contactErrorOracle = original = new PrivacyContactErrorOracle(data); // Publish the SAME original BEFORE reserving JDBC or DDL.
+        }
+        original.baseline(); return original; // No fixture monitor across reserve/JDBC/baseline IO.
+    }
     void diagnostic() { BusinessFixtureMain.diagnostic(stage, expectedStatus, observedStatus); }
     void diagnostic(Throwable failure) { BusinessFixtureMain.failure(stage, expectedStatus, observedStatus, failure); }
     @Override public synchronized void close() throws Exception {
         if (closed) return;
         boolean complete=!privacyBrowser||(!privacyMysqlAttempt||mysql!=null)&&privacyClientAttempts==privacyClientReturns;
+        if(contactErrorOracle!=null) contactErrorOracle.closeOwned(); // Admit restore BEFORE any potentially pending sibling.
         if(browserBroker!=null) { try { browserBroker.close(); } catch(Throwable failure){complete=false;} }
         if(privacyBrowser) { try { check(!originAttempted || privacyOrigin!=null);if(privacyOrigin!=null){privacyOrigin.close();check(privacyOrigin.isClosed());} } catch(Throwable failure){complete=false;} }
+        if(contactErrorOracle!=null) contactErrorOracle.awaitClosed(); // Same work as the oracle's finally; BEFORE app/pool/MySQL.
         complete &= closeApplication();
         if(privacyBrowser) complete &= privacySmtp.closeObserved(observed -> { observed.close(); return observed.closureVerified(); });
         else if (smtp != null) { try { smtp.close(); check(smtp.closureVerified()); } catch (Throwable failure) { complete = false; } }

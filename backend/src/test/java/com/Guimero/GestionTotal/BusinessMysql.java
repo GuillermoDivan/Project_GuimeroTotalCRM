@@ -24,6 +24,7 @@ final class BusinessMysql extends MySQLContainer<BusinessMysql> {
     private final String route;
     private BusinessLoopbackRelay relay;
     private int recordedJdbcPort;
+    private ContactCleanup contactCleanup;
 
     BusinessMysql(BusinessFixtureSession owner) throws Exception {
         super(DockerImageName.parse("mysql@" + IMAGE).asCompatibleSubstituteFor("mysql"));
@@ -140,6 +141,35 @@ final class BusinessMysql extends MySQLContainer<BusinessMysql> {
                 if (sqlUuid == null) sqlUuid = rows.getString(3);
                 require(sqlUuid != null && sqlUuid.equals(rows.getString(3)));
             }
+        }
+    }
+    /** Inactive CONTACT-only reservation. The original holder exists BEFORE JDBC creation; never a pool or caller URL. */
+    synchronized ContactCleanup reserveContactCleanup(BusinessFixtureSession expectedOwner) {
+        bound(); require(owner == expectedOwner && created != null && sqlUuid != null && contactCleanup == null);
+        return contactCleanup = new ContactCleanup();
+    }
+    final class ContactCleanup {
+        private final BusinessFixtureSession originalOwner = owner;
+        private final String originalContainer = created, originalUuid = sqlUuid, originalOperation = operation,
+                originalSchema = schema, originalRun = owner.ids.run();
+        private Connection connection;
+        private boolean openAttempted, closeAttempted;
+        private ContactCleanup() { }
+        Connection openOriginal() throws SQLException {
+            require(!openAttempted); openAttempted = true;
+            connection = DriverManager.getConnection(url(), getUsername(), getPassword()); // FIRST returned reference.
+            return connection;
+        }
+        void identity(Connection exact) throws SQLException {
+            require(contactCleanup == this && exact != null && exact == connection && owner == originalOwner
+                    && originalRun.equals(owner.ids.run()) && originalOperation.equals(operation)
+                    && originalContainer.equals(created) && originalSchema.equals(schema) && originalUuid.equals(sqlUuid)
+                    && !closeAttempted && !exact.isClosed() && exact.getAutoCommit() && schema.equals(exact.getCatalog()));
+            verifySql(exact); // No active()/bound()/pool lookup: the SAME reserved connection remains usable after STOP.
+        }
+        void closeOriginal(Connection exact) throws SQLException {
+            require(contactCleanup == this && exact == connection && exact != null && !closeAttempted);
+            closeAttempted = true; exact.close(); require(exact.isClosed()); // A thrown close is UNKNOWN, never retried.
         }
     }
     private void inventory(String stage) {
