@@ -11,6 +11,7 @@ const fields = ['name', 'email', 'company', 'subject', 'message'];
 const contactPath = '/api/contact-message';
 const searchLabel = 'Buscar por nombre, email, empresa, asunto o mensaje...';
 const successMessage = '¡Gracias por contactarnos! Nos pondremos en contacto contigo pronto.';
+const errorMessage = 'No se pudieron cargar los mensajes de contacto.';
 function data(value, keys, code = 'INVALID') {
   need(value && typeof value === 'object' && !types.isProxy(value)
     && [Object.prototype, null].includes(Object.getPrototypeOf(value)), code);
@@ -66,13 +67,16 @@ function time(value) {
 
 /** Future no-argument hooks bind original USER access through shared Remember, SQL6 and SMTP.
  * A fake true proves none of those sources. Verification belongs to the confirmed USER's setup MIME,
- * NOT contact mail. Caller attaches original capture before entry. Registry stays OPEN; B5 and real
- * error/Toast stimulus are excluded, as are ownership, global privacy evaluation and R10. */
-export async function runPrivacyBrowserContact(options) {
+ * NOT contact mail. Caller attaches original capture before entry. Registry stays OPEN. Legacy excludes
+ * error/Toast; WithError adds only its fixed observation. Neither grants B5, ownership, global privacy or R10. */
+export async function runPrivacyBrowserContact(options) { return runContact(options, false); }
+export async function runPrivacyBrowserContactWithError(options) { return runContact(options, true); }
+async function runContact(options, withError) {
   let page, origin, apiOrigin, contact, admin, user, verification, remember, broker, active, expected, body;
   let attached = false, stopped = false, observerCode = null, foreignSource = false, primary, phase = 'INPUTS';
   let on, off, rememberFn, expectFn, brokerFns, waiter = null, slot = null, bodyMatched = false;
   let created, persistedTime, adminAccess, adminRefresh, userAccess;
+  let armIntent = false, restoreState = null, errorRow = null, errorObserved = false, consoleAttached = false, consoleErrors = 0;
   const requests = new Map(), responses = new WeakSet(), loads = { admin: {}, user: {}, guard: {} };
   const counts = { browser: 0, options: 0, responses: 0, functional: 0, assertions: 0, phaseControls: 0 };
   const controlGate = () => { try { if (active() !== true) stopped = true; } catch { stopped = true; } need(!stopped, 'STOPPED'); };
@@ -110,7 +114,7 @@ export async function runPrivacyBrowserContact(options) {
         if (verb === 'POST') {
           need(row.auth === null, 'HTTP'); bodyIs(request, slot.body);
           if (row.kind === 'contact') { need(!bodyMatched, 'HTTP'); bodyMatched = true; }
-        } else need(row.auth === 'Bearer ' + adminAccess, 'HTTP');
+        } else { need(row.auth === 'Bearer ' + adminAccess, 'HTTP'); if (withError && row.kind === 'error-search') need(call(request, 'postData', [], 'HTTP') === null, 'HTTP'); }
       } else {
         const key = initial(u); need(key, 'HTTP'); const [group, name] = key;
         need(!loads[group][name], 'HTTP');
@@ -121,8 +125,18 @@ export async function runPrivacyBrowserContact(options) {
       }
     }
     requests.set(request, row);
+    if (withError && row.kind === 'error-search') errorRow = row;
   } catch (e) { bad(e); } };
   const onResponse = response => { try {
+    if (withError && errorRow && call(response, 'request', [], 'HTTP') === errorRow.request) {
+      const u = inspect(call(response, 'url', [], 'HTTP')); source(u.origin === apiOrigin && errorRow.url === u.href && errorRow.verb === call(errorRow.request, 'method', [], 'HTTP'));
+      need(!responses.has(response) && !errorRow.response, 'HTTP'); responses.add(response); need(++counts.responses <= 200, 'HTTP');
+      errorRow.response = response; errorRow.status = call(response, 'status', [], 'HTTP');
+      errorRow.finishAttempted = true;
+      try { errorRow.finishedOriginal = call(response, 'finished', [], 'HTTP'); errorRow.finishJoin = Promise.resolve(errorRow.finishedOriginal).then(value => value === null, () => false); }
+      catch { errorRow.finishJoin = Promise.resolve(false); }
+      controlGate(); gate(); need(errorRow.status === 500, 'STATUS'); signal(); return;
+    }
     controlGate(); const url = call(response, 'url', [], 'HTTP'), u = inspect(url); if (u.origin !== apiOrigin || !u.pathname.startsWith('/api/')) return;
     const request = call(response, 'request', [], 'HTTP'), row = requests.get(request);
     source(row && row.url === url && row.verb === call(request, 'method', [], 'HTTP')); gate();
@@ -135,6 +149,11 @@ export async function runPrivacyBrowserContact(options) {
       need(row.status === (row.kind === 'contact' ? 201 : row.kind === 'logout' ? 204 : 200), row.kind === 'initial' ? 'HTTP' : 'STATUS');
     }
     signal();
+  } catch (e) { bad(e); } };
+  const onConsole = message => { try {
+    if (call(message, 'type', [], 'CONSOLE') === 'error' && call(message, 'text', [], 'CONSOLE') === errorMessage) {
+      need(phase === 'ERROR_SEARCH' && errorRow?.status === 500 && ++consoleErrors === 1, 'CONSOLE'); signal();
+    }
   } catch (e) { bad(e); } };
   const register = async (kind, value, runStep = step) => {
     need(typeof value === 'string' && value.length >= 8 && value.length <= 4096 && value.isWellFormed(), 'REGISTRATION');
@@ -150,7 +169,9 @@ export async function runPrivacyBrowserContact(options) {
     }
     need(!invalid, 'RESPONSE'); return b;
   };
-  const finished = row => sdk(row.response, 'finished', [], 'HTTP').then(v => need(v === null, 'HTTP'));
+  const finished = row => row === errorRow && withError ? step(async () => need(await row.finishJoin === true, 'HTTP'), 'HTTP')
+    : sdk(row.response, 'finished', [], 'HTTP').then(v => need(v === null, 'HTTP'));
+  const drainErrorBody = async () => !errorRow?.finishAttempted || await errorRow.finishJoin === true;
   const watchAction = async (predicate, action, fallback) => {
     gate(); need(!waiter, 'HTTP'); let resolve, timer, settled = false;
     const pending = new Promise(done => { resolve = done; });
@@ -175,7 +196,17 @@ export async function runPrivacyBrowserContact(options) {
     } finally { if (!['admin-login', 'user-login'].includes(kind)) slot = null; }
   };
   const hook = async name => { need(await step(() => Reflect.apply(brokerFns[name], broker, []), 'BROKER') === true, 'BROKER');
-    if (name === 'inputsComplete') counts.phaseControls++; else counts.assertions++; };
+    if (name === 'inputsComplete' || name === 'armSearchFailure') counts.phaseControls++; else counts.assertions++; };
+  const restoreFault = () => {
+    if (!armIntent) return Promise.resolve();
+    if (restoreState) return restoreState.joined;
+    const retained = restoreState = { original: null, returned: false, joined: null, failed: false, restored: false };
+    retained.joined = (async () => { try {
+      retained.original = Reflect.apply(brokerFns.restoreAndAssertUnchanged, broker, []); retained.returned = true;
+      need(await retained.original === true, 'RESTORE'); retained.restored = true; counts.assertions++;
+    } catch { retained.failed = true; throw fail('RESTORE'); } })();
+    void retained.joined.catch(() => {}); return retained.joined;
+  };
   const locator = (v, selector) => call(v, 'locator', [selector]);
   const role = (v, name, options) => call(v, 'getByRole', options === undefined ? [name] : [name, options]);
   const button = (scope, name) => step(() => {
@@ -226,6 +257,34 @@ export async function runPrivacyBrowserContact(options) {
     phase = name === 'admin' ? 'ADMIN_INITIAL' : 'USER_INITIAL'; await urlIs('/dashboard/' + (name === 'admin' ? 'usuarios' : 'clientes'));
     await initialLoads(name, b.access);
   };
+  const errorSearch = async () => {
+    const rows = locator(page, 'app-contact-list-view tbody tr'), placeholders = locator(page, 'app-contact-list-view tbody .placeholder-wave');
+    need(await sdk(placeholders, 'count', [], 'DOM') === 0, 'DOM');
+    const before = array(await sdk(rows, 'allTextContents', [], 'DOM'));
+    need(before.length === 1 && before.every(v => typeof v === 'string' && v.length <= 16384 && v.isWellFormed()), 'DOM');
+    const query = 'qa052-error-' + expected.subject; need(query !== expected.subject && query.trim() === query, 'FORM');
+    consoleAttached = true; Reflect.apply(on, page, ['console', onConsole]);
+    let failure;
+    try {
+      phase = 'ERROR_ARM'; armIntent = true; await hook('armSearchFailure'); phase = 'ERROR_SEARCH';
+      const b = data(await transaction('error-search', 'GET', contactPath + '/search', { query, page: '0', size: '10' }, null,
+        () => sdk(call(page, 'getByPlaceholder', [searchLabel, { exact: true }]), 'fill', [query, { timeout: 15000 }], 'FORM'), 'FORM'),
+        ['status', 'code', 'message', 'errors'], 'RESPONSE');
+      need(b.status === 500 && b.code === 'INTERNAL_ERROR' && b.message === 'Ocurrió un error inesperado' && Object.keys(data(b.errors, [], 'RESPONSE')).length === 0, 'RESPONSE');
+      const toast = locator(page, 'app-contact-list-view > app-toast .toast.text-bg-danger[role="alert"]');
+      await visible(toast); await text(locator(toast, '.toast-body'), errorMessage, true);
+      await sdk(locator(page, 'app-contact-list-view tbody:has(.placeholder-wave)'), 'waitFor', [{ state: 'hidden', timeout: 15000 }], 'DOM');
+      need(await sdk(placeholders, 'count', [], 'DOM') === 0, 'DOM');
+      const after = array(await sdk(rows, 'allTextContents', [], 'DOM')); need(after.length === before.length && after.every((v, i) => v === before[i]), 'DOM');
+      const consoleSeen = await watchAction(() => consoleErrors === 1, async () => {}, 'CONSOLE');
+      if (consoleSeen.error) throw consoleSeen.error; need(consoleSeen.complete && consoleErrors === 1, 'CONSOLE');
+    } catch (e) { failure = fail(codeOf(e)); }
+    finally {
+      try { need(await drainErrorBody(), 'HTTP'); } catch { failure ??= fail('HTTP'); }
+      phase = 'ERROR_RESTORE'; try { await restoreFault(); } catch { failure ??= fail('RESTORE'); }
+    }
+    if (failure) throw failure; gate(); need(restoreState?.restored === true, 'RESTORE'); errorObserved = true;
+  };
   try {
     ({ page, origin, apiOrigin, contact, admin, user, verification, remember, broker, active } = data(options,
       ['page', 'origin', 'apiOrigin', 'contact', 'admin', 'user', 'verification', 'remember', 'broker', 'active']));
@@ -240,6 +299,7 @@ export async function runPrivacyBrowserContact(options) {
     body = JSON.stringify(expected); need(Buffer.byteLength(body, 'utf8') <= 4096, 'REGISTRATION');
     on = method(page, 'on'); off = method(page, 'off'); for (const k of ['goto', 'waitForURL', 'locator', 'getByRole', 'getByPlaceholder']) method(page, k);
     rememberFn = method(remember, 'remember'); expectFn = method(remember, 'expectTokens'); brokerFns = Object.fromEntries(hooks.map(k => [k, method(broker, k)]));
+    if (withError) for (const name of ['armSearchFailure', 'restoreAndAssertUnchanged']) brokerFns[name] = method(broker, name);
     attached = true; Reflect.apply(on, page, ['request', onRequest]); gate(); Reflect.apply(on, page, ['response', onResponse]);
     for (const [kind, value] of [['email', contact.email], ['email', admin.email], ['password', admin.password], ['email', user.email], ['password', user.password], ['body', body]]) await register(kind, value);
     await hook('inputsComplete'); await step(() => Reflect.apply(expectFn, remember, []), 'REGISTRATION'); await register('verification', verification);
@@ -260,24 +320,30 @@ export async function runPrivacyBrowserContact(options) {
       const cell = call(locator(modal, '.contact-detail .row > div'), 'filter', [{ hasText: label }]); await text(locator(cell, 'p'), expected[key]);
     }
     await text(locator(modal, '.message-content'), expected.message); await button(modal, 'Cerrar'); await sdk(modal, 'waitFor', [{ state: 'hidden', timeout: 15000 }], 'DOM');
-    await hook('adminReadsUnchanged'); phase = 'LOGOUT';
+    await hook('adminReadsUnchanged'); if (withError) await errorSearch(); phase = 'LOGOUT';
     await transaction('logout', 'POST', '/api/auth/logout', {}, JSON.stringify({ refresh: adminRefresh }), () => button(page, 'Cerrar sesión'), 'SUBMIT');
     await urlIs('/iniciar-sesion'); await login(user, 'user'); phase = 'GUARD'; await goto('/dashboard/contactos'); await urlIs('/dashboard/clientes'); await initialLoads('guard', userAccess);
     await visible(role(page, 'heading', { name: 'Clientes', exact: true }));
     need(await sdk(role(page, 'link', { name: 'Contactos', exact: true }), 'count', [], 'DOM') === 0, 'DOM');
-    await hook('userDeniedUnchanged'); phase = 'DONE'; gate(); need(bodyMatched && counts.functional === 6 && counts.assertions === 3 && counts.phaseControls === 1, 'HTTP');
+    await hook('userDeniedUnchanged'); phase = 'DONE'; gate(); need(bodyMatched && counts.functional === (withError ? 7 : 6) && counts.assertions === (withError ? 4 : 3) && counts.phaseControls === (withError ? 2 : 1), 'HTTP');
   } catch (e) { primary = fail(codeOf(e)); throw primary; }
   finally {
+    let restoreFailed = false, bodyFailed = false;
+    if (withError && armIntent) try { await restoreFault(); } catch { restoreFailed = true; }
+    if (withError) try { need(await drainErrorBody(), 'HTTP'); } catch { bodyFailed = true; }
     waiter?.finish(false);
     if (attached) {
       let failed = false;
       try { await Reflect.apply(off, page, ['request', onRequest]); } catch { failed = true; }
+      if (withError) try { need(await drainErrorBody(), 'HTTP'); } catch { bodyFailed = true; }
       try { await Reflect.apply(off, page, ['response', onResponse]); } catch { failed = true; }
-      if (failed) { if (primary) Object.defineProperty(primary, 'cleanupCode', { value: 'CONTACT_DETACH', enumerable: true }); else throw fail('DETACH'); }
+      if (withError) try { need(await drainErrorBody(), 'HTTP'); } catch { bodyFailed = true; }
+      if (consoleAttached) try { await Reflect.apply(off, page, ['console', onConsole]); } catch { failed = true; }
+      if (failed || restoreFailed || bodyFailed) { if (primary) Object.defineProperty(primary, 'cleanupCode', { value: restoreFailed ? failed ? 'CONTACT_RESTORE_AND_DETACH' : 'CONTACT_RESTORE' : failed ? 'CONTACT_DETACH' : 'CONTACT_HTTP', enumerable: true }); else throw fail(restoreFailed ? 'RESTORE' : failed ? 'DETACH' : 'HTTP'); }
       if (!primary) gate();
     }
   }
-  return Object.freeze({ schema: 1, flow: 'CONTACT', caseId: 'PUBLIC_ADMIN_USER', state: 'CONTACT_SEQUENCE_OBSERVED',
+  return Object.freeze({ schema: 1, flow: 'CONTACT', caseId: withError ? 'PUBLIC_ADMIN_USER_ERROR' : 'PUBLIC_ADMIN_USER', state: withError ? 'CONTACT_ERROR_SEQUENCE_OBSERVED' : 'CONTACT_SEQUENCE_OBSERVED',
     counts: Object.freeze({ ...counts, auxiliary: null }), c3: 'INCOMPLETE', passed: false, controlPassed: false, privacyVerified: false,
-    errorToastRealObserved: false, contactLimitObserved: false });
+    errorToastRealObserved: withError && errorObserved && restoreState?.restored === true, contactLimitObserved: false });
 }
