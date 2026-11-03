@@ -34,7 +34,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     private JavaMailSenderImpl sender;
     private ServletWebServerApplicationContext context;
     private BoundSource source;
-    private PrivacyContactErrorOracle contactErrorOracle;
+    private volatile PrivacyContactErrorOracle contactErrorOracle;
     private HttpClient http;
     private final List<HttpClient> clients = new ArrayList<>();
     private final List<java.util.concurrent.ExecutorService> clientWorkers = new ArrayList<>();
@@ -115,8 +115,9 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         return open(FailurePoint.NONE,null,true);
     }
     static BusinessAcceptanceFixture openPrivacyBrowser(String origin) throws Exception {
-        check(BusinessFixtureMain.privacyBrowserSetup()||BusinessFixtureMain.privacyBrowserBuild()||BusinessFixtureMain.privacyBrowserPublic()||BusinessFixtureMain.privacyBrowserAdmin()||BusinessFixtureMain.privacyBrowserSession());
-        if(BusinessFixtureMain.privacyBrowserAdmin())PrivacyAdminBrowserFixtureIT.admitPreparedOrigin(origin);
+        check(BusinessFixtureMain.privacyBrowserSetup()||BusinessFixtureMain.privacyBrowserBuild()||BusinessFixtureMain.privacyBrowserPublic()||BusinessFixtureMain.privacyBrowserAdmin()||BusinessFixtureMain.privacyBrowserSession()||BusinessFixtureMain.privacyBrowserContact());
+        if(BusinessFixtureMain.privacyBrowserContact())PrivacyContactBrowserFixtureIT.admitPreparedOrigin(origin);
+        else if(BusinessFixtureMain.privacyBrowserAdmin())PrivacyAdminBrowserFixtureIT.admitPreparedOrigin(origin);
         else if(BusinessFixtureMain.privacyBrowserSession())PrivacySessionBrowserFixtureIT.admitPreparedOrigin(origin);
         else PrivacyBrowserFixtureIT.admitPreparedOrigin(origin); // Bound stdin + live JVM receiver, never an origin regex as authority.
         return open(FailurePoint.NONE,origin,true);
@@ -287,7 +288,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
                 }).build();
         if(privacyBrowser)privacyClientReturns++;return client;
     }
-    void active() throws Exception { check(!closed); owner.active(true);if(BusinessFixtureMain.privacyBrowserSession())PrivacySessionBrowserFixtureIT.sessionActive(owner);else if(BusinessFixtureMain.privacyBrowserAdmin())PrivacyAdminBrowserFixtureIT.adminActive(owner);
+    void active() throws Exception { check(!closed); owner.active(true);if(BusinessFixtureMain.privacyBrowserContact())PrivacyContactBrowserFixtureIT.contactActive(owner);else if(BusinessFixtureMain.privacyBrowserSession())PrivacySessionBrowserFixtureIT.sessionActive(owner);else if(BusinessFixtureMain.privacyBrowserAdmin())PrivacyAdminBrowserFixtureIT.adminActive(owner);
         else if(BusinessFixtureMain.privacyBrowserPublic())PrivacyBrowserFixtureIT.publicActive(owner); }
     Account account() {
         String id = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
@@ -494,6 +495,21 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         contactErrorOracle = original = new PrivacyContactErrorOracle(data); // Publish the SAME original BEFORE reserving JDBC or DDL.
         }
         original.baseline(); return original; // No fixture monitor across reserve/JDBC/baseline IO.
+    }
+    /** CONTACT nominal reads only; source SMTP is still owned by this original fixture. */
+    LoopbackSmtpFixture.Observation privacyContactMailObservation() throws Exception {
+        active();check(privacyBrowser&&smtp!=null);var original=smtp.observation();active();return original;
+    }
+    PrivacyContactOracle.Row privacyContactRow(String assignedEmail,String assignedSubject) throws Exception {
+        active();try(var connection=source.getConnection();var query=connection.prepareStatement("SELECT id,name,email,company,subject,message,createdAt FROM mensajes_contacto WHERE email=? AND subject=?")){
+            query.setQueryTimeout(5);query.setString(1,assignedEmail);query.setString(2,assignedSubject);
+            try(var rows=query.executeQuery()){check(rows.next());var bytes=rows.getBytes(1);check(bytes!=null&&bytes.length==16);var b=java.nio.ByteBuffer.wrap(bytes);String id=new UUID(b.getLong(),b.getLong()).toString();
+                var original=new PrivacyContactOracle.Row(id,rows.getString(2),rows.getString(3),rows.getString(4),rows.getString(5),rows.getString(6),rows.getTimestamp(7).toLocalDateTime());check(!rows.next());active();return original;}
+        }
+    }
+    /** No fixture monitor/active gate: STOP's closer may already hold it while joining this same original. */
+    java.util.concurrent.CompletionStage<Void> restoreContactErrorUnchanged() {
+        var original=contactErrorOracle;check(original!=null);return original.restoreAndAssertUnchanged();
     }
     void diagnostic() { BusinessFixtureMain.diagnostic(stage, expectedStatus, observedStatus); }
     void diagnostic(Throwable failure) { BusinessFixtureMain.failure(stage, expectedStatus, observedStatus, failure); }

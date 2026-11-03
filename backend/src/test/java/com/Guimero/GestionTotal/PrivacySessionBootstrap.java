@@ -26,11 +26,18 @@ final class PrivacySessionBootstrap {
      * Framing/UTF-8/duplicates/trailing integrity belong to BusinessBrowserProtocol, never JSON reserialization here.
      */
     static Data parse(JsonNode node,BusinessFixtureOutput.Ids ids,String expectedNodeResource,long nowEpoch,long nowNanos,long preparationNanos){
+        return parseNamed(node,ids,expectedNodeResource,nowEpoch,nowNanos,preparationNanos,"SESSION","USER_SESSION");
+    }
+    /** Closed CONTACT entry, never selected by a caller-supplied case/flag and never rewritten as SESSION DATA. */
+    static Data parseContact(JsonNode node,BusinessFixtureOutput.Ids ids,String expectedNodeResource,long nowEpoch,long nowNanos,long preparationNanos){
+        return parseNamed(node,ids,expectedNodeResource,nowEpoch,nowNanos,preparationNanos,"CONTACT","CONTACT");
+    }
+    private static Data parseNamed(JsonNode node,BusinessFixtureOutput.Ids ids,String expectedNodeResource,long nowEpoch,long nowNanos,long preparationNanos,String caseId,String stage){
         try{
             require(ids!=null&&expectedNodeResource!=null);BusinessBrowserProtocol.fields(node,FIELDS);
             require(node.path("schema").isIntegralNumber()&&node.path("schema").canConvertToInt()&&node.path("schema").intValue()==1
-                    &&node.path("caseId").isTextual()&&node.path("caseId").textValue().equals("SESSION")
-                    &&node.path("stage").isTextual()&&node.path("stage").textValue().equals("USER_SESSION"));
+                    &&node.path("caseId").isTextual()&&node.path("caseId").textValue().equals(caseId)
+                    &&node.path("stage").isTextual()&&node.path("stage").textValue().equals(stage));
             for(String key:List.of("run","operation","nodeResource","jvmResource","nonce","origin"))require(node.path(key).isTextual());
             String run=node.path("run").textValue(),operation=node.path("operation").textValue(),nodeId=node.path("nodeResource").textValue(),
                     jvmId=node.path("jvmResource").textValue(),nonce=node.path("nonce").textValue(),origin=node.path("origin").textValue();

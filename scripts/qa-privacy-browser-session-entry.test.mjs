@@ -65,7 +65,7 @@ function fixture(config={}){
 }
 
 test('SESSION entry import inert fixed explicit main source guards receipts and no runtime or parent JVM proof selection',async()=>{
-  const before=process.stdout.write,module=await import('./qa-privacy-browser-session-entry.mjs?inert');check(process.stdout.write===before&&Object.keys(module).sort().join()==='__runPrivacyBrowserSessionEntry,runPrivacyBrowserSessionEntry'&&typeof runPrivacyBrowserSessionEntry==='function');
+  const before=process.stdout.write,module=await import('./qa-privacy-browser-session-entry.mjs?inert');check(process.stdout.write===before&&Object.keys(module).sort().join()==='__runPrivacyBrowserContactEntry,__runPrivacyBrowserSessionEntry,runPrivacyBrowserContactEntry,runPrivacyBrowserSessionEntry'&&typeof runPrivacyBrowserSessionEntry==='function');
   const s=await readFile(new URL('./qa-privacy-browser-session-entry.mjs',import.meta.url),'utf8');check(s.includes("runtime.argv.length===2")&&s.includes("runtime.versions.node==='24.14.1'")&&s.includes('requireProcessEffectsActive()')&&s.includes('browserReceipt(frontend,cache,binding.receipt)')&&s.includes('readPrivacyBrowserControlReceipt(hash)')&&s.includes('retainPrivacyBrowserLifetime(run(process,native))')&&s.includes('===fileURLToPath(import.meta.url)'));
   check(!/checkPublic|ADMIN_AUTH_MAIL|PUBLIC_AUTH_MAIL|privacySetupJvmBinding|spawn\(/.test(s),'NO_BORROWED_JVM_AUTHORITY');
 });

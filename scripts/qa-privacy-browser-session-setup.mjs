@@ -4,8 +4,12 @@ import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { createPrivacyBrowserApplication,openPrivacySessionChannel,__privacyPublicApplicationReference,__probePrivacyPublicStandby,watchPrivacySetupControl } from './qa-privacy-browser-e2b-worker.mjs';
 import { openPrivacyUserSession } from './qa-privacy-browser-session-broker.mjs';
+import { openPrivacyContactSession } from './qa-privacy-browser-contact-broker.mjs';
+import { openPrivacyContactChannel } from './qa-privacy-browser-e2b-worker.mjs';
+import { openPreparedPrivacyBrowserContactOwner } from './qa-privacy-browser-contact-owner.mjs';
 import { openPreparedPrivacyBrowserSessionOwner } from './qa-privacy-browser-session-owner.mjs';
-import { privacySessionBootstrap,privacySessionPeer,privacySessionEnd,projectSessionOwnerDiagnostic,projectSessionDiagnostic,privacySessionSetupSource } from './qa-privacy-session-contract.mjs';
+import { privacySessionBootstrap as sessionBootstrap,privacySessionPeer as sessionPeer,privacySessionEnd as sessionEnd,projectSessionOwnerDiagnostic as sessionOwnerDiagnostic,projectSessionDiagnostic as sessionDiagnostic,privacySessionSetupSource as sessionSetupSource } from './qa-privacy-session-contract.mjs';
+import { privacyContactBootstrap,privacyContactPeer,privacyContactEnd,projectContactOwnerDiagnostic,privacyContactSetupSource } from './qa-privacy-browser-contact-contract.mjs';
 const failure=()=>new Error('PRIVACY_SESSION_SETUP_REJECTED'),need=ok=>{if(!ok)throw failure();};
 function data(value,keys){need(value&&typeof value==='object'&&!types.isProxy(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value)));
   const names=Reflect.ownKeys(value);need(names.length<=64&&names.every(k=>typeof k==='string')&&(!keys||names.length===keys.length&&names.every(k=>keys.includes(k))));
@@ -18,7 +22,12 @@ const native=Object.freeze({createApplication:createPrivacyBrowserApplication,cr
 export function createPrivacySessionSetup(options){return open(options,native);}
 /** Explicit Node-test FAKE effects only; no runtime/env/IPC selector or replacement AUTH/broker/core/checker. */
 export function __createPrivacySessionSetup(options,dependencies){return open(options,data(dependencies,Object.keys(native)));}
-function open(options,dep){
+const contactNative=Object.freeze({...native,createChannel:openPrivacyContactChannel,openOwner:openPreparedPrivacyBrowserContactOwner});
+export function createPrivacyContactSetup(options){return open(options,contactNative,true);}
+export function __createPrivacyContactSetup(options,dependencies){return open(options,data(dependencies,Object.keys(native)),true);}
+function open(options,dep,contact=false){
+  const privacySessionBootstrap=contact?privacyContactBootstrap:sessionBootstrap,privacySessionPeer=contact?privacyContactPeer:sessionPeer,privacySessionEnd=contact?privacyContactEnd:sessionEnd;
+  const projectSessionOwnerDiagnostic=contact?projectContactOwnerDiagnostic:sessionOwnerDiagnostic,projectSessionDiagnostic=sessionDiagnostic,privacySessionSetupSource=contact?privacyContactSetupSource:sessionSetupSource;
   const cfg=data(options,['runId','operation','nodeResource','jvmResource','receiver','wire','originals','browserConfig','actorId','deadlineEpoch','admitEntry']);
   need(typeof cfg.runId==='string'&&/^\d{17}-[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(cfg.runId)
     &&[cfg.operation,cfg.nodeResource,cfg.jvmResource,cfg.actorId].every(uuid)&&cfg.nodeResource!==cfg.jvmResource
@@ -36,7 +45,7 @@ function open(options,dep){
   let appJoined=false,browserJoined=false,channelJoined=false,indexProbeObserved=false,standby=0,code='OK',stage='BOOTSTRAP',failureStage,originalsVerified=false;
   let closeWork,closeView,settle;const workSettlement=new Promise(resolve=>{settle=resolve;});
   const call=(value,methods,key,...args)=>Reflect.apply(methods[key],value,args);
-  const fail=value=>{if(code==='OK'){code=value;failureStage=stage;}originalsVerified=false;};
+  const fail=value=>{if(contact)value=value.replace('PRIVACY_SESSION_SETUP_','PRIVACY_CONTACT_SETUP_').replace('PRIVACY_SESSION_ENTRY_','PRIVACY_CONTACT_ENTRY_');if(code==='OK'){code=value;failureStage=stage;}originalsVerified=false;};
   const sameRefs=()=>method(cfg.originals,'healthy')===health&&method(cfg.originals,'startBuilder')===builder
     &&Object.keys(wireFns).every(k=>method(cfg.wire,k)===wireFns[k])&&Object.keys(receiverFns).every(k=>method(cfg.receiver,k)===receiverFns[k]);
   const admitted=()=>{try{if(code==='OK'&&cfg.admitEntry()===true){const now=dep.now();if(Number.isFinite(now)&&now<deadline&&sameRefs()&&code==='OK')return true;}}catch{}
@@ -54,8 +63,8 @@ function open(options,dep){
   const channelState=()=>{const c=data(call(channel,channelFns,'summary'));if(c.source!==null)c.source=data(c.source,['schema','ended','failed','queuedCount','bufferedBytes','pendingRead']);return c;};
   const watchState=()=>{need(watchValid&&watchFns?.summary);const w=data(call(watcher,watchFns,'summary'));
     need(w.sealed===true&&w.pending===false&&w.scheduled===false&&w.stopObserved===false&&w.readFailed===false);return w;};
-  const preliminary=o=>o&&o.scope==='OWN_SESSION_BROWSER_ONLY'&&o.state==='CLOSED_PARTIAL'&&o.code==='OK'&&o.cleanupCode===null&&o.closed&&o.browserJoined&&o.filesJoined
-    &&o.captureSourceComplete&&o.artifactsObserved&&o.artifactSafe&&!o.filesCreating&&!o.browserCreating&&o.counts?.functional===6&&o.counts.assertions===4;
+  const preliminary=o=>o&&o.scope===(contact?'OWN_CONTACT_BROWSER_ONLY':'OWN_SESSION_BROWSER_ONLY')&&o.state==='CLOSED_PARTIAL'&&o.code==='OK'&&o.cleanupCode===null&&o.closed&&o.browserJoined&&o.filesJoined
+    &&o.captureSourceComplete&&o.artifactsObserved&&o.artifactSafe&&!o.filesCreating&&!o.browserCreating&&o.counts?.functional===(contact?7:6)&&o.counts.assertions===4&&(!contact||o.counts.phaseControls===2);
   const ended=c=>c&&c.schema===1&&c.scope==='OWN_NODE_CHANNEL_ONLY'&&c.code==='CLOSED_EARLY'&&c.attempted===true&&c.socketObserved===true&&c.creationUnknown===false&&c.connected===true
     &&c.pending===false&&c.transactionPending===false&&c.socketClosed===true&&c.peerEnded===true&&c.writeFinished===true&&c.hadError===false&&c.terminalAck===false&&c.complete===false
     &&c.source?.ended===true&&c.source.failed===false&&c.source.queuedCount===0&&c.source.bufferedBytes===0&&c.source.pendingRead===false;
@@ -66,11 +75,11 @@ function open(options,dep){
     if(originalsVerified){try{const a=appState();need(admitted()&&healthy()&&preliminary(o)&&o.sequenceObserved&&o.captureComplete&&o.originalsVerified&&ended(c)&&a.closed===true&&a.code==='OK');watchState();need(admitted());}
       catch{fail('PRIVACY_SESSION_SETUP_FAILED');}}
     const observed=!!(code==='OK'&&originalsVerified&&closed&&protocolEnded&&appJoined&&browserJoined&&channelJoined&&watchJoined&&preliminary(o)&&o.sequenceObserved&&ended(c));
-    const result={schema:1,scope:'OWNED_USER_SESSION_PARTIAL',caseId:'SESSION',stage:'USER_SESSION',result:code==='OK'?'INCOMPLETE_PRIVACY':'INCOMPLETE',code,
-      c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false,sequenceObserved:observed,sessionSequenceObserved:observed,
+    const result={schema:1,scope:contact?'OWNED_CONTACT_PARTIAL':'OWNED_USER_SESSION_PARTIAL',caseId:contact?'CONTACT':'SESSION',stage:contact?'CONTACT':'USER_SESSION',result:code==='OK'?'INCOMPLETE_PRIVACY':'INCOMPLETE',code,
+      c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false,sequenceObserved:observed,[contact?'contactSequenceObserved':'sessionSequenceObserved']:observed,
       captureComplete:observed&&o.captureComplete,originalsVerified:observed,fdClosed:false,standbyProbes:standby,indexProbeObserved,counts:o?.counts??null,helperJavaHttp:null,
       appJoined,browserJoined,channelJoined,closed,appCreating,channelCreating,ownerCreating,channelEof:c?.peerEnded===true,channelFinished:c?.writeFinished===true,
-      ...(code!=='OK'?{sessionDiagnostic:projectSessionDiagnostic({schema:1,stage:failureStage,owner:o})}:{})};
+      ...(code!=='OK'&&!contact?{sessionDiagnostic:projectSessionDiagnostic({schema:1,stage:failureStage,owner:o})}:{})};
     // Positive setup is deliberately NOT a valid END until entry supplies its own physical FD closure.
     return observed?Object.freeze(result):privacySessionEnd(result);
   };
@@ -105,7 +114,7 @@ function open(options,dep){
     const a=retain(app,['close','awaitClosed','summary','origin','build']);appFns=a.methods;need(a.valid);appCreating=false;
     stage='APP_READY';await step(()=>own(app,'ready'));const origin=call(app,appFns,'origin');stage='STANDBY';await step(()=>dep.probe(origin,probes));standby=1;
     stage='BOOTSTRAP_SEND';await step(async()=>{
-      const frame=privacySessionBootstrap({schema:1,...expected,caseId:'SESSION',stage:'USER_SESSION',nonce,origin,deadlineEpoch:cfg.deadlineEpoch},{...expected,deadlineEpoch:cfg.deadlineEpoch});
+      const frame=privacySessionBootstrap({schema:1,...expected,caseId:contact?'CONTACT':'SESSION',stage:contact?'CONTACT':'USER_SESSION',nonce,origin,deadlineEpoch:cfg.deadlineEpoch},{...expected,deadlineEpoch:cfg.deadlineEpoch});
       incomingPeer=call(cfg.wire,wireFns,'next',Math.max(1,Math.floor(Math.min(180000,deadline-dep.now()))));void Promise.resolve(incomingPeer).catch(()=>{});
       await gate();need(active()); // Arming may synchronously revoke entry; keep the SAME reader, deny the next effect.
       await call(cfg.wire,wireFns,'send',frame);});
@@ -113,12 +122,12 @@ function open(options,dep){
   const done=(async()=>{try{
     await ready;stage='PEER';const peer=privacySessionPeer(await step(()=>incomingPeer),expected);
     const binding=Object.freeze({run:cfg.runId,operation:cfg.operation,resource:cfg.jvmResource,session:peer.session,nonce});
-    stage='CHANNEL_CREATE';await gate();channelCreating=true;channel=dep.createChannel({binding,flow:'SESSION',port:peer.port,admitPeer:gate,
+    stage='CHANNEL_CREATE';await gate();channelCreating=true;channel=dep.createChannel({binding,flow:contact?'CONTACT_LIMIT':'SESSION',port:peer.port,admitPeer:gate,
       afterBrowserClosed:async()=>browserJoined&&appJoined&&preliminary(ownerState())&&appState().closed===true&&appState().code==='OK'});
     if(types.isPromise(channel)){const pending=channel;channel=undefined;channel=await pending;}
     const c=retain(channel,['close','awaitClosed','summary','wire','endIncomplete']);channelFns=c.methods;need(c.valid);channelCreating=false;
     stage='CHANNEL_READY';await step(()=>own(channel,'ready'));const wire=call(channel,channelFns,'wire'),origin=call(app,appFns,'origin');
-    stage='AUTH_SESSION';await gate();session=await openPrivacyUserSession({wire,binding,origin,active});await gate();apiOrigin=session.apiOrigin();
+    stage='AUTH_SESSION';await gate();session=await (contact?openPrivacyContactSession:openPrivacyUserSession)({wire,binding,origin,active});await gate();apiOrigin=session.apiOrigin();
     stage='APP_BUILD';await step(()=>call(app,appFns,'build',apiOrigin));const proof=dep.applicationReference(app,cfg.runId,cfg.originals);
     const p=retain(proof,['probe','check','actorParent']);need(p.valid);
     stage='INDEX_PROBE';await step(()=>call(proof,p.methods,'probe'));indexProbeObserved=true;stage='INDEX_CHECK';need(await step(()=>call(proof,p.methods,'check'))===true);
