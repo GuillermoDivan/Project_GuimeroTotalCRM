@@ -46,12 +46,12 @@ final class PrivacyContactBridge {
                 require(node.path("kind").isTextual()&&node.path("value").isTextual());String kind=node.path("kind").textValue(),value=node.path("value").textValue();boolean auth=false;
                 if(inputs<6)require(step==0&&kind.equals(inputKinds.get(inputs))&&value.equals(inputValues.get(inputs)));
                 else if(verified==0)require(step==1&&kind.equals("VERIFICATION")&&value.equals(bundle.verification));
-                else{require(tokens<4&&(tokens<2?step==1:step==5)&&kind.equals(tokens%2==0?"ACCESS":"REFRESH"));auth=true;}
+                else{require(tokens<4&&(tokens<2?step==2:step==5)&&kind.equals(tokens%2==0?"ACCESS":"REFRESH"));auth=true;}
                 var ack=registration.acceptRegister(node);pendingAck=ack; // Commit ORIGINAL before oracle interpretation.
                 if(auth)bundle.oracle.rememberAuth(PrivacyCanaries.Kind.valueOf(kind),value);
                 if(inputs<6)inputs++;else if(verified==0)verified++;else tokens++;dispatches++;gate();return ack;
             }
-            require(step<6&&step!=4&&inputs==6&&(step==0?verified==0&&tokens==0:verified==1&&tokens==(step==5?4:2)));actionFields(node,step);
+            require(step<6&&step!=4&&inputs==6&&(step==0?verified==0&&tokens==0:verified==1&&tokens==(step==1?0:step==5?4:2)));actionFields(node,step);
             switch(step){case 0->bundle.oracle.inputsComplete();case 1->bundle.oracle.createdExact();case 2->bundle.oracle.adminReadsUnchanged();case 3->{armIntent=true;bundle.oracle.armSearchFailure();}case 5->bundle.oracle.userDeniedUnchanged();default->throw rejected();}
             if(step==0)registration.expectTokens();gate();step++;dispatches++;pendingAck=Map.of("schema",1,"ok",true,"seq",step,"action",ACTIONS.get(step-1));return pendingAck;
         }catch(Exception original){throw rejected();}

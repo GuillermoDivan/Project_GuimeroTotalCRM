@@ -109,7 +109,7 @@ async function createContactBrokerFromAuth(options, proof) {
         need(args.length === 2); const [kind, value] = args;
         if (inputs < 6) need(step === 0 && kind === assigned[inputs][0] && value === assigned[inputs][1]);
         else if (!verified) need(tokenPhase && step === 1 && kind === 'verification' && value === verification);
-        else need(auth < 4 && (auth < 2 ? step === 1 : step === 5) && kind === (auth % 2 === 0 ? 'access' : 'refresh'));
+        else need(auth < 4 && (auth < 2 ? step === 2 : step === 5) && kind === (auth % 2 === 0 ? 'access' : 'refresh'));
         const original = await registration.remember(kind, value); // Genuine registry commits before nominal interpretation/ACK.
         gate(); if (inputs < 6) inputs++; else if (!verified) verified = 1; else { authValues.push(value); auth++; } return original;
       }),
@@ -128,7 +128,7 @@ async function createContactBrokerFromAuth(options, proof) {
       } catch { reject(); } })(); void retained.joined.catch(() => {}); return retained.joined;
     };
     const broker = privateObject(Object.fromEntries(names.map((name, index) => [name, index === 4 ? restore : (...args) => exclusive(async () => {
-      need(args.length === 0 && step === index && inputs === 6 && (index === 0 ? !verified && !tokenPhase && auth === 0 : verified === 1 && auth === (index === 5 ? 4 : 2)));
+      need(args.length === 0 && step === index && inputs === 6 && (index === 0 ? !verified && !tokenPhase && auth === 0 : verified === 1 && auth === (index === 1 ? 0 : index === 5 ? 4 : 2)));
       if (index === 5) need(authValues[0] !== authValues[2] && authValues[1] !== authValues[3]);
       if (index === 3) armIntent = true; // BEFORE send/ACK; even an effective arm followed by failure owes restore.
       await exchange({ ...b, op: 'contact', caseId: 'CONTACT', source: 'PUBLIC_ADMIN_USER', seq: index + 1, action: actions[index] }, index + 1, actions[index]); step++; return true;

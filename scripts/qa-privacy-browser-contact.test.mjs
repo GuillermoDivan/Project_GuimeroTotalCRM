@@ -25,7 +25,8 @@ const pageBody = rows => ({ content: rows, page: 0, size: 10, totalElements: row
 const attachments = [];
 afterEach(async () => { for (const f of attachments.splice(0)) { await f.attachment.close(); check(f.capture.captureSummary().sourceComplete, 'FAKE_CAPTURE_ATTACHMENT_CLOSED'); } });
 
-function fixture(config = {}) {
+function fixture(config = {}, contactInput = contact) {
+  const contact = contactInput;
   const events = [], http = new EventEmitter(), context = new EventEmitter(), capture = new PrivacyBrowserCapture();
   context.pages = () => []; context.close = async () => context.emit('close'); const attachment = capture.attach(context);
   context.emit('console', { args: () => [], text: () => 'ordinary CONTACT diagnostic', type: () => 'log', location: () => ({ url: '', line: 0, column: 0 }) });
@@ -369,7 +370,7 @@ const errorToast = 'No se pudieron cargar los mensajes de contacto.';
 const errorEnvelope = () => ({ status: 500, code: 'INTERNAL_ERROR', message: 'Ocurrió un error inesperado', errors: {} });
 async function until281(predicate) { const end = performance.now() + 5000; while (!predicate()) { check(performance.now() < end, 'QA281_FINITE_OBSERVATION'); await tick(); } }
 function errorFixture(config = {}) {
-  const f = fixture({ phase: 'error-search', ...config }), locate = f.page.locator, placeholder = f.page.getByPlaceholder;
+  const f = fixture({ phase: 'error-search', ...config }, config.normalizedInputs ? normalized : contact), locate = f.page.locator, placeholder = f.page.getByPlaceholder;
   f.state.armCalls = 0; f.state.restoreCalls = 0; f.state.errorRequested = false;
   const rowsBefore = [normalized.subject + '\n' + normalized.name + '\n' + normalized.email + '\n' + normalized.company];
   f.broker.armSearchFailure = async (...args) => {
@@ -420,6 +421,11 @@ async function rejects281(f, expected) {
   if (expected) check(error.message === 'CONTACT_' + expected, 'QA281_EXPECTED_CODE');
   check(secrets.every(v => !JSON.stringify({ message: error.message, stack: error.stack, cleanupCode: error.cleanupCode }).includes(v)), 'QA281_NO_RAW');
   check(['request', 'response', 'console'].every(k => f.http.listenerCount(k) === 0), 'QA281_ALL_DETACHED'); return error;
+}
+// QA293 reuses the existing strict Page/HTTP/DOM error fixture; importing does not run selected-out tests.
+export function contactBrokerModelFixture() {
+  const f = errorFixture({ normalizedInputs: true });
+  return { ...f, binding: binding(), source: { origin, apiOrigin, contact: normalized, admin, user, verification } };
 }
 const noLogout281 = f => check(!f.events.includes('click:Cerrar sesión') && !f.state.hookCalls.includes('userDeniedUnchanged'), 'QA281_NO_POST_FAILURE_UI');
 

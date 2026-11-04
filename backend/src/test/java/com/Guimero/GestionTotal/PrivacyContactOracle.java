@@ -57,7 +57,7 @@ final class PrivacyContactOracle {
         catch(Exception original){failed=true;throw new IllegalStateException(CODE);}finally{if(entered)busy=false;}}
     void invalidate(){failed=true;stopped=true;}
     synchronized void rememberAuth(PrivacyCanaries.Kind kind,String original){try{active();require(!busy&&tokens<4&&kind==(tokens%2==0?PrivacyCanaries.Kind.ACCESS:PrivacyCanaries.Kind.REFRESH)
-            &&(tokens<2?step==1:step==5)&&PrivacyCanaries.validValue(original));auth[tokens++]=original;active();}catch(Exception originalFailure){failed=true;throw new IllegalStateException(CODE);}}
+            &&(tokens<2?step==2:step==5)&&PrivacyCanaries.validValue(original));auth[tokens++]=original;active();}catch(Exception originalFailure){failed=true;throw new IllegalStateException(CODE);}}
     private static Map<String,Map<String,List<String>>> copy(Map<String,Map<String,List<String>>> original){
         require(original!=null&&original.keySet().equals(Set.copyOf(TABLES)));var graph=new LinkedHashMap<String,Map<String,List<String>>>();
         for(String table:TABLES){var rows=original.get(table);require(rows!=null&&rows.size()<=20);var out=new LinkedHashMap<String,List<String>>();
@@ -70,7 +70,7 @@ final class PrivacyContactOracle {
     private void unchanged() throws Exception {var current=snapshot();require(created!=null&&created.graph.equals(current.graph)&&same(created.mail,current.mail));}
     void inputsComplete(){action(0,()->{require(tokens==0);initial=snapshot();return null;});}
     void createdExact(){action(1,()->{
-        require(tokens==2);io(()->{data.consumeContactMail();return null;});created=snapshot();row=io(data::row);
+        require(tokens==0);io(()->{data.consumeContactMail();return null;});created=snapshot();row=io(data::row);
         require(row!=null&&row.id.matches("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")&&row.createdAt!=null&&row.createdAt.getNano()%1000==0
                 &&contact.get("name").equals(row.name)&&contact.get("email").equals(row.email)&&contact.get("company").equals(row.company)&&contact.get("subject").equals(row.subject)&&contact.get("message").equals(row.message));
         String id=row.id.replace("-","");var old=initial.graph.get("mensajes_contacto");var now=new LinkedHashMap<>(created.graph.get("mensajes_contacto"));

@@ -38,13 +38,14 @@ class PrivacyContactCompositionTest {
         public JsonNode userList(String access){need(access.equals(A2));aux++;return denial();}public JsonNode userSearch(String access){need(access.equals(A2));aux++;return denial();}
         public void arm(){arms++;afterArm.run();}public CompletionStage<Void> restore(){restores++;return CompletableFuture.completedFuture(null);}
     }
-    static PrivacyContactOracle start(Fake f){var o=new PrivacyContactOracle(f,CONTACT,V);o.inputsComplete();o.rememberAuth(PrivacyCanaries.Kind.ACCESS,A1);o.rememberAuth(PrivacyCanaries.Kind.REFRESH,R1);f.created();return o;}
+    static PrivacyContactOracle start(Fake f){var o=new PrivacyContactOracle(f,CONTACT,V);o.inputsComplete();f.created();return o;}
+    static void admin(PrivacyContactOracle o){o.rememberAuth(PrivacyCanaries.Kind.ACCESS,A1);o.rememberAuth(PrivacyCanaries.Kind.REFRESH,R1);}
     @Test void fixedSql6MimeAuxAndTwoCleanupViewsStaySourceBoundButDoNotGrantRoot()throws Exception{
-        var f=new Fake();var o=start(f);o.createdExact();o.adminReadsUnchanged();o.armSearchFailure();var original=o.restoreAndAssertUnchanged();need(original==o.restoreAndAssertUnchanged());original.toCompletableFuture().get();o.restoredForSequence();o.rememberAuth(PrivacyCanaries.Kind.ACCESS,A2);o.rememberAuth(PrivacyCanaries.Kind.REFRESH,R2);o.userDeniedUnchanged();need(f.aux==4&&f.arms==1&&f.restores==1);
+        var f=new Fake();var o=start(f);o.createdExact();admin(o);o.adminReadsUnchanged();o.armSearchFailure();var original=o.restoreAndAssertUnchanged();need(original==o.restoreAndAssertUnchanged());original.toCompletableFuture().get();o.restoredForSequence();o.rememberAuth(PrivacyCanaries.Kind.ACCESS,A2);o.rememberAuth(PrivacyCanaries.Kind.REFRESH,R2);o.userDeniedUnchanged();need(f.aux==4&&f.arms==1&&f.restores==1);
     }
     @Test void mimeFullTextForeignRowsSqlDeltaAndUserEnvelopeAreNeverSubstitutedByCounts()throws Exception{
         for(String kind:List.of("from","text","row","sql","denial")){var f=new Fake();var o=start(f);if(kind.equals("from"))f.badFrom=true;if(kind.equals("text"))f.badText=true;if(kind.equals("row"))f.row=new PrivacyContactOracle.Row(ID,CONTACT.get("name"),"foreign@example.invalid",CONTACT.get("company"),CONTACT.get("subject"),CONTACT.get("message"),f.row.createdAt());if(kind.equals("sql"))f.graph.get("clientes").put("a".repeat(32),List.of("foreign"));
-            if(!kind.equals("denial")){rejected(o::createdExact);need(f.aux==0);}else{o.createdExact();o.adminReadsUnchanged();o.armSearchFailure();o.restoredForSequence();o.rememberAuth(PrivacyCanaries.Kind.ACCESS,A2);o.rememberAuth(PrivacyCanaries.Kind.REFRESH,R2);f.badDenial=true;rejected(o::userDeniedUnchanged);}}
+            if(!kind.equals("denial")){rejected(o::createdExact);need(f.aux==0);}else{o.createdExact();admin(o);o.adminReadsUnchanged();o.armSearchFailure();o.restoredForSequence();o.rememberAuth(PrivacyCanaries.Kind.ACCESS,A2);o.rememberAuth(PrivacyCanaries.Kind.REFRESH,R2);f.badDenial=true;rejected(o::userDeniedUnchanged);}}
     }
     private static Map<String,Object> binding(){return new LinkedHashMap<>(Map.of("run","20261103000000000-11111111-1111-4111-8111-111111111111","resource","22222222-2222-4222-8222-222222222222","operation","33333333-3333-4333-8333-333333333333","session","44444444-4444-4444-8444-444444444444","nonce","Q".repeat(43)));}
     private static JsonNode register(int seq,String kind,String value){var m=binding();m.putAll(Map.of("op","register-known","caseId","CONTACT_LIMIT","phase",seq<=6?"INPUTS":"TOKENS","seq",seq,"kind",kind,"value",value));return JSON.valueToTree(m);}
@@ -54,8 +55,72 @@ class PrivacyContactCompositionTest {
         var admin=Map.of("email","admin@example.invalid","password","original-admin-password");var user=Map.of("email","user@example.invalid","password","original-user-password");
         var bundle=new PrivacyContactOracle.Bundle(oracle,CONTACT,admin,user,V,"http://127.0.0.1:45125");var bridge=new PrivacyContactBridge(binding,new PrivacyCanaries(),bundle,f::active,()->1L,100_000_000_000L);var out=new ByteArrayOutputStream();bridge.writeAck(out,bridge.authenticate(JSON.valueToTree(b)));
         var values=List.of(CONTACT.get("email"),admin.get("email"),admin.get("password"),user.get("email"),user.get("password"),JSON.writeValueAsString(CONTACT));for(int i=0;i<6;i++)bridge.writeAck(out,bridge.dispatch(register(i+1,i==2||i==4?"PASSWORD":i==5?"BODY":"EMAIL",values.get(i))));
-        bridge.writeAck(out,bridge.dispatch(action(1,"inputs-complete")));for(var v:List.of(register(7,"VERIFICATION",V),register(8,"ACCESS",A1),register(9,"REFRESH",R1)))bridge.writeAck(out,bridge.dispatch(v));f.created();
-        bridge.writeAck(out,bridge.dispatch(action(2,"created-exact")));bridge.writeAck(out,bridge.dispatch(action(3,"admin-reads-unchanged")));f.afterArm=()->f.alive=false;rejected(()->bridge.dispatch(action(4,"arm-search-failure")));
+        bridge.writeAck(out,bridge.dispatch(action(1,"inputs-complete")));bridge.writeAck(out,bridge.dispatch(register(7,"VERIFICATION",V)));f.created();
+        bridge.writeAck(out,bridge.dispatch(action(2,"created-exact")));for(var v:List.of(register(8,"ACCESS",A1),register(9,"REFRESH",R1)))bridge.writeAck(out,bridge.dispatch(v));bridge.writeAck(out,bridge.dispatch(action(3,"admin-reads-unchanged")));f.afterArm=()->f.alive=false;rejected(()->bridge.dispatch(action(4,"arm-search-failure")));
         bridge.writeAck(out,bridge.dispatch(action(5,"restore-and-assert-unchanged")));bridge.restoreAfterTransportFailure();need(f.arms==1&&f.restores==1);rejected(()->bridge.expectedEof(null));rejected(()->bridge.dispatch(action(5,"restore-and-assert-unchanged")));
+    }
+    // Same AUTH/registry/action implementation, only Data and output stream are FAKE/in-memory.
+    private static final class OrderedBridge {
+        final Fake f=new Fake();final PrivacyContactOracle oracle=new PrivacyContactOracle(f,CONTACT,V);
+        final ByteArrayOutputStream out=new ByteArrayOutputStream();final PrivacyContactBridge bridge;
+        OrderedBridge()throws Exception{
+            var b=binding();var own=new Binding((String)b.get("run"),(String)b.get("resource"),(String)b.get("operation"),(String)b.get("session"),(String)b.get("nonce"));
+            var admin=Map.of("email","admin@example.invalid","password","original-admin-password");var user=Map.of("email","user@example.invalid","password","original-user-password");
+            bridge=new PrivacyContactBridge(own,new PrivacyCanaries(),new PrivacyContactOracle.Bundle(oracle,CONTACT,admin,user,V,"http://127.0.0.1:45125"),f::active,()->1L,100_000_000_000L);
+            bridge.writeAck(out,bridge.authenticate(JSON.valueToTree(b)));
+            var values=List.of(CONTACT.get("email"),admin.get("email"),admin.get("password"),user.get("email"),user.get("password"),JSON.writeValueAsString(CONTACT));
+            for(int i=0;i<6;i++)ack(register(i+1,i==2||i==4?"PASSWORD":i==5?"BODY":"EMAIL",values.get(i)));
+            ack(action(1,"inputs-complete"));ack(register(7,"VERIFICATION",V));f.created(); // observed POST201 modeled, no ADMIN login yet
+        }
+        void ack(JsonNode frame){bridge.writeAck(out,bridge.dispatch(frame));}
+    }
+    @Test void qa293CoreCreationBeforeAdminAuthHasExactPhasesAckBarrierAndUnchangedTerminalCounts()throws Exception{
+        for(String mode:List.of("nominal","premature-admin","created-twice","early-user","admin-without-auth","creation-ack-pending")){
+            var m=new OrderedBridge();
+            if(mode.equals("premature-admin")){rejected(()->m.bridge.dispatch(register(8,"ACCESS",A1)));need(m.f.aux==0);continue;}
+            if(mode.equals("creation-ack-pending")){m.bridge.dispatch(action(2,"created-exact"));rejected(()->m.bridge.dispatch(register(8,"ACCESS",A1)));need(m.f.aux==0);continue;}
+            m.ack(action(2,"created-exact"));need(m.f.aux==0); // SQL/MIME original, not ADMIN-access dependent
+            if(mode.equals("created-twice")){rejected(()->m.bridge.dispatch(action(2,"created-exact")));continue;}
+            if(mode.equals("early-user")){rejected(()->m.bridge.dispatch(action(6,"user-denied-unchanged")));continue;}
+            if(mode.equals("admin-without-auth")){rejected(()->m.bridge.dispatch(action(3,"admin-reads-unchanged")));continue;}
+            m.ack(register(8,"ACCESS",A1));m.ack(register(9,"REFRESH",R1));m.ack(action(3,"admin-reads-unchanged"));m.ack(action(4,"arm-search-failure"));m.ack(action(5,"restore-and-assert-unchanged"));
+            m.ack(register(10,"ACCESS",A2));m.ack(register(11,"REFRESH",R2));m.ack(action(6,"user-denied-unchanged"));m.bridge.expectedEof(null);
+            if(m.f.aux!=4)throw new AssertionError("QA293_AUX4");
+            if(m.f.arms!=1)throw new AssertionError("QA293_ARM1");
+            if(m.f.restores!=1)throw new AssertionError("QA293_RESTORE1");
+            // Original ACK bytes: writeInt(length BE) + UTF-8 JSON, not newline-delimited text.
+            // Existing read enforces length1..4096, complete payload, fatal UTF-8 and strict JSON.
+            try(var ackInput=new ByteArrayInputStream(m.out.toByteArray())){
+                var expected=List.of("AUTH","EMAIL","EMAIL","PASSWORD","EMAIL","PASSWORD","BODY","inputs-complete","VERIFICATION","created-exact","ACCESS","REFRESH","admin-reads-unchanged","arm-search-failure","restore-and-assert-unchanged","ACCESS","REFRESH","user-denied-unchanged");
+                var counts=new EnumMap<PrivacyCanaries.Kind,Integer>(PrivacyCanaries.Kind.class);
+                for(var kind:PrivacyCanaries.Kind.values())counts.put(kind,0);
+                int frames=0,registrations=0,actions=0;
+                for(String type:expected){
+                    var ack=read(ackInput,null);need(ack!=null&&ack.isObject()&&ack.path("schema").isIntegralNumber()&&ack.path("schema").canConvertToInt()&&ack.path("schema").intValue()==1&&ack.path("ok").isBoolean()&&ack.path("ok").booleanValue());
+                    if(type.equals("AUTH")){
+                        fields(ack,Set.of("schema","ok","caseId","source","contact","admin","user","verification","apiOrigin"));
+                        need(ack.path("caseId").asText().equals("CONTACT")&&ack.path("source").asText().equals("PUBLIC_ADMIN_USER"));
+                    }else if(Set.of("EMAIL","PASSWORD","BODY","VERIFICATION","ACCESS","REFRESH").contains(type)){
+                        fields(ack,Set.of("schema","ok","seq","kind","counts"));
+                        need(ack.path("seq").isIntegralNumber()&&ack.path("seq").canConvertToInt()&&ack.path("seq").intValue()==++registrations&&ack.path("kind").asText().equals(type));
+                        counts.merge(PrivacyCanaries.Kind.valueOf(type),1,Integer::sum);
+                        fields(ack.path("counts"),Set.of("EMAIL","PASSWORD","BODY","VERIFICATION","ACCESS","REFRESH"));
+                        for(var entry:counts.entrySet()){var count=ack.path("counts").path(entry.getKey().name());need(count.isIntegralNumber()&&count.canConvertToInt()&&count.intValue()==entry.getValue());}
+                    }else{
+                        fields(ack,Set.of("schema","ok","seq","action"));
+                        need(ack.path("seq").isIntegralNumber()&&ack.path("seq").canConvertToInt()&&ack.path("seq").intValue()==++actions&&ack.path("action").asText().equals(type));
+                    }
+                    frames++;
+                }
+                if(frames!=18||registrations!=11||actions!=6)throw new AssertionError("QA293_ACK18");
+                if(read(ackInput,null)!=null||ackInput.available()!=0)throw new AssertionError("QA293_ACK_EOF");
+            }
+        }
+        for(String mode:List.of("premature-admin","created-twice","early-user","admin-without-auth")){
+            var f=new Fake();var o=start(f);
+            if(mode.equals("premature-admin"))rejected(()->admin(o));
+            else{o.createdExact();if(mode.equals("created-twice"))rejected(o::createdExact);if(mode.equals("early-user"))rejected(o::userDeniedUnchanged);if(mode.equals("admin-without-auth"))rejected(o::adminReadsUnchanged);}
+            need(f.aux==0);
+        }
     }
 }
