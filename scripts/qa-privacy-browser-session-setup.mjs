@@ -71,7 +71,7 @@ function open(options,dep,contact=false){
   // After protocol EOF, the owner checker uses current entry/health, NOT the intentionally stopped functional wire.
   const ownerAdmission=()=>{try{return protocolEnded?admitted()&&healthy():active();}catch{fail('PRIVACY_SESSION_SETUP_STOPPED');return false;}};
   const summary=()=>{let o=null,c=null;try{if(ownerFns)o=ownerState();if(channelFns)c=channelState();}catch{fail('PRIVACY_SESSION_SETUP_FAILED');}
-    if(ownerFns&&(!o||o.code!=='OK'))fail('PRIVACY_SESSION_SETUP_FAILED');
+    if(ownerFns&&(!o||o.code!=='OK'))fail(contact&&o?o.code:'PRIVACY_SESSION_SETUP_FAILED');
     if(originalsVerified){try{const a=appState();need(admitted()&&healthy()&&preliminary(o)&&o.sequenceObserved&&o.captureComplete&&o.originalsVerified&&ended(c)&&a.closed===true&&a.code==='OK');watchState();need(admitted());}
       catch{fail('PRIVACY_SESSION_SETUP_FAILED');}}
     const observed=!!(code==='OK'&&originalsVerified&&closed&&protocolEnded&&appJoined&&browserJoined&&channelJoined&&watchJoined&&preliminary(o)&&o.sequenceObserved&&ended(c));
@@ -139,7 +139,7 @@ function open(options,dep,contact=false){
     stage='OWNER_CHECK';const observed=ownerState();need(preliminary(observed)&&!observed.sequenceObserved&&!observed.captureComplete&&!observed.originalsVerified);
     stage='APP_CLOSE';await gate();await call(app,appFns,'close');await call(app,appFns,'awaitClosed');await gate();const a=appState();need(a.closed===true&&a.code==='OK');appJoined=true;
     stage='CHANNEL_END';await step(()=>call(channel,channelFns,'endIncomplete'));need(ended(channelState()));protocolEnded=true;stage='COMPLETE';
-  }catch{fail('PRIVACY_SESSION_SETUP_FAILED');}finally{workFinished=true;settle();await startClose();}return summary();})();void done.catch(()=>{});
+  }catch{const original=contact&&ownerFns?ownerState():null;fail(original&&original.code!=='OK'?original.code:'PRIVACY_SESSION_SETUP_FAILED');}finally{workFinished=true;settle();await startClose();}return summary();})();void done.catch(()=>{});
   const close=()=>{const full=startClose();return closeView??=(async()=>{let timer;try{await Promise.race([full,new Promise(resolve=>{timer=setTimeout(()=>{fail('PRIVACY_SESSION_SETUP_CLOSE');resolve();},15000);})]);}
     finally{clearTimeout(timer);}return summary();})();};
   const checkOriginals=()=>{originalsVerified=false;stage='ORIGINALS_CHECK';let entered=false;try{

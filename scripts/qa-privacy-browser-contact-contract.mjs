@@ -9,7 +9,7 @@ function identity(v) { need(typeof v.run === 'string' && /^\d{17}-[a-f0-9]{8}-(?
 const flags = v => need(v.c3 === 'INCOMPLETE' && v.passed === false && v.controlPassed === false && v.privacyVerified === false);
 const coreCodes = ['INVALID','STOPPED','HTTP','STATUS','REGISTRATION','RESPONSE','DENIAL','BROKER','SUBMIT','FORM','NAVIGATION','DOM','DETACH','CONSOLE','RESTORE'].map(k => 'CONTACT_' + k);
 const ownerCodes = ['OK', ...['ADMISSION','STOPPED','CLOSE','SOURCE','ARTIFACTS','FILES','FAILED','CLOSE_TIMEOUT'].map(k => 'PRIVACY_CONTACT_OWNER_' + k), ...coreCodes];
-const setupCodes = ['OK', ...['STOPPED','CLOSE','BOOTSTRAP','FAILED'].map(k => 'PRIVACY_CONTACT_SETUP_' + k), ...['ADMISSION','SOURCE','CLOSE'].map(k => 'PRIVACY_CONTACT_ENTRY_' + k)];
+const setupCodes = [...ownerCodes, ...['STOPPED','CLOSE','BOOTSTRAP','FAILED'].map(k => 'PRIVACY_CONTACT_SETUP_' + k), ...['ADMISSION','SOURCE','CLOSE'].map(k => 'PRIVACY_CONTACT_ENTRY_' + k)];
 function counts(v) { if (v === null) return null; const c = data(v, ['browser','options','responses','functional','assertions','phaseControls','auxiliary']); need(integer(c.browser,100) && integer(c.options,100) && integer(c.responses,200) && integer(c.functional,7) && integer(c.assertions,4) && integer(c.phaseControls,2) && c.auxiliary === null); return Object.freeze(c); }
 const nominal = c => c && c.functional === 7 && c.assertions === 4 && c.phaseControls === 2 && c.browser >= 7 && c.responses >= 7;
 export function privacyContactBootstrap(value, expected) { const e = data(expected, [...ids,'deadlineEpoch']); identity(e); need(Number.isSafeInteger(e.deadlineEpoch)); const s = data(value, ['schema',...ids,'caseId','stage','nonce','origin','deadlineEpoch']); identity(s);
