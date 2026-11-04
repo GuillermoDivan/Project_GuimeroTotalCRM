@@ -1731,3 +1731,55 @@ test('QA298 original accepted negative CONTACT terminal statuses and Node code s
   for(const mode of ['java-getter','java-proxy','java-foreign','node-getter','node-proxy']){const f=await fixture();await f.boot();await f.peer();f.finishJvm();await f.finishNode();await f.work;const r=f.context.state.originalContext.record;let reads=0;const bomb=()=>{reads++;throw new Error('PRIVATE_SOURCE');},object=mode.startsWith('java')?r.jvmObserver:r,key=mode.startsWith('java')?'summary':'nodeOutcomeOriginal',original=Object.getOwnPropertyDescriptor(object,key);
     try{if(mode.endsWith('getter'))Object.defineProperty(object,key,{get:bomb,configurable:true});else object[key]=mode.endsWith('proxy')?new Proxy({}, {get:bomb,ownKeys:bomb,getPrototypeOf:bomb}):Object.freeze({...original.value,observedStatus:500});const v=__observePrivacyBrowserContactAttempt(f.work);assert.equal(v.kind,'CONTACT_SOURCE_ATTEMPT_UNKNOWN');assert.equal(v.terminalDiagnostics,null);assert.equal(reads,0);}finally{Object.defineProperty(object,key,original);}assert.equal(__observePrivacyBrowserContactAttempt(f.work).terminalDiagnostics,null);assert.equal(reads,0);}
 });
+// QA301: private FAKE source context/actors only, never Source API admission or physical Root proof.
+async function qa301TerminalFixture(observedStatus=403){
+  const java=contactJavaSummary();Object.assign(java,{expectedStatus:200,observedStatus,failed:1,complete:false,cancelled:true,contactSequenceObserved:false});java.cases.PF06='FAIL';java.privacyContact={...java.privacyContact,contactSequenceObserved:false,helperHttp:3};
+  const nodeEnd={...contactNodeData().summary,code:'PRIVACY_CONTACT_SETUP_STOPPED',result:'INCOMPLETE',sequenceObserved:false,contactSequenceObserved:false,captureComplete:false,originalsVerified:false,counts:null,browserJoined:false};
+  const f=await sessionCallsiteFixture({contact:true,sourceWire:true,noSource:true,nodeEnd,javaSummary:java});await f.boot();await f.peer();return f;
+}
+function qa301Notice(f,delta={}){const r=f.context.state.originalContext.record,p={run:r.run,operation:r.operation,resource:r.jvmResource,event:'STREAMS_RESTORED',...delta};return `CRM_QA_BUSINESS_OUTPUT schema=1 run=${p.run} operation=${p.operation} resource=${p.resource} event=${p.event}`;}
+test('QA301 original negative CONTACT END remains observable after functional revocation without new peer effects or positive publication',async()=>{
+  for(const mode of ['deadline','cancel','invalid'])for(const status of [403,500]){
+    const f=await qa301TerminalFixture(status),r=f.context.state.originalContext.record,originals={child:r.jvmChild,observer:r.jvmObserver,stdout:f.jvm.stdout,stderr:f.jvm.stderr,stdin:f.jvm.stdin,nodeWork:r.nodeDoneOriginal},before=[f.state.nodeCreates,f.state.jvmCreates],peerEffects=f.state.order.filter(v=>v==='peer').length;
+    if(mode==='deadline'){f.f.state.now=r.monotonicEnd;f.f.state.epoch=r.deadlineEpoch;}else if(mode==='cancel')f.signals.emit('SIGTERM');else{r.invalid=true;r.context.invalid=true;f.signals.emit('SIGTERM');}
+    f.jvm.stdout.emit('data',Buffer.from(qa301Notice(f)+'\n'));f.finishJvm();await f.finishNode();const result=await f.work,v=__observePrivacyBrowserContactAttempt(f.work);
+    assert.ok(['exit','close','stdoutEnd','stdoutClose','stderrEnd','stderrClose'].every(k=>r.jvmObserver[k]===true),'QA301_ORIGINAL_SIX_TERMINALS');
+    assert.equal(r.jvmChild,originals.child);assert.equal(r.jvmObserver,originals.observer);assert.equal(f.jvm.stdout,originals.stdout);assert.equal(f.jvm.stderr,originals.stderr);assert.equal(f.jvm.stdin,originals.stdin);assert.equal(r.nodeDoneOriginal,originals.nodeWork);
+    assert.deepEqual([f.state.nodeCreates,f.state.jvmCreates],before);assert.equal(f.state.order.filter(v=>v==='peer').length,peerEffects);assert.equal(result.result,'CANCELLED');assert.equal(result.reportState,'UNPUBLISHED');assert.equal(result.rootAcceptance,false);assert.equal(result.contactSourcesVerified,false);assert.equal(v.rootAcceptance,false);assert.equal(v.cleanup.r10,'UNKNOWN');
+    if(r.jvmObserver.summary===null&&v.jvmOutputFailure?.site==='REFERENCES'&&v.terminalDiagnostics?.java==null)throw new Error('QA301_ORIGINAL_END_REJECTED_REFERENCES');
+    assert.deepEqual(v.terminalDiagnostics.java,{expectedStatus:200,observedStatus:status});assert.equal(v.terminalDiagnostics.node.code,'PRIVACY_CONTACT_SETUP_STOPPED');assert.equal(v.terminalDiagnostics.node.counts,null);assert.equal(v.terminalDiagnostics.node.browserJoined,false);assert.equal(v.jvmOutputFailure,null);assert.equal(r.jvmObserver.value.jvmTransportVerified,false);assert.throws(()=>f.scope.observeResult(result));
+  }
+});
+test('QA301 revoked CONTACT observation still rejects foreign immutable references and malformed terminal records without reading hostile getters',async()=>{
+  for(const mode of ['controller','controller-prototype','controller-method','argument-close','pid','stdout','stdin-end','origin','context-env','context-record','header-run','header-operation','header-resource','extra','truncated','duplicate','new-peer','getter','proxy']){
+    const f=await qa301TerminalFixture(),r=f.context.state.originalContext.record,o=r.jvmObserver,peerEffects=f.state.order.filter(v=>v==='peer').length;f.f.state.now=r.monotonicEnd;f.f.state.epoch=r.deadlineEpoch;let restore=()=>{},reads=0,noSummary=false,noControl=false;
+    const swap=(object,key,value)=>{const d=Object.getOwnPropertyDescriptor(object,key);Object.defineProperty(object,key,{value,writable:true,configurable:true});restore=()=>Object.defineProperty(object,key,d);};
+    const bomb=()=>{reads++;throw new Error('PRIVATE_SOURCE');};
+    if(mode==='controller')swap(r,'controller',Object.assign(Object.create(Object.getPrototypeOf(r.controller)),r.controller));
+    if(mode==='controller-prototype'){const p=Object.getPrototypeOf(r.controller);Object.setPrototypeOf(r.controller,{});restore=()=>Object.setPrototypeOf(r.controller,p);}
+    if(mode==='controller-method')swap(r.controller,'guard',()=>{});
+    if(mode==='argument-close')swap(r.argumentFile,'close',async()=>{});
+    if(mode==='pid')swap(f.jvm,'pid',99999);
+    if(mode==='stdout')swap(f.jvm,'stdout',new EventEmitter());
+    if(mode==='stdin-end')swap(f.jvm.stdin,'end',function(){return this;});
+    if(mode==='origin')swap(r,'nodeBootstrap',Object.freeze({...r.nodeBootstrap,origin:'http://127.0.0.1:45124'}));
+    if(mode==='context-env')swap(r.context,'env',Object.freeze({...r.env}));
+    if(mode==='context-record')swap(r.context,'record',{...r});
+    if(mode==='getter'){const d=Object.getOwnPropertyDescriptor(f.jvm,'stdout');Object.defineProperty(f.jvm,'stdout',{get:bomb,configurable:true});restore=()=>Object.defineProperty(f.jvm,'stdout',d);}
+    if(mode==='proxy')swap(r,'controller',new Proxy(r.controller,{get:bomb,ownKeys:bomb,getPrototypeOf:bomb}));
+    const originalStdout=o.stdout;
+    if(mode.startsWith('header-'))originalStdout.emit('data',Buffer.from(qa301Notice(f,{[mode.slice(7)]:mode==='header-run'?'foreign-run':'00000000-0000-4000-8000-000000000000'})+'\n'));
+    else if(mode==='new-peer')originalStdout.emit('data',Buffer.from(`CRM_QA_BUSINESS_BROKER run=${r.run} operation=${r.operation} resource=${r.jvmResource} port=45124 session=33333333-3333-4333-8333-333333333333\n`));
+    else if(!['extra','truncated','duplicate'].includes(mode))originalStdout.emit('data',Buffer.from(qa301Notice(f)+'\n'));
+    assert.equal(reads,0);restore();
+    if(['extra','truncated'].includes(mode)){const b=f.source.jvmBinding;f.jvm.stdout.emit('data',Buffer.from(`CRM_QA_CONTROL run=${r.run} resource=${r.jvmResource} controlHash=${b.CRM_QA_CONTROL_HASH} receiver=${r.jvmPid} phase=CLOSED\n`));noControl=true;}
+    if(mode==='extra'){const s=contactJavaSummary();s.unexpected=true;f.jvm.stdout.emit('data',Buffer.from('CRM_QA_BUSINESS_END '+JSON.stringify(s)+'\n'));noSummary=true;}
+    if(mode==='truncated'){f.jvm.stdout.emit('data',Buffer.from('CRM_QA_BUSINESS_END {\n'));noSummary=true;}
+    if(mode==='duplicate'){f.finishJvm();f.jvm.stdout.emit('data',Buffer.from('CRM_QA_BUSINESS_END '+JSON.stringify(contactJavaSummary())+'\n'));noSummary=true;noControl=true;}
+    const first=o.outputFailure,phase=r.failureLedger.failed;f.jvm.stderr.emit('error',new Error());assert.equal(o.outputFailure,first);assert.equal(r.failureLedger.failed,phase);
+    if(mode!=='duplicate')f.finishJvm({noSummary,noControl});await f.finishNode();const result=await f.work,v=__observePrivacyBrowserContactAttempt(f.work);assert.equal(result.reportState,'UNPUBLISHED');assert.equal(result.rootAcceptance,false);assert.equal(o.value.jvmTransportVerified,false);assert.equal(reads,0);assert.ok(o.code!=='OK');assert.equal(f.state.order.filter(v=>v==='peer').length,peerEffects);
+    if(['controller','controller-prototype','controller-method','argument-close','pid','stdout','stdin-end','origin','context-env','context-record','getter','proxy'].includes(mode)){assert.equal(o.outputFailure?.site,'REFERENCES');if(v.kind==='CONTACT_SOURCE_ATTEMPT_UNKNOWN')assert.equal(v.jvmOutputFailure,null);else assert.equal(v.jvmOutputFailure?.site,'REFERENCES');assert.equal(v.terminalDiagnostics?.java??null,null);}
+    if(mode==='duplicate')assert.deepEqual(v.terminalDiagnostics.java,{expectedStatus:200,observedStatus:403});
+    assert.equal(v.causalDiagnosis,'UNKNOWN');assert.equal(v.rootAcceptance,false);
+  }
+});

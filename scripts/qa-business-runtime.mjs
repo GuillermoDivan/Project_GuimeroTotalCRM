@@ -74,6 +74,9 @@ function sessionIdentity(record){
   sessionNeed(Object.keys(sessionResourceMethods).every(k=>DirectResources.prototype[k]===sessionResourceMethods[k]));
   const now=record.dependencies.now();sessionNeed(Number.isFinite(now)&&now>=record.lastNow&&now<record.monotonicEnd);record.lastNow=now;
   const epoch=record.dependencies.epoch();sessionNeed(Number.isFinite(epoch)&&epoch<record.deadlineEpoch);
+  sessionControllerIdentity(record);
+}
+function sessionControllerIdentity(record){
   for(const [key,value] of Object.entries({runId:record.run,...record.controllerRefs})){const d=Object.getOwnPropertyDescriptor(record.controller,key);sessionNeed(d&&'value'in d&&d.value===value);}
   if(record.argumentFile){sessionNeed(sessionMethod(record.argumentFile,'close')===record.argumentClose);
     const a=sessionData(record.argumentFile,['file','encoding','close']);sessionNeed(a.file===record.argumentPath&&a.encoding===record.encoding);}
@@ -493,6 +496,11 @@ function contactTerminalDiagnostic(r){if(!contactRoot(r))return null;const t=con
 function createSessionJvmObserver(r,create){
   sessionCurrent(r);sessionNeed(r.setupParent&&!r.jvmObserver&&!r.jvmAttempted&&r.nodeOwner&&r.nodeBootstrap===r.transport?.bootstrap&&typeof create==='function'&&!types.isProxy(create));
   const handoff=sessionMethod(r.nodeOwner,'handoffPeer'),bootstrap=r.nodeBootstrap;sessionNeed(bootstrap&&bootstrap.nodeResource===r.nodeResource&&bootstrap.jvmResource===r.jvmResource&&bootstrap.deadlineEpoch===r.deadlineEpoch);
+  // CONTACT already owns these actors. Terminal observation may outlive functional admission, never their identities.
+  const ownership=contactRoot(r)?Object.freeze(Object.fromEntries(['run','operation','nodeResource','jvmResource','controller','controllerRefs','argumentFile','argumentClose','argumentPath','encoding','dependencies','context','env','nodeOwner','nodeOwnerOriginal','nodeDoneOriginal','nodeBootstrap','transport','launchProof','nodeCapability','jvmCapability'].map(k=>[k,Object.getOwnPropertyDescriptor(r,k)?.value]))):null;
+  const controllerValues=ownership?Object.freeze(sessionData(ownership.controllerRefs,['guard','openFile','paused','checkoutRoot'])):null,dependencyValues=ownership?Object.freeze(sessionData(ownership.dependencies,Object.keys(ownership.dependencies))):null;
+  const controllerPrototype=ownership?Object.getPrototypeOf(ownership.controller):null,nodeIdentity=ownership?Object.freeze({child:Object.getOwnPropertyDescriptor(ownership.transport,'child')?.value,pid:Object.getOwnPropertyDescriptor(ownership.transport,'nodePid')?.value}):null;
+  const controlBindings=ownership?[ownership.nodeCapability,ownership.jvmCapability].map(cap=>Object.freeze(sessionResourceMethods.binding.call(ownership.controller,cap))):null;let producer;
   const o={child:null,stdout:null,stderr:null,stdin:null,spawnAttempted:false,installed:false,code:'OK',outputFailure:null,buffer:'',bound:false,controlClosed:false,summary:null,events:0,peerAttempted:false,peerOriginal:null,peerJoin:null,peerSettled:false,
     writeAttempted:false,writeOriginal:null,writeSettled:false,stdinFinished:false,stdinClosed:false,exit:false,close:false,stdoutEnd:false,stdoutClose:false,stderrEnd:false,stderrClose:false,exitCode:null,signal:null,sealed:false,value:null,capture:new OriginalOutputCapture(8388608)};
    sessionJvmOutputFailures.set(o,null);r.jvmObserver=o;sessionAttemptRoot(r);const unknown=new Promise(()=>{});let finishBarrier;const physical=new Promise(resolve=>{finishBarrier=resolve;});
@@ -501,6 +509,20 @@ function createSessionJvmObserver(r,create){
   const refs=()=>{sessionIdentity(r);sessionNeed(!r.invalid&&r.nodeOwner&&sessionMethod(r.nodeOwner,'handoffPeer')===handoff&&r.nodeBootstrap===bootstrap&&r.jvmChild===o.child&&Object.getOwnPropertyDescriptor(o.child,'pid')?.value===r.jvmPid
     &&Object.getOwnPropertyDescriptor(o.child,'stdout')?.value===o.stdout&&Object.getOwnPropertyDescriptor(o.child,'stderr')?.value===o.stderr&&Object.getOwnPropertyDescriptor(o.child,'stdin')?.value===o.stdin
     &&sessionInheritedMethod(o.stdin,'end')===o.end);if(r.context)sessionNeed(!r.context.invalid&&r.context.record===r&&r.env===r.context.env);};
+  const observationRefs=()=>{if(!ownership)return refs();
+    const same=(object,key,value)=>{sessionNeed(object&&!types.isProxy(object));const d=Object.getOwnPropertyDescriptor(object,key);sessionNeed(d&&'value'in d&&d.value===value);};
+    sessionNeed(contactRoot(r)&&producer);for(const [k,v]of Object.entries(ownership))same(r,k,v);same(r,'jvmObserver',o);
+    sessionNeed(Object.getPrototypeOf(ownership.controller)===controllerPrototype);
+    for(const [k,v]of Object.entries(sessionResourceMethods)){const d=Object.getOwnPropertyDescriptor(DirectResources.prototype,k);sessionNeed(d&&'value'in d&&d.value===v);}
+    const currentController=sessionData(ownership.controllerRefs,Object.keys(controllerValues));for(const [k,v]of Object.entries(controllerValues))sessionNeed(currentController[k]===v);
+    const currentDependencies=sessionData(ownership.dependencies,Object.keys(dependencyValues));for(const [k,v]of Object.entries(dependencyValues))sessionNeed(currentDependencies[k]===v);
+    sessionControllerIdentity(r);sessionNeed(sessionMethod(ownership.nodeOwner,'handoffPeer')===handoff);same(ownership.nodeOwner,'done',ownership.nodeDoneOriginal);
+    same(ownership.transport,'bootstrap',bootstrap);same(ownership.transport,'child',nodeIdentity.child);same(ownership.transport,'nodePid',nodeIdentity.pid);same(nodeIdentity.child,'pid',nodeIdentity.pid);
+    const caps=sessionResourceMethods.capabilities.call(ownership.controller);for(const [i,cap]of [ownership.nodeCapability,ownership.jvmCapability].entries()){sessionNeed(caps.includes(cap));const binding=sessionResourceMethods.binding.call(ownership.controller,cap);sessionNeed(Object.keys(binding).length===Object.keys(controlBindings[i]).length&&Object.keys(binding).every(k=>binding[k]===controlBindings[i][k]));}
+    same(r,'jvmChild',producer.child);same(r,'jvmPid',producer.pid);same(o,'child',producer.child);sessionNeed(Object.getPrototypeOf(producer.child)===producer.prototype);same(producer.child,'pid',producer.pid);
+    for(const k of ['stdout','stderr','stdin']){same(o,k,producer[k]);same(producer.child,k,producer[k]);}same(o,'end',producer.end);sessionNeed(sessionInheritedMethod(producer.stdin,'end')===producer.end);
+    if(ownership.context){same(ownership.context,'record',r);same(ownership.context,'sourceRecordOriginal',r);same(ownership.context,'env',ownership.env);}
+  };
   const active=()=>{sessionCurrent(r);if(o.child)refs();else sessionNeed(!r.jvmAttempted&&sessionMethod(r.nodeOwner,'handoffPeer')===handoff&&r.nodeBootstrap===bootstrap);sessionNeed(o.code==='OK'&&!r.setupParent.failed&&!r.parentState.cancelled);};
   const startPeer=value=>{active();sessionNeed(o.bound&&!o.controlClosed&&!o.peerAttempted&&!o.summary);const p=sessionData(value,['run','operation','resource','port','session']);sessionNeed(p.run===r.run&&p.operation===r.operation&&p.resource===r.jvmResource&&Number.isInteger(p.port)&&p.port>=1024&&p.port<=65535&&![8080,4200].includes(p.port)&&typeof p.session==='string'&&/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(p.session));
     sessionPhase(r,'PEER');privacySetupJvmBinding(r.controller,r.jvmCapability,'BOUND');o.peerAttempted=true;o.peerRecordOriginal=Object.freeze(p);o.peerOriginal=Reflect.apply(handoff,r.nodeOwner,[o.peerRecordOriginal,r.jvmCapability]); // FIRST original return.
@@ -510,7 +532,7 @@ function createSessionJvmObserver(r,create){
   const sessions=o.sessions=new Set(),resources=o.resources=new Map(),auxiliaries=o.auxiliaries=new Map(),routes=o.routes=[];
   const line=(value,ack,position)=>{position.site='EVENT_COUNT';sessionNeed(++o.events<=66);
     position.site='CONTROL';if(value.startsWith('CRM_QA_CONTROL ')){sessionNeed(!o.summary&&privacyJvmControl(value,r.jvmPid,ack));if(value.endsWith('phase=BOUND')){sessionNeed(!o.bound&&!o.controlClosed);o.bound=true;}else{sessionNeed(o.bound&&!o.controlClosed);o.controlClosed=true;}return;}
-    position.site='REFERENCES';sessionNeed(o.code==='OK'&&!o.summary);refs();
+    position.site='REFERENCES';sessionNeed(o.code==='OK'&&!o.summary);observationRefs();
     position.site=value.startsWith('CRM_QA_BUSINESS_BROKER ')?'BROKER':value.startsWith('CRM_QA_BUSINESS_END ')?'END':value.startsWith('CRM_QA_BUSINESS_OUTPUT ')?'NOTICE':value.startsWith('CRM_QA_BUSINESS_SESSION ')?'SESSION':value.startsWith('CRM_QA_BUSINESS_AUXILIARY ')?'AUXILIARY':value.startsWith('CRM_QA_BUSINESS_RESOURCE ')?'RESOURCE':value.startsWith('CRM_QA_BUSINESS_ROUTE ')?'ROUTE':value.startsWith('CRM_QA_BUSINESS_CAPTURE ')?'CAPTURE_RECORD':'UNKNOWN_RECORD';
     if(position.site==='CAPTURE_RECORD'){
       const c=value.match(/^CRM_QA_BUSINESS_CAPTURE run=([a-z0-9-]+) operation=([a-f0-9-]{36}) resource=([a-f0-9-]{36}) sink=(LOGBACK|MAIL_DEBUG) state=(LEAK|INCOMPLETE) kinds=(0|[1-9][0-9]?) sqlErrors=(0|[1-9][0-9]{0,2})$/);
@@ -533,6 +555,7 @@ function createSessionJvmObserver(r,create){
   const install=(child,ack)=>{o.child=child; // FIRST reference before any property/handler installation can fail.
     o.stdout=Object.getOwnPropertyDescriptor(child,'stdout')?.value;o.stderr=Object.getOwnPropertyDescriptor(child,'stderr')?.value;o.stdin=Object.getOwnPropertyDescriptor(child,'stdin')?.value;
     o.end=sessionInheritedMethod(o.stdin,'end');listen(child,'error',()=>fail('PROCESS'));
+    if(ownership)producer=Object.freeze({child,pid:Object.getOwnPropertyDescriptor(child,'pid')?.value,prototype:Object.getPrototypeOf(child),stdout:o.stdout,stderr:o.stderr,stdin:o.stdin,end:o.end});
     listen(child,'exit',(code,signal)=>{o.exit=true;o.exitCode=code;o.signal=signal;if(code!==0||signal!==null)fail('EXIT');notify();},true);
     listen(child,'close',(code,signal)=>{o.close=true;if(!o.exit||code!==o.exitCode||signal!==o.signal)fail('TERMINALS');notify();},true);
     listen(o.stdin,'error',()=>fail('STDIN'));listen(o.stdin,'finish',()=>{o.stdinFinished=true;notify();},true);listen(o.stdin,'close',()=>{o.stdinClosed=true;if(o.writeAttempted&&!o.stdinFinished)fail('STDIN');notify();},true);
