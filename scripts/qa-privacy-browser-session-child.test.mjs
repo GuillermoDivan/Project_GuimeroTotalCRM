@@ -33,9 +33,9 @@ async function fixture(config={}){
   const lookupOptions={controller,launchProof:scope.launchProof,jvmCapability:scope.jvmCapability,run:scope.run,operation:scope.operation,deadlineEpoch:scope.deadlineEpoch};
   const binding=scope.lookup(lookupOptions),node=fakeChild(7891),jvm=fakeChild(7892);let jvmLaunch,jvmAck;
   const announcement=(b,pid,phase)=>`CRM_QA_CONTROL run=${scope.run} resource=${b.CRM_QA_CONTROL_RESOURCE} controlHash=${b.CRM_QA_CONTROL_HASH} receiver=${pid} phase=${phase}`;
-  node.send=(message,done)=>{sent.push(message);if(!init){init=message;node.stdout.emit('data',Buffer.from(announcement(binding.nodeBinding,config.wrongPid?9999:node.pid,'BOUND')+'\n'));
+  node.send=(message,done)=>{sent.push(message);if(!init){init=message;node.stdout.emit('data',Buffer.from(announcement(binding.nodeBinding,config.wrongPid?9999:node.pid,'BOUND')+'\n'));if(config.bootDelay){now+=config.bootDelay;epoch+=config.bootDelay;}
     if(!config.noBootstrap)node.emit('message',{schema:1,run:scope.run,operation:scope.operation,nodeResource:message.nodeResource,jvmResource:message.jvmResource,caseId:'SESSION',stage:'USER_SESSION',nonce:'Q'.repeat(43),origin:'http://127.0.0.1:45123',deadlineEpoch:message.deadlineEpoch,...config.bootstrap});}done();};
-  const deps={source:scope.childSource,messages:endpoint=>{if(!config.bootRead)return privateMessages(endpoint);const read=config.bootRead;
+  const deps={source:scope.childSource,messages:endpoint=>{if(!config.bootRead){const original=privateMessages(endpoint);return {send:original.send,healthy:original.healthy,next:timeout=>{config.bootTimeout=timeout;const cap=config.legacyBootWait?Math.min(5000,timeout):timeout,work=original.next(cap);return config.bootDelay?work.then(value=>{if(config.bootDelay>cap)throw new Error('PRIVATE_RAW');return value;}):work;}};}const read=config.bootRead;
       return {next:timeout=>{read.calls++;read.timeout=timeout;if(read.throwBeforeReturn)throw new Error('PRIVATE_RAW');read.returned=read.pending.promise;return read.returned;},
         send:()=>{read.sends++;check(read.returned===read.pending.promise);endpoint.stdout.emit('data',Buffer.from(announcement(binding.nodeBinding,node.pid,'BOUND')+'\n'));
           if(read.failSend)throw new Error('PRIVATE_RAW');config.allowed=false;},healthy:()=>true};},
@@ -212,7 +212,7 @@ test('SESSION child requires original IPC disconnect in addition to the six proc
 });
 test('SESSION F1 failed INIT or postgate joins the original pending BOOT even after six terminals and disconnect before Node disposal',async()=>{
   for(const failSend of [true,false])for(const outcome of ['reject','resolve']){const read={pending:deferred(),calls:0,sends:0,failSend},f=await fixture({bootRead:read}),cap=f.start();await rejected(cap.ready);
-    check(read.calls===1&&read.sends===1&&read.timeout===5000&&read.returned===read.pending.promise&&f.spawned===1);assert.equal(cap.summary().code,'PREPARATION');
+    check(read.calls===1&&read.sends===1&&read.timeout===180000&&read.returned===read.pending.promise&&f.spawned===1);assert.equal(cap.summary().code,'PREPARATION');
     let done=false,disposed=false,closed=false;void cap.done.then(()=>{done=true;});const disposing=cap.dispose().then(()=>{disposed=true;}),closing=cap.close().then(()=>{closed=true;});
     f.finish(end(),{noEnd:true});await tick();await tick();const nodeFd=f.files.get(f.binding.nodeBinding.CRM_QA_STOP_FILE),jvmFd=f.files.get(f.binding.jvmBinding.CRM_QA_STOP_FILE),state=cap.summary();
     check(state.exited&&state.closed&&state.stdoutEof&&state.stderrEof&&state.stdoutClosed&&state.stderrClosed&&state.disconnectObserved&&state.fdClosedObserved);
@@ -230,4 +230,19 @@ test('SESSION F1 next throwing without an original return remains UNKNOWN after 
   let done=false,disposed=false;void cap.done.then(()=>{done=true;});void cap.dispose().then(()=>{disposed=true;});f.finish(end(),{noAck:true,noEnd:true});await tick();await f.cleanup();
   const nodeFd=f.files.get(f.binding.nodeBinding.CRM_QA_STOP_FILE),jvmFd=f.files.get(f.binding.jvmBinding.CRM_QA_STOP_FILE);check(!done&&!disposed&&cap.summary().creationUnknown&&!nodeFd.closed&&nodeFd.closeCalls===0);
   check(jvmFd.closed&&jvmFd.closeCalls===1&&f.argumentCloses===1);assert.equal(cap.summary().code,'PREPARATION');
+});
+test('SESSION startup BOOT permits controlled SDK APP readiness over five seconds while the old five second reader rejects the same model',async()=>{
+  const config={bootDelay:6001},f=await fixture(config),cap=f.start(),boot=await cap.ready;check(config.bootTimeout===180000&&config.bootDelay>5000&&boot.nodeResource===f.binding.nodeBinding.CRM_QA_CONTROL_RESOURCE);check(f.controller.summary().resources.find(v=>v.resourceId===f.binding.jvmBinding.CRM_QA_CONTROL_RESOURCE).pid===null);f.finish(end(),{noEnd:true});await cap.done;await cap.dispose();await f.cleanup();
+  const old={bootDelay:6001,legacyBootWait:true},o=await fixture(old),denied=o.start();await rejected(denied.ready);o.finish(end(),{noEnd:true});check(!(await denied.done).transportVerified);await denied.dispose();await o.cleanup();
+});
+test('SESSION startup BOOT cap is bounded by the same original wall and monotonic remaining deadline without renewal',async()=>{
+  for(const [mono,wall,expected]of [[45000,90000,45000],[90000,45000,45000],[200000,210000,180000]]){const config={},f=await fixture(config);f.clock(600100-mono);f.epoch(1600000-wall);const cap=f.start();await cap.ready;check(config.bootTimeout===expected&&f.scope.deadlineEpoch===1600000);f.finish(end(),{noEnd:true});await cap.done;await cap.dispose();await f.cleanup();}
+  const config={},f=await fixture(config);f.clock(600099.5);f.epoch(1599999);const cap=f.start();await rejected(cap.ready);check(config.bootTimeout===undefined);f.finish(end(),{noAck:true,noEnd:true});await cap.done;await cap.dispose();await f.cleanup();
+});
+test('SESSION pre JVM child closure proof allows negative STOPPED only after exact done dispose BOOT join and both original receivers close',async()=>{
+  const read={pending:deferred(),calls:0,sends:0,failSend:true},f=await fixture({bootRead:read}),cap=f.start();await rejected(cap.ready);f.finish(end(),{noEnd:true});let disposed=false;const closing=cap.dispose().then(()=>{disposed=true;});await tick();check(!disposed&&read.timeout===180000&&!cap.summary().disposed);read.pending.reject(new Error('PRIVATE_RAW'));const outcome=await cap.done;await closing;const proof=cap.rollbackObservation(outcome);check(proof.closed&&proof.nodeCreated&&proof.bootstrapReaderJoined&&proof.receiversClosed&&!proof.passed&&!proof.rootAcceptance&&cap.summary().code!=='OK');assert.throws(()=>cap.rollbackObservation({...outcome}));await f.cleanup();
+});
+test('SESSION pre JVM closure proof denies receiver method or PID substitution even after all physical model terminals',async()=>{
+  for(const mode of ['pid','reader','stream','lateCapture']){const read={pending:deferred(),calls:0,sends:0,failSend:true},f=await fixture({bootRead:read}),cap=f.start();await rejected(cap.ready);f.finish(end(),{noEnd:true});read.pending.reject(new Error('PRIVATE_RAW'));const outcome=await cap.done;await cap.dispose();check(cap.rollbackObservation(outcome).closed);let restore;
+    if(mode==='pid'){const pid=f.node.pid;f.node.pid=9999;restore=()=>{f.node.pid=pid;};}else if(mode==='reader'){const ref=f.readers[0].ref,method=ref.close;ref.close=async()=>{};restore=()=>{ref.close=method;};}else if(mode==='stream'){const stream=f.node.stdout;f.node.stdout=new EventEmitter();restore=()=>{f.node.stdout=stream;};}else{f.node.stdout.emit('data',Buffer.from('PRIVATE_RAW\n'));restore=()=>{};}try{assert.throws(()=>cap.rollbackObservation(outcome));}finally{restore();}assert.throws(()=>cap.rollbackObservation(outcome));await f.cleanup();}
 });

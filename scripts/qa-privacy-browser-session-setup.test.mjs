@@ -92,7 +92,7 @@ async function withSetup(config,action){
 }
 
 test('SESSION setup import safe fixed factories and no runtime selector public fallback or secret evaluation',async()=>{
-  const module=await import('./qa-privacy-browser-session-setup.mjs?inert');check(Object.keys(module).sort().join()==='__createPrivacySessionSetup,createPrivacySessionSetup'&&typeof createPrivacySessionSetup==='function');
+  const module=await import('./qa-privacy-browser-session-setup.mjs?inert');check(Object.keys(module).sort().join()==='__createPrivacyContactSetup,__createPrivacySessionSetup,createPrivacyContactSetup,createPrivacySessionSetup'&&typeof createPrivacySessionSetup==='function');
   const source=await readFile(new URL('./qa-privacy-browser-session-setup.mjs',import.meta.url),'utf8');check(!/process\.|ADMIN_AUTH_MAIL|PUBLIC_AUTH_MAIL|checkPublic|\.seal\(|\.evaluate\(|new PrivacyBrowserCapture/.test(source));
 });
 test('SESSION setup genuine composition nine registers thirteen dispatches plus AUTH and six functional four assertions remains preliminary until fresh checker',async()=>{

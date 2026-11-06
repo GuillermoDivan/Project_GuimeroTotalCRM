@@ -2,7 +2,7 @@ import test, { afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { readFile } from 'node:fs/promises';
-import { runPrivacyBrowserContact } from './qa-privacy-browser-contact.mjs';
+import { runPrivacyBrowserContact, runPrivacyBrowserContactWithError } from './qa-privacy-browser-contact.mjs';
 import { createPrivacyBrowserRemember } from './qa-privacy-browser-e2b-worker.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 
@@ -25,7 +25,8 @@ const pageBody = rows => ({ content: rows, page: 0, size: 10, totalElements: row
 const attachments = [];
 afterEach(async () => { for (const f of attachments.splice(0)) { await f.attachment.close(); check(f.capture.captureSummary().sourceComplete, 'FAKE_CAPTURE_ATTACHMENT_CLOSED'); } });
 
-function fixture(config = {}) {
+function fixture(config = {}, contactInput = contact) {
+  const contact = contactInput;
   const events = [], http = new EventEmitter(), context = new EventEmitter(), capture = new PrivacyBrowserCapture();
   context.pages = () => []; context.close = async () => context.emit('close'); const attachment = capture.attach(context);
   context.emit('console', { args: () => [], text: () => 'ordinary CONTACT diagnostic', type: () => 'log', location: () => ({ url: '', line: 0, column: 0 }) });
@@ -157,7 +158,7 @@ function fixture(config = {}) {
     if (name === 'userDeniedUnchanged') check(state.frames.at(-2).value === a2 && state.frames.at(-1).value === r2, 'USER_ORIGINAL_IN_SHARED_REMEMBER_NOT_HOOK_ARGUMENT');
     if (config.rejectHook === name) throw rawError(); return config.falseHook !== name;
   }]));
-  const f = { page, state, events, http, capture, attachment, remember, genuineRemember, broker, traffic, stop() { state.alive = false; },
+  const f = { page, state, events, http, capture, attachment, remember, genuineRemember, broker, traffic, emit, mark, context, stop() { state.alive = false; },
     run(overrides = {}) { return runPrivacyBrowserContact({ page, origin, apiOrigin, contact, admin, user, verification, remember, broker, active: () => state.alive, ...overrides }); } };
   attachments.push(f); return f;
 }
@@ -170,7 +171,7 @@ async function rejects(f, overrides = {}, expected) {
 }
 
 test('CONTACT import is inert one source-fixed export with no runtime activation or early privacy evaluation', async () => {
-  const module = await import('./qa-privacy-browser-contact.mjs?inert'); check(Object.keys(module).join() === 'runPrivacyBrowserContact');
+  const module = await import('./qa-privacy-browser-contact.mjs?inert'); check(Object.keys(module).join() === 'runPrivacyBrowserContact,runPrivacyBrowserContactWithError');
   const source = await readFile(new URL('./qa-privacy-browser-contact.mjs', import.meta.url), 'utf8');
   check(!/process\.|spawn|createServer|writeFile|console\.|\.seal\(|\.sealSecrets\(|\.evaluate\(|localStorage/.test(source), 'NO_ACTIVATION_OR_BORROWED_OWNERSHIP');
 });
@@ -362,4 +363,134 @@ test('CONTACT source pins confirm Angular payload public exemption modal from ro
   check(list.includes('timer(250)') && list.includes('viewContact(contact: Contact)') && list.includes('this.selectedContact.set(contact)') && listHtml.includes('Detalle del mensaje') && listHtml.includes('Leer mensaje') && service.includes('params: { query, page, size }'));
   check(auth.includes("'/api/contact-message'") && guard.includes("router.parseUrl('/dashboard/clientes')") && controller.includes('HttpStatus.CREATED') && controller.includes("hasRole('ADMIN')") && dto.includes('@Size(max = 5000)'));
   check(notification.includes('message.setTo(recipient)') && notification.includes('message.setReplyTo(contact.getEmail())') && notification.includes('contact.getEmail(),') && fixtureSource.includes('recipient@example.invalid'));
+});
+
+// QA281 reuses the original CONTACT/Remember/capture fixture. Only the new branch's Page/SQL hooks are FAKE.
+const errorToast = 'No se pudieron cargar los mensajes de contacto.';
+const errorEnvelope = () => ({ status: 500, code: 'INTERNAL_ERROR', message: 'Ocurrió un error inesperado', errors: {} });
+async function until281(predicate) { const end = performance.now() + 5000; while (!predicate()) { check(performance.now() < end, 'QA281_FINITE_OBSERVATION'); await tick(); } }
+function errorFixture(config = {}) {
+  const f = fixture({ phase: 'error-search', ...config }, config.normalizedInputs ? normalized : contact), locate = f.page.locator, placeholder = f.page.getByPlaceholder;
+  f.state.armCalls = 0; f.state.restoreCalls = 0; f.state.errorRequested = false;
+  const rowsBefore = [normalized.subject + '\n' + normalized.name + '\n' + normalized.email + '\n' + normalized.company];
+  f.broker.armSearchFailure = async (...args) => {
+    check(args.length === 0 && f.state.frames.length === 9 && f.state.completed.search && f.state.completed['admin-users'], 'QA281_SOURCE_FIXED_ARM_AFTER_ORIGINALS');
+    f.state.armCalls++; f.state.fault = true; f.state.hookCalls.push('armSearchFailure'); await f.mark('hook:armSearchFailure');
+    if (config.armWait) await config.armWait.promise; if (config.armReject) throw rawError(); return config.armFalse !== true;
+  };
+  f.broker.restoreAndAssertUnchanged = (...args) => {
+    check(args.length === 0 && f.state.armCalls === 1, 'QA281_SOURCE_FIXED_RESTORE'); f.state.restoreCalls++; f.state.restoreAlive = f.state.alive;
+    f.state.hookCalls.push('restoreAndAssertUnchanged');
+    const original = (async () => { await f.mark('hook:restoreAndAssertUnchanged'); if (config.restoreWait) await config.restoreWait.promise;
+      if (config.restoreReject) throw config.restoreError ?? rawError(); if (config.restoreFalse) return false;
+      f.state.fault = false; await f.mark('restore:returned'); return true; })();
+    f.state.restoreOriginal = original; return original;
+  };
+  f.page.getByPlaceholder = (label, options) => {
+    const first = placeholder(label, options);
+    return { async fill(value, settings) {
+      if (value === normalized.subject) return first.fill(value, settings);
+      check(value === 'qa052-error-' + normalized.subject && settings.timeout === 15000 && f.state.search === 1 && f.state.fault && f.state.actor === 'admin', 'QA281_DISTINCT_SOURCE_QUERY_ADMIN');
+      f.state.search++; f.state.errorRequested = true;
+      f.emit('error-search', 'GET', '/api/contact-message/search?query=' + encodeURIComponent(value) + '&page=0&size=10', 500, errorEnvelope(), 'Bearer ' + a1);
+      const message = { type: () => 'error', text: () => errorToast, args: () => [], location: () => ({ url: '', line: 0, column: 0 }) };
+      if (!config.manualConsole) { f.http.emit('console', message); f.context.emit('console', message); if (config.duplicateConsole) f.http.emit('console', message); }
+      await f.mark('action:error-search');
+    } };
+  };
+  f.page.locator = selector => {
+    if (selector === 'app-contact-list-view tbody tr') return { ...locate(selector), async allTextContents() {
+      await f.mark(f.state.errorRequested ? 'error:rows-after' : 'error:rows-before'); return f.state.errorRequested && config.rowsChanged ? ['different-row'] : [...rowsBefore];
+    } };
+    if (selector === 'app-contact-list-view tbody .placeholder-wave') return { async count() { await f.mark('error:placeholder-count'); return f.state.errorRequested && config.loading ? 1 : 0; } };
+    if (selector === 'app-contact-list-view tbody:has(.placeholder-wave)') return { async waitFor(settings) {
+      check(settings.state === 'hidden' && settings.timeout === 15000); await f.mark('error:loading-hidden'); if (config.loading) throw rawError();
+    } };
+    if (selector === 'app-contact-list-view > app-toast .toast.text-bg-danger[role="alert"]') return {
+      async waitFor(settings) { check(settings.state === 'visible' && settings.timeout === 15000); await f.mark('error:toast-visible'); if (config.globalToastOnly) throw rawError(); },
+      locator(child) { check(child === '.toast-body'); return { async textContent(settings) { check(settings.timeout === 15000); await f.mark('error:toast-text'); return config.errorToastText ?? '\n ' + errorToast + ' \n'; } }; }
+    };
+    return locate(selector);
+  };
+  f.runError = (overrides = {}) => runPrivacyBrowserContactWithError({ page: f.page, origin, apiOrigin, contact, admin, user, verification, remember: f.remember, broker: f.broker, active: () => f.state.alive, ...overrides });
+  return f;
+}
+async function rejects281(f, expected) {
+  let error; try { await f.runError(); } catch (e) { error = e; }
+  check(error instanceof Error && /^CONTACT_[A-Z_]+$/.test(error.message) && !error.cause, 'QA281_FINITE_ERROR');
+  if (expected) check(error.message === 'CONTACT_' + expected, 'QA281_EXPECTED_CODE');
+  check(secrets.every(v => !JSON.stringify({ message: error.message, stack: error.stack, cleanupCode: error.cleanupCode }).includes(v)), 'QA281_NO_RAW');
+  check(['request', 'response', 'console'].every(k => f.http.listenerCount(k) === 0), 'QA281_ALL_DETACHED'); return error;
+}
+// QA293 reuses the existing strict Page/HTTP/DOM error fixture; importing does not run selected-out tests.
+export function contactBrokerModelFixture() {
+  const f = errorFixture({ normalizedInputs: true });
+  return { ...f, binding: binding(), source: { origin, apiOrigin, contact: normalized, admin, user, verification } };
+}
+const noLogout281 = f => check(!f.events.includes('click:Cerrar sesión') && !f.state.hookCalls.includes('userDeniedUnchanged'), 'QA281_NO_POST_FAILURE_UI');
+
+test('QA281 nominal fixed error variant observes original500 local Toast preserved rows restoration and exact partial counters', async () => {
+  const f = errorFixture(), result = await f.runError();
+  check(result.caseId === 'PUBLIC_ADMIN_USER_ERROR' && result.state === 'CONTACT_ERROR_SEQUENCE_OBSERVED' && result.errorToastRealObserved
+    && result.counts.functional === 7 && result.counts.browser === 12 && result.counts.responses === 12 && result.counts.assertions === 4 && result.counts.phaseControls === 2 && result.counts.auxiliary === null);
+  check(!result.passed && !result.controlPassed && !result.privacyVerified && result.c3 === 'INCOMPLETE' && !result.contactLimitObserved && Object.isFrozen(result.counts));
+  check(f.state.hookCalls.join() === 'inputsComplete,createdExact,adminReadsUnchanged,armSearchFailure,restoreAndAssertUnchanged,userDeniedUnchanged');
+  check(f.events.indexOf('finished:search') < f.events.indexOf('hook:armSearchFailure') && f.events.indexOf('error:rows-after') < f.events.indexOf('hook:restoreAndAssertUnchanged') && f.events.indexOf('restore:returned') < f.events.indexOf('click:Cerrar sesión'));
+  check(f.state.armCalls === 1 && f.state.restoreCalls === 1 && f.state.completed['error-search'] && f.state.frames.length === 11 && f.state.frames[5].value === body && f.state.search === 2);
+  const summary = f.capture.secretSummary(); check(summary.counts.body === 1 && summary.counts.email === 3 && summary.counts.password === 2 && summary.counts.access === 2 && summary.counts.refresh === 2 && summary.counts.verification === 1 && !summary.sealed);
+  check(['request', 'response', 'console'].every(k => f.http.listenerCount(k) === 0));
+  const late = errorFixture(), off = late.page.off; let response;
+  const hook = late.broker.userDeniedUnchanged; late.broker.userDeniedUnchanged = async () => { const ok = await hook(); response = late.traffic().response; return ok; };
+  late.page.off = async (kind, fn) => { if (kind === 'request') { off(kind, fn); late.http.emit('response', { ...response }); } else off(kind, fn); };
+  await rejects281(late, 'HTTP'); // A duplicate late response cannot turn the already observed500 into nominal.
+});
+test('QA281 wrong status envelope foreign references auth query duplicate and extra traffic deny while always restoring', async () => {
+  const modes = [...[200, 204, 401, 403, 429].map(status => ({ status })), ...[{ status: 400 }, { code: 'OTHER' }, { message: 'other' }, { errors: { field: 'private' } }, { extra: true }].map(patch => ({ body: { ...errorEnvelope(), ...patch } })),
+    { clone: true }, { wrongOrigin: true }, { duplicate: true }, { headers: {} }, { method: 'POST' }, { postData: 'not-null' }, { url: '/api/contact-message/search?query=Other&page=0&size=10' }];
+  for (const config of modes) { const f = errorFixture(config); await rejects281(f); check(f.state.armCalls === 1 && f.state.restoreCalls === 1); noLogout281(f); }
+  let f; f = errorFixture({ touch: async name => { if (name === 'action:error-search') f.traffic('POST', '/api/auth/refresh', 200); } }); await rejects281(f, 'HTTP'); check(f.state.restoreCalls === 1); noLogout281(f);
+});
+test('QA281 incorrect global Toast changed rows loading and repeated error console never certify the error phase', async () => {
+  for (const config of [{ errorToastText: 'other' }, { globalToastOnly: true }, { rowsChanged: true }, { loading: true }, { duplicateConsole: true }]) {
+    const f = errorFixture(config); await rejects281(f); check(f.state.restoreCalls === 1); noLogout281(f);
+  }
+});
+test('QA281 STOP SDK and rejected arm ACK enter the same ungated restore once without further UI', async () => {
+  for (const point of ['hook:armSearchFailure', 'finished:error-search', 'action:error-search', 'error:toast-text', 'error:loading-hidden']) {
+    let f; f = errorFixture({ touch: async name => { if (name === point) f.stop(); } }); await rejects281(f, 'STOPPED'); check(f.state.restoreCalls === 1 && f.state.restoreAlive === false); noLogout281(f);
+  }
+  for (const config of [{ armFalse: true }, { touch: async name => { if (name === 'action:error-search') throw rawError(); } }]) {
+    const f = errorFixture(config); await rejects281(f); check(f.state.restoreCalls === 1); noLogout281(f);
+  }
+});
+test('QA281 effective arm rejection and pending SDK or finished originals remain joined before restore and every detach attempt', async () => {
+  const restore = deferred(), f = errorFixture({ armReject: true, restoreWait: restore }), off = f.page.off; let done = false;
+  f.page.off = async (kind, fn) => { off(kind, fn); throw rawError(); }; const work = rejects281(f, 'BROKER').then(e => { done = true; return e; });
+  try { await until281(() => f.state.restoreCalls === 1); f.stop(); await tick(); check(!done && !f.events.some(e => e.startsWith('off:')), 'QA281_RESTORE_ORIGINAL_NOT_ABANDONED'); restore.resolve(); const e = await work;
+    check(e.cleanupCode === 'CONTACT_DETACH' && f.state.restoreCalls === 1 && ['request', 'response', 'console'].every(k => f.events.includes('off:' + k))); noLogout281(f);
+  } finally { restore.resolve(); await work; }
+  const action = deferred(), entered = deferred(), finish = deferred(); let pending;
+  pending = errorFixture({ finishedWait: finish, finishedPhase: 'error-search', touch: async name => { if (name === 'action:error-search') { entered.resolve(); await action.promise; } } });
+  let ended = false; const joined = rejects281(pending, 'STOPPED').then(() => { ended = true; });
+  try { await entered.promise; pending.stop(); await tick(); check(!ended && pending.state.restoreCalls === 0); action.resolve(); await tick(); await tick(); check(!ended && pending.state.restoreCalls === 0, 'QA281_FINISHED_ORIGINAL_NOT_ABANDONED'); finish.resolve(); await joined; check(pending.state.restoreCalls === 1); noLogout281(pending); }
+  finally { action.resolve(); finish.resolve(); await joined; }
+});
+test('QA281 pending or failed restore prevents nominal and post UI even with late callbacks and preserves finite cleanup failure', async () => {
+  for (const kind of ['false', 'reject']) { const wait = deferred(); let reads = 0; const opaque = new Proxy(new Error(), { get() { reads++; throw rawError(); } });
+    const f = errorFixture({ restoreWait: wait, restoreFalse: kind === 'false', restoreReject: kind === 'reject', restoreError: opaque }), off = f.page.off;
+    if (kind === 'reject') f.page.off = async (name, fn) => { off(name, fn); throw rawError(); };
+    let done = false; const work = rejects281(f, 'RESTORE').then(e => { done = true; return e; });
+    try { await until281(() => f.state.restoreCalls === 1); f.state.responses.find(r => r.name === 'error-search').send(); await tick(); check(!done && !f.events.some(e => e.startsWith('off:'))); noLogout281(f);
+      wait.resolve(); const error = await work; check(error.cleanupCode === (kind === 'reject' ? 'CONTACT_RESTORE_AND_DETACH' : 'CONTACT_RESTORE') && f.state.restoreCalls === 1 && reads === 0 && f.state.fault); noLogout281(f);
+    } finally { wait.resolve(); await work; }
+  }
+  for (const at of ['restore', 'off-request']) {
+    const restore = deferred(), bodyFinished = deferred(), f = errorFixture({ suppress: true, manualConsole: true, restoreWait: restore, finishedWait: bodyFinished, finishedPhase: 'error-search', touch: async name => { if (name === 'action:error-search') throw rawError(); } });
+    const off = f.page.off; if (at === 'off-request') f.page.off = async (name, fn) => { off(name, fn); if (name === 'request') f.state.responses.find(r => r.name === 'error-search').send(); };
+    let done = false; const work = rejects281(f, 'FORM').then(() => { done = true; });
+    try { await until281(() => f.state.restoreCalls === 1); if (at === 'restore') f.state.responses.find(r => r.name === 'error-search').send(); restore.resolve(); await until281(() => f.events.includes('finished:error-search')); await tick();
+      check(!done && !f.events.includes('off:response'), 'QA281_LATE_FIRST_FINISHED_ORIGINAL_RETAINED'); if (at === 'restore') check(!f.events.includes('off:request')); noLogout281(f);
+      bodyFinished.resolve(); await work; check(f.events.filter(v => v === 'finished:error-search').length === 1 && f.state.restoreCalls === 1); noLogout281(f);
+    } finally { restore.resolve(); bodyFinished.resolve(); await work; }
+  }
 });

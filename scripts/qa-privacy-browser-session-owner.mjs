@@ -4,6 +4,9 @@ import path from 'node:path';
 import { openOwnedPrivacyBrowser, preparePrivacyBrowserFiles } from './qa-privacy-browser-child.mjs';
 import { __privacyPublicApplicationReference } from './qa-privacy-browser-e2b-worker.mjs';
 import { claimPrivacyUserSession } from './qa-privacy-browser-session-broker.mjs';
+import { claimPrivacyContactSession } from './qa-privacy-browser-contact-broker.mjs';
+import { runPrivacyBrowserContactWithError } from './qa-privacy-browser-contact.mjs';
+import { projectContactOwnerDiagnostic,privacyContactOwnerSource } from './qa-privacy-browser-contact-contract.mjs';
 import { runPrivacyBrowserSession } from './qa-privacy-browser-session.mjs';
 import { PrivacyBrowserCapture } from './qa-privacy-browser-capture.mjs';
 import { OriginalOutputCapture } from './qa-runtime.mjs';
@@ -26,7 +29,12 @@ const native=Object.freeze({applicationReference:__privacyPublicApplicationRefer
 export function openPreparedPrivacyBrowserSessionOwner(options){return open(options,native);}
 /** Explicit Node-test FAKE app/files/browser seams only, never a runtime/config/IPC selector or replacement core/checker. */
 export function __openPreparedPrivacyBrowserSessionOwner(options,adapters){return open(options,data(adapters,['applicationReference','prepareFiles','openBrowser']));}
-function open(options,dep){
+// CONTACT selects only this fixed branch; no options/profile flag or replacement core/checker.
+export function openPreparedPrivacyBrowserContactOwner(options){return open(options,native,true);}
+export function __openPreparedPrivacyBrowserContactOwner(options,adapters){return open(options,data(adapters,['applicationReference','prepareFiles','openBrowser']),true);}
+function open(options,dep,contact=false){
+  const prefix=contact?'PRIVACY_CONTACT_OWNER_':'PRIVACY_SESSION_OWNER_',projectOwner=contact?projectContactOwnerDiagnostic:projectSessionOwnerDiagnostic,ownerSource=contact?privacyContactOwnerSource:privacySessionOwnerSource;
+  const expectedState=contact?'CONTACT_ERROR_SEQUENCE_OBSERVED':'SESSION_SEQUENCE_OBSERVED';
   let cfg,app,files,browser,capture,collectorBrowserCapture,bridge,claim,filesMethods,browserMethods,originalCheck,originalHealth,originalBrowserCapture;
   let filesCreating=false,browserCreating=false,closing=false,closed=false,browserJoined=false,filesJoined=false,closeRequested=false,checking=false;
   let artifactsObserved=false,artifactSafe=false,captureSourceComplete=false,captureComplete=false,originalsVerified=false;
@@ -58,8 +66,8 @@ function open(options,dep){
   const closureFacts=()=>{const b=browserFacts(),f=filesFacts();return b.ok&&b.joined&&f.code==='OK'&&f.openDirs===0&&f.uncertainDirs===0;};
   const fullSource=s=>s.source.state==='FROZEN'&&s.source.code==='OK'&&s.source.pending===0&&s.source.sourceComplete===true
     &&s.secrets.code==='OK'&&Object.values(s.secrets.counts).every(n=>n>0);
-  const diagnostic=()=>({schema:1,scope:'OWN_SESSION_BROWSER_ONLY',code,cleanupCode,state:closed?'CLOSED_PARTIAL':closing?'CLOSING':'OPENING_OR_RUNNING',
-    sequenceObserved:originalsVerified&&captureComplete&&code==='OK'&&closed&&runnerState==='SESSION_SEQUENCE_OBSERVED',
+  const diagnostic=()=>({schema:1,scope:contact?'OWN_CONTACT_BROWSER_ONLY':'OWN_SESSION_BROWSER_ONLY',code,cleanupCode,state:closed?'CLOSED_PARTIAL':closing?'CLOSING':'OPENING_OR_RUNNING',
+    sequenceObserved:originalsVerified&&captureComplete&&code==='OK'&&closed&&runnerState===expectedState,
     filesCreating,browserCreating,browserObserved:!!browser,browserJoined,filesJoined,closed,artifactsObserved,artifactSafe,captureSourceComplete,
     captureComplete,originalsVerified,registrations,counts,c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false});
   const summary=()=>{
@@ -67,7 +75,7 @@ function open(options,dep){
     // Revocation only. No seal/evaluation/checkRegistry or cached proof grants from summary.
     if(originalsVerified){try{need(current()&&closureFacts(),'SOURCE');const s=captureState();need(fullSource(s)&&s.secrets.sealed&&s.secrets.complete,'SOURCE');}
       catch{fail(prefix+'SOURCE');}}
-    return projectSessionOwnerDiagnostic(diagnostic());
+    return projectOwner(diagnostic());
   };
   const requestBrowserClose=()=>{
     if(!browser||!browserMethods||closeRequested)return;closeRequested=true;
@@ -114,7 +122,7 @@ function open(options,dep){
       await step(()=>field(app,'ready'));await step(()=>call(appMethods,app,'probe'));need(await step(()=>call(appMethods,app,'check'))===true);
       const origins=Object.freeze(data(call(appMethods,app,'origins'),['origin','apiOrigin']));gate();
       await step(()=>field(cfg.channel,'ready'));const wire=Reflect.apply(method(cfg.channel,'wire'),cfg.channel,[]);gate();
-      claim=claimPrivacyUserSession({session:cfg.session,wire,binding:bindingReference,origin:origins.origin,active});gate();need(claim.apiOrigin()===origins.apiOrigin);
+       claim=(contact?claimPrivacyContactSession:claimPrivacyUserSession)({session:cfg.session,wire,binding:bindingReference,origin:origins.origin,active});gate();need(claim.apiOrigin()===origins.apiOrigin);
       const config=data(cfg.browserConfig,['executable','executableSha256','env']);gate();filesCreating=true;
       files=await dep.prepareFiles(cfg.actorDir,active); // FIRST return retains partial/late creator refs before validation or STOP.
       const rf=retain(files,['summary','enumerate']);filesMethods=rf.methods;need(rf.valid);filesCreating=false;gate();
@@ -125,15 +133,17 @@ function open(options,dep){
       capture=call(browserMethods,browser,'capture');captureState();if(closing){requestBrowserClose();gate();}await step(()=>field(browser,'ready'));
       bridge=await claim.attachCapture(capture);gate();need(bridge.apiOrigin()===origins.apiOrigin);
       const page=call(browserMethods,browser,'page');let observed;
-      try{observed=await runPrivacyBrowserSession({page,...origins,account:bridge.account,invalidPassword:bridge.invalidPassword,
-        verification:bridge.verification,remember:bridge.remember,broker:bridge.broker,active});}
+       try{if(contact)observed=await runPrivacyBrowserContactWithError({page,...origins,contact:bridge.contact,admin:bridge.admin,user:bridge.user,
+         verification:bridge.verification,remember:bridge.remember,broker:bridge.broker,active});
+         else observed=await runPrivacyBrowserSession({page,...origins,account:bridge.account,invalidPassword:bridge.invalidPassword,
+         verification:bridge.verification,remember:bridge.remember,broker:bridge.broker,active});}
       catch(caught){let projected=prefix+'FAILED';
         if(types.isNativeError(caught)&&!types.isProxy(caught)){const d=Object.getOwnPropertyDescriptor(caught,'message');
-          if(d&&'value'in d&&typeof d.value==='string'&&d.value.startsWith('SESSION_'))try{projectSessionOwnerDiagnostic({...diagnostic(),code:d.value});projected=d.value;}catch{}}
+           if(d&&'value'in d&&typeof d.value==='string'&&d.value.startsWith(contact?'CONTACT_':'SESSION_'))try{projectOwner({...diagnostic(),code:d.value});projected=d.value;}catch{}}
         fail(projected);throw error(code);}
-      gate();need(observed.state==='SESSION_SEQUENCE_OBSERVED'&&observed.counts.functional===6&&observed.counts.assertions===4);
+       gate();need(observed.state===expectedState&&observed.counts.functional===(contact?7:6)&&observed.counts.assertions===4&&(!contact||observed.counts.phaseControls===2&&observed.errorToastRealObserved===true));
       runnerState=observed.state;counts=observed.counts;await step(()=>call(browserMethods,browser,'drain'));
-    }catch(caught){fail(errors.get(caught)??prefix+'FAILED');throw error(code);}
+     }catch(caught){const own=errors.get(caught);fail(own?(contact?own.replace('PRIVACY_SESSION_OWNER_','PRIVACY_CONTACT_OWNER_'):own):prefix+'FAILED');throw error(code);}
     finally{void startClose().catch(()=>cleanup('CLOSE'));}
   });
   void ready.catch(()=>{});
@@ -145,7 +155,7 @@ function open(options,dep){
     try{
       need(!checking&&!sourceReading,'SOURCE');checking=true;
       need(current()&&closed&&browserJoined&&filesJoined&&captureSourceComplete&&artifactsObserved&&artifactSafe
-        &&runnerState==='SESSION_SEQUENCE_OBSERVED'&&closureFacts(),'SOURCE');
+        &&runnerState===expectedState&&closureFacts(),'SOURCE');
       const s=captureState();need(fullSource(s),'SOURCE');
       if(!s.secrets.sealed)need(intrinsic.sealSecrets.call(capture).complete===true,'SOURCE');
       const observed=intrinsic.evaluate.call(capture);
@@ -161,7 +171,7 @@ function open(options,dep){
     need(current()&&closed&&browserJoined&&filesJoined&&closureFacts()&&call(browserMethods,browser,'capture')===capture,'SOURCE');const before=captureState();need(fullSource(before)&&before.secrets.sealed&&before.secrets.complete,'SOURCE');
     const evaluated=intrinsic.evaluate.call(capture);need(evaluated.state==='CLEAN'&&evaluated.captureSafe&&evaluated.sourceComplete&&evaluated.secrets.sealed&&evaluated.secrets.complete,'SOURCE');
     const checkReturn=Reflect.apply(originalCheck,cfg.originals,[capture]);need(checkReturn===true&&current()&&closureFacts(),'SOURCE');const after=captureState();need(fullSource(after)&&after.secrets.sealed&&after.secrets.complete,'SOURCE');witness.lastRead={capture,before,evaluated,checkReturn,after};
-    return privacySessionOwnerSource({schema:1,collectorLocation:'OWNER',collectorInvokedInOwner:true,collectorVerifiedInOwner:true,collectorDirectlyAvailableInRoot:false,captureState:after.source.state,pending:after.source.pending,sealed:after.secrets.sealed,evaluation:evaluated.state,captureSafe:evaluated.captureSafe,sourceComplete:after.source.sourceComplete,
+     return ownerSource({schema:1,collectorLocation:'OWNER',collectorInvokedInOwner:true,collectorVerifiedInOwner:true,collectorDirectlyAvailableInRoot:false,captureState:after.source.state,pending:after.source.pending,sealed:after.secrets.sealed,evaluation:evaluated.state,captureSafe:evaluated.captureSafe,sourceComplete:after.source.sourceComplete,
       ...Object.fromEntries(['email','password','access','refresh','verification','body'].map(k=>[k.toUpperCase(),after.secrets.counts[k]])),registrations:after.secrets.values,captureEvents:evaluated.events,captureBytes:evaluated.bytes,checkerCalls:witness.checkerCalls});
   }catch{fail(prefix+'SOURCE');throw error(prefix+'SOURCE');}finally{sourceReading=false;}};
   const cap={};Object.defineProperties(cap,{ready:{value:ready},close:{value:close},awaitClosed:{value:startClose},summary:{value:summary},checkOriginals:{value:checkOriginals},sourceObservation:{value:sourceObservation}});

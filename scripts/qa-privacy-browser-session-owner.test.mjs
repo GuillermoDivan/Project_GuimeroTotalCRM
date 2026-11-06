@@ -116,7 +116,7 @@ async function prepared(config={}){const f=fixture(config);await f.prepare();ret
 async function complete(config={}){const r=await prepared(config);await r.cap.ready;await r.cap.awaitClosed();return r;}
 
 test('SESSION owner import safe two prepared factories no runtime activation or public five kind fallback',async()=>{
-  const module=await import('./qa-privacy-browser-session-owner.mjs?inert');need(Object.keys(module).sort().join()==='__openPreparedPrivacyBrowserSessionOwner,openPreparedPrivacyBrowserSessionOwner');
+  const module=await import('./qa-privacy-browser-session-owner.mjs?inert');need(Object.keys(module).sort().join()==='__openPreparedPrivacyBrowserContactOwner,__openPreparedPrivacyBrowserSessionOwner,openPreparedPrivacyBrowserContactOwner,openPreparedPrivacyBrowserSessionOwner');
   const src=await readFile(new URL('./qa-privacy-browser-session-owner.mjs',import.meta.url),'utf8');need(!/process\.|spawn\(|createServer|checkPublicRegistry|matchPublicOriginal|new PrivacyBrowserCapture|new Map/.test(src));
 });
 test('SESSION owner late original capture genuine core nine registrations thirteen dispatches plus separate AUTH remains partial until fresh check',async()=>{

@@ -215,24 +215,29 @@ export function openPrivacyAdminChannel(options, dependencies = {}) {
 export function openPrivacySessionChannel(options, dependencies = {}) {
   return openPrivacyBrowserChannelInternal(options,dependencies,false,false,false,false,true);
 }
-function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, publicProfile=false, publicWithInvalid=false, adminProfile=false, sessionProfile=false) {
+/** CONTACT-only grammar, same original socket/framer; no caller flag can select it. */
+export function openPrivacyContactChannel(options, dependencies = {}) {
+  return openPrivacyBrowserChannelInternal(options,dependencies,false,false,false,false,false,true);
+}
+function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, publicProfile=false, publicWithInvalid=false, adminProfile=false, sessionProfile=false, contactProfile=false) {
   const publicActions=publicWithInvalid?['pending','mail','invalid-unchanged','confirmed','idempotent']:['pending','mail','confirmed','idempotent'];
   const adminActions=['inputs-complete','pending','mail','cooldown-unchanged','advance-resend-cooldown','replacement-mail','old-token-unchanged','confirmed','idempotent'];
   const sessionActions=['inputs-complete','advance-access-expiry','old-refresh-rejected-unchanged','logout-refresh-rejected-unchanged'];
-  const guardedProfile=publicProfile||adminProfile||sessionProfile,strictProfile=adminProfile||sessionProfile;
+  const contactActions=['inputs-complete','created-exact','admin-reads-unchanged','arm-search-failure','restore-and-assert-unchanged','user-denied-unchanged'];
+  const guardedProfile=publicProfile||adminProfile||sessionProfile||contactProfile,strictProfile=adminProfile||sessionProfile||contactProfile;
   let cfg, binding, createConnection;
   try {
     cfg = data(options, ['binding','flow','port','admitPeer','afterBrowserClosed','observationMs'], ['binding','flow','port','admitPeer','afterBrowserClosed']);
     binding = projectBinding(cfg.binding);
     const dep = data(dependencies, ['createConnection'], []); createConnection = dep.createConnection ?? (options => net.createConnection(options));
     if (!['AUTH_MAIL','SESSION','CONTACT_LIMIT'].includes(cfg.flow) || buildInputs&&cfg.flow!=='AUTH_MAIL' || typeof cfg.admitPeer !== 'function' || typeof cfg.afterBrowserClosed !== 'function'
-      || guardedProfile&&cfg.flow!==(sessionProfile?'SESSION':'AUTH_MAIL') || sessionProfile&&(types.isProxy(cfg.admitPeer)||types.isProxy(cfg.afterBrowserClosed))
+      || guardedProfile&&cfg.flow!==(contactProfile?'CONTACT_LIMIT':sessionProfile?'SESSION':'AUTH_MAIL') || (sessionProfile||contactProfile)&&(types.isProxy(cfg.admitPeer)||types.isProxy(cfg.afterBrowserClosed))
       || !Number.isInteger(cfg.port) || cfg.port < 1024 || cfg.port > 65535 || [8080,4200].includes(cfg.port) || typeof createConnection !== 'function') throw new Error();
     cfg.observationMs ??= 5000;
     if (!Number.isInteger(cfg.observationMs) || cfg.observationMs < 1 || cfg.observationMs > 5000) throw new Error();
   } catch { throw invalid('PRIVACY_BROWSER_CHANNEL_ADMISSION'); }
   let socket, frames, attempted = false, connected = false, writeFinished = false, peerEnded = false, socketClosed = false, hadError = false;
-  let code = 'OK', phase = 'CONNECTING', transaction = false, reading = false, terminalReading = false, terminalFrame = false, terminalAck = false;
+  let code = 'OK', phase = 'CONNECTING', transaction = false, reading = false, terminalReading = false, terminalFrame = false, terminalAck = false, contactCleanup = false;
   let finishWork, incompleteWork, closeWork, finishDeadline, connectDeadline, resolveConnect, resolveClose;
   const connect = new Promise(resolve => { resolveConnect = resolve; }), physicalClose = new Promise(resolve => { resolveClose = resolve; });
   const fail = value => { if (code === 'OK') code = value; };
@@ -303,14 +308,15 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, p
     send: async (frame,...extra) => {
       try {
         if(strictProfile)need(extra.length===0);
-        if(guardedProfile)need(await cfg.admitPeer()===true);
+        const cleanup=contactProfile&&frame&&!types.isProxy(frame)&&Object.getOwnPropertyDescriptor(frame,'action')?.value==='restore-and-assert-unchanged';
+        if(guardedProfile&&!cleanup)need(await cfg.admitPeer()===true);
         need(phase === 'OPEN' && !transaction && healthy());
         const names = ['run','resource','operation','session','nonce'];
         const projected = data(frame, names.concat(['op','caseId','phase','seq','kind','value',...(guardedProfile?['source','action']:[])]), names);
         need(names.every(key => projected[key] === binding[key]));
         if (guardedProfile&&Object.keys(projected).length===10) {
-          const actions=sessionProfile?sessionActions:adminProfile?adminActions:publicActions;
-          need(projected.op===(sessionProfile?'session':adminProfile?'admin-auth-mail':'public-auth-mail')&&projected.caseId===(sessionProfile?'SESSION':'AUTH_MAIL')&&projected.source===(sessionProfile?'USER':adminProfile?'ADMIN':'PUBLIC')
+          const actions=contactProfile?contactActions:sessionProfile?sessionActions:adminProfile?adminActions:publicActions;
+          need(projected.op===(contactProfile?'contact':sessionProfile?'session':adminProfile?'admin-auth-mail':'public-auth-mail')&&projected.caseId===(contactProfile?'CONTACT':sessionProfile?'SESSION':'AUTH_MAIL')&&projected.source===(contactProfile?'PUBLIC_ADMIN_USER':sessionProfile?'USER':adminProfile?'ADMIN':'PUBLIC')
             && Number.isInteger(projected.seq)&&projected.seq>=1&&projected.seq<=actions.length
             && projected.action===actions[projected.seq-1]);
         } else if (buildInputs&&Object.keys(projected).length===7) {
@@ -323,16 +329,16 @@ function openPrivacyBrowserChannelInternal(options, dependencies, buildInputs, p
         }
         need(2 + Object.keys(projected).length - 1 + Object.entries(projected).reduce((sum, [key, value]) => sum + stringBytes(key) + 1
           + (typeof value === 'string' ? stringBytes(value) : String(value).length), 0) <= 4096);
-        transaction = true; await frames.send(Object.freeze(projected)); need(code === 'OK');
-        if(guardedProfile)need(await cfg.admitPeer()===true);
+        contactCleanup=cleanup;transaction = true; await frames.send(Object.freeze(projected)); need(code === 'OK');
+        if(guardedProfile&&!contactCleanup)need(await cfg.admitPeer()===true);
         if(strictProfile)need(phase==='OPEN'&&transaction&&healthy());
       }
       catch { stopOnFailure('TRANSACTION'); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
     },
     next: async (timeout,...extra) => {
-      try { if(strictProfile)need(extra.length===0);if(guardedProfile)need(await cfg.admitPeer()===true);need(phase === 'OPEN' && transaction && !reading && timeout === 5000); reading = true;
-        const value = await frames.next(5000);if(guardedProfile)need(await cfg.admitPeer()===true);
-        if(strictProfile)need(phase==='OPEN'&&code==='OK');transaction = false; reading = false; need(healthy()); return value;
+      try { if(strictProfile)need(extra.length===0);if(guardedProfile&&!contactCleanup)need(await cfg.admitPeer()===true);need(phase === 'OPEN' && transaction && !reading && timeout === 5000); reading = true;
+        const value = await frames.next(5000);if(guardedProfile&&!contactCleanup)need(await cfg.admitPeer()===true);
+        if(strictProfile)need(phase==='OPEN'&&code==='OK');transaction = false; reading = false; contactCleanup=false; need(healthy()); return value;
       } catch { reading = false; stopOnFailure('TRANSACTION'); throw invalid('PRIVACY_BROWSER_CHANNEL_INVALID'); }
     }, healthy,
   });
