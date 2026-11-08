@@ -527,7 +527,7 @@ function contactNodeTerminal(value){
   const o=sessionData(value,['passed','controlPassed','privacyVerified','c3','transportVerified','contactSequenceObserved','exit','summary']);
   sessionNeed(o.passed===false&&o.controlPassed===false&&o.privacyVerified===false&&o.c3==='INCOMPLETE'&&typeof o.transportVerified==='boolean'&&typeof o.contactSequenceObserved==='boolean');
   const exit=o.exit===null?null:sessionData(o.exit,['code','signal']);sessionNeed(exit===null||(exit.code===null||Number.isInteger(exit.code)&&exit.code>=0&&exit.code<=255)&&(exit.signal===null||exit.signal==='SIGNAL'));
-  const n=o.summary===null?null:privacyContactEnd(o.summary),diagnostic=n===null?null:Object.freeze({code:n.code,counts:n.counts===null?null:Object.freeze({...n.counts}),closed:n.closed,appJoined:n.appJoined,browserJoined:n.browserJoined,channelJoined:n.channelJoined});
+  const n=o.summary===null?null:privacyContactEnd(o.summary),diagnostic=n===null?null:Object.freeze({code:n.code,counts:n.counts===null?null:Object.freeze({...n.counts}),closed:n.closed,appJoined:n.appJoined,browserJoined:n.browserJoined,channelJoined:n.channelJoined,...Object.hasOwn(n,'contactDiagnostic')?{contactDiagnostic:n.contactDiagnostic}:{}});
   return Object.freeze({diagnostic,signature:JSON.stringify({...o,exit,summary:n})});
 }
 function retainContactTerminal(r,kind,original){if(!contactRoot(r))return;const previous=contactTerminalOriginals.get(r)??{javaOriginal:null,nodeOriginal:null,java:null,node:null,invalid:false};let fields;

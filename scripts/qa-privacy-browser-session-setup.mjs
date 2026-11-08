@@ -9,7 +9,7 @@ import { openPrivacyContactChannel } from './qa-privacy-browser-e2b-worker.mjs';
 import { openPreparedPrivacyBrowserContactOwner } from './qa-privacy-browser-contact-owner.mjs';
 import { openPreparedPrivacyBrowserSessionOwner } from './qa-privacy-browser-session-owner.mjs';
 import { privacySessionBootstrap as sessionBootstrap,privacySessionPeer as sessionPeer,privacySessionEnd as sessionEnd,projectSessionOwnerDiagnostic as sessionOwnerDiagnostic,projectSessionDiagnostic as sessionDiagnostic,privacySessionSetupSource as sessionSetupSource } from './qa-privacy-session-contract.mjs';
-import { privacyContactBootstrap,privacyContactPeer,privacyContactEnd,projectContactOwnerDiagnostic,privacyContactSetupSource } from './qa-privacy-browser-contact-contract.mjs';
+import { privacyContactBootstrap,privacyContactPeer,privacyContactEnd,projectContactOwnerDiagnostic,privacyContactSetupSource,projectContactDiagnostic } from './qa-privacy-browser-contact-contract.mjs';
 const failure=()=>new Error('PRIVACY_SESSION_SETUP_REJECTED'),need=ok=>{if(!ok)throw failure();};
 function data(value,keys){need(value&&typeof value==='object'&&!types.isProxy(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value)));
   const names=Reflect.ownKeys(value);need(names.length<=64&&names.every(k=>typeof k==='string')&&(!keys||names.length===keys.length&&names.every(k=>keys.includes(k))));
@@ -44,8 +44,21 @@ function open(options,dep,contact=false){
   let watchAttempted=false,watchCreating=false,watchValid=false,watchJoined=false,checking=false,sourceReading=false;
   let appJoined=false,browserJoined=false,channelJoined=false,indexProbeObserved=false,standby=0,code='OK',stage='BOOTSTRAP',failureStage,originalsVerified=false;
   let closeWork,closeView,settle;const workSettlement=new Promise(resolve=>{settle=resolve;});
+  let diagnosticApp,diagnosticAppSummary,diagnosticOwner,diagnosticOwnerSummary,lastOwnerDiagnostic,contactFailureDiagnostic,appDiagnosticRevoked=false,ownerDiagnosticRevoked=false;
   const call=(value,methods,key,...args)=>Reflect.apply(methods[key],value,args);
-  const fail=value=>{if(contact)value=value.replace('PRIVACY_SESSION_SETUP_','PRIVACY_CONTACT_SETUP_').replace('PRIVACY_SESSION_ENTRY_','PRIVACY_CONTACT_ENTRY_');if(code==='OK'){code=value;failureStage=stage;}originalsVerified=false;};
+  const diagnosticRef=(value,original,methods,summary)=>!!original&&value===original&&!types.isProxy(value)&&methods?.summary===summary&&Object.keys(methods).every(key=>method(value,key)===methods[key]);
+  const retainContactDiagnostic=()=>{let application=null,projectedOwner=null;
+    try{if(diagnosticRef(app,diagnosticApp,appFns,diagnosticAppSummary)){const s=data(call(app,appFns,'summary'));const d=Object.getOwnPropertyDescriptor(s,'applicationDiagnostic');if(d)application=projectContactDiagnostic({schema:1,stage:'UNKNOWN',owner:null,application:d.value}).application;}}catch{appDiagnosticRevoked=true;}
+    try{if(diagnosticRef(owner,diagnosticOwner,ownerFns,diagnosticOwnerSummary))projectedOwner=lastOwnerDiagnostic??null;}catch{ownerDiagnosticRevoked=true;}
+    // No prefix at FIRST setup failure stays null. Never call capturePendingDiagnostic/record/close to manufacture one.
+    contactFailureDiagnostic=projectContactDiagnostic({schema:1,stage:failureStage??'UNKNOWN',owner:projectedOwner,application});
+  };
+  const contactDiagnostic=()=>{if(!contactFailureDiagnostic)return null;
+    try{if(diagnosticApp&&!diagnosticRef(app,diagnosticApp,appFns,diagnosticAppSummary))appDiagnosticRevoked=true;}catch{appDiagnosticRevoked=true;}
+    try{if(diagnosticOwner&&!diagnosticRef(owner,diagnosticOwner,ownerFns,diagnosticOwnerSummary))ownerDiagnosticRevoked=true;}catch{ownerDiagnosticRevoked=true;}
+    return projectContactDiagnostic({...contactFailureDiagnostic,owner:ownerDiagnosticRevoked?null:contactFailureDiagnostic.owner,application:appDiagnosticRevoked?null:contactFailureDiagnostic.application});
+  };
+  const fail=value=>{if(contact)value=value.replace('PRIVACY_SESSION_SETUP_','PRIVACY_CONTACT_SETUP_').replace('PRIVACY_SESSION_ENTRY_','PRIVACY_CONTACT_ENTRY_');if(code==='OK'){code=value;failureStage=stage;if(contact)try{retainContactDiagnostic();}catch{contactFailureDiagnostic=null;}}originalsVerified=false;};
   const sameRefs=()=>method(cfg.originals,'healthy')===health&&method(cfg.originals,'startBuilder')===builder
     &&Object.keys(wireFns).every(k=>method(cfg.wire,k)===wireFns[k])&&Object.keys(receiverFns).every(k=>method(cfg.receiver,k)===receiverFns[k]);
   const admitted=()=>{try{if(code==='OK'&&cfg.admitEntry()===true){const now=dep.now();if(Number.isFinite(now)&&now<deadline&&sameRefs()&&code==='OK')return true;}}catch{}
@@ -59,7 +72,7 @@ function open(options,dep,contact=false){
   const step=async action=>{await gate();need(active());const value=await action();await gate();return value;}; // Always await original work through STOP.
   const retain=(value,keys)=>{const methods=Object.create(null);let valid=true;for(const k of keys)try{methods[k]=method(value,k);}catch{valid=false;}return {methods:Object.freeze(methods),valid};};
   const appState=()=>data(call(app,appFns,'summary'));
-  const ownerState=()=>{try{return projectSessionOwnerDiagnostic(call(owner,ownerFns,'summary'));}catch{return null;}};
+  const ownerState=()=>{try{const s=projectSessionOwnerDiagnostic(call(owner,ownerFns,'summary'));if(contact)lastOwnerDiagnostic=s;return s;}catch{if(contact)lastOwnerDiagnostic=null;return null;}};
   const channelState=()=>{const c=data(call(channel,channelFns,'summary'));if(c.source!==null)c.source=data(c.source,['schema','ended','failed','queuedCount','bufferedBytes','pendingRead']);return c;};
   const watchState=()=>{need(watchValid&&watchFns?.summary);const w=data(call(watcher,watchFns,'summary'));
     need(w.sealed===true&&w.pending===false&&w.scheduled===false&&w.stopObserved===false&&w.readFailed===false);return w;};
@@ -79,7 +92,7 @@ function open(options,dep,contact=false){
       c3:'INCOMPLETE',passed:false,controlPassed:false,privacyVerified:false,sequenceObserved:observed,[contact?'contactSequenceObserved':'sessionSequenceObserved']:observed,
       captureComplete:observed&&o.captureComplete,originalsVerified:observed,fdClosed:false,standbyProbes:standby,indexProbeObserved,counts:o?.counts??null,helperJavaHttp:null,
       appJoined,browserJoined,channelJoined,closed,appCreating,channelCreating,ownerCreating,channelEof:c?.peerEnded===true,channelFinished:c?.writeFinished===true,
-      ...(code!=='OK'&&!contact?{sessionDiagnostic:projectSessionDiagnostic({schema:1,stage:failureStage,owner:o})}:{})};
+      ...(code!=='OK'&&!contact?{sessionDiagnostic:projectSessionDiagnostic({schema:1,stage:failureStage,owner:o})}:code!=='OK'&&contact?{contactDiagnostic:contactDiagnostic()}:{})};
     // Positive setup is deliberately NOT a valid END until entry supplies its own physical FD closure.
     return observed?Object.freeze(result):privacySessionEnd(result);
   };
@@ -112,6 +125,7 @@ function open(options,dep,contact=false){
       admitApi:async value=>!!apiOrigin&&value===apiOrigin&&await gate()});
     if(types.isPromise(app)){const pending=app;app=undefined;app=await pending;}
     const a=retain(app,['close','awaitClosed','summary','origin','build']);appFns=a.methods;need(a.valid);appCreating=false;
+    if(contact){diagnosticApp=app;diagnosticAppSummary=appFns.summary;}
     stage='APP_READY';await step(()=>own(app,'ready'));const origin=call(app,appFns,'origin');stage='STANDBY';await step(()=>dep.probe(origin,probes));standby=1;
     stage='BOOTSTRAP_SEND';await step(async()=>{
       const frame=privacySessionBootstrap({schema:1,...expected,caseId:contact?'CONTACT':'SESSION',stage:contact?'CONTACT':'USER_SESSION',nonce,origin,deadlineEpoch:cfg.deadlineEpoch},{...expected,deadlineEpoch:cfg.deadlineEpoch});
@@ -135,6 +149,7 @@ function open(options,dep,contact=false){
       actorDir:path.join(call(proof,p.methods,'actorParent'),'actor-'+cfg.actorId),browserConfig:cfg.browserConfig,stopGate:ownerAdmission});
     if(types.isPromise(owner)){const pending=owner;owner=undefined;owner=await pending;}
     const o=retain(owner,['close','awaitClosed','summary','checkOriginals','sourceObservation']);ownerFns=o.methods;need(o.valid);ownerCreating=false;
+    if(contact){diagnosticOwner=owner;diagnosticOwnerSummary=ownerFns.summary;}
     stage='OWNER_READY';await step(()=>own(owner,'ready'));stage='OWNER_JOIN';await step(()=>call(owner,ownerFns,'awaitClosed'));browserJoined=true;
     stage='OWNER_CHECK';const observed=ownerState();need(preliminary(observed)&&!observed.sequenceObserved&&!observed.captureComplete&&!observed.originalsVerified);
     stage='APP_CLOSE';await gate();await call(app,appFns,'close');await call(app,appFns,'awaitClosed');await gate();const a=appState();need(a.closed===true&&a.code==='OK');appJoined=true;
