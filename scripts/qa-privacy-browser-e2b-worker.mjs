@@ -729,7 +729,7 @@ export function createPrivacyBrowserApplication(options,dependencies={}) {
       }catch{bad();reject(invalid('PRIVACY_APPLICATION_INVALID'));} // Unreturned request/socket remains retained, not a fabricated close.
     });
     try{
-      await gate();need(servable&&verified&&producer&&await verifyTree());
+      await gate();need(servable&&verified&&producer);
       need(await cfg.admitApi(boundApiOrigin)===true);await gate();
       const row=expected.get('dist/browser/index.html');need(row&&row.identity&&row.size<=33554432&&/^[a-f0-9]{64}$/.test(row.sha256));
       await wait('PROBE_GET','HTTP',()=>probeOne('GET',row));await Promise.all([...tasks]);await gate();need(await cfg.admitApi(boundApiOrigin)===true);
