@@ -9,7 +9,7 @@ import { openPrivacyContactChannel } from './qa-privacy-browser-e2b-worker.mjs';
 import { openPreparedPrivacyBrowserContactOwner } from './qa-privacy-browser-contact-owner.mjs';
 import { openPreparedPrivacyBrowserSessionOwner } from './qa-privacy-browser-session-owner.mjs';
 import { privacySessionBootstrap as sessionBootstrap,privacySessionPeer as sessionPeer,privacySessionEnd as sessionEnd,projectSessionOwnerDiagnostic as sessionOwnerDiagnostic,projectSessionDiagnostic as sessionDiagnostic,privacySessionSetupSource as sessionSetupSource } from './qa-privacy-session-contract.mjs';
-import { privacyContactBootstrap,privacyContactPeer,privacyContactEnd,projectContactOwnerDiagnostic,privacyContactSetupSource,projectContactDiagnostic } from './qa-privacy-browser-contact-contract.mjs';
+import { privacyContactBootstrap,privacyContactPeer,privacyContactEnd,projectContactOwnerDiagnostic,privacyContactSetupSource,projectContactDiagnostic,privacyContactBudgetMs } from './qa-privacy-browser-contact-contract.mjs';
 const failure=()=>new Error('PRIVACY_SESSION_SETUP_REJECTED'),need=ok=>{if(!ok)throw failure();};
 function data(value,keys){need(value&&typeof value==='object'&&!types.isProxy(value)&&[Object.prototype,null].includes(Object.getPrototypeOf(value)));
   const names=Reflect.ownKeys(value);need(names.length<=64&&names.every(k=>typeof k==='string')&&(!keys||names.length===keys.length&&names.every(k=>keys.includes(k))));
@@ -36,7 +36,7 @@ function open(options,dep,contact=false){
   const wireFns=Object.freeze(Object.fromEntries(['send','next','healthy'].map(k=>[k,method(cfg.wire,k)])));
   const receiverFns=Object.freeze(Object.fromEntries(['bootstrapAllowed','stopped'].map(k=>[k,method(cfg.receiver,k)])));
   data(cfg.browserConfig,['executable','executableSha256','env']);
-  const start=dep.now(),remaining=cfg.deadlineEpoch-dep.epoch();need(Number.isFinite(start)&&remaining>0&&remaining<=600000);
+  const start=dep.now(),remaining=cfg.deadlineEpoch-dep.epoch();need(Number.isFinite(start)&&remaining>0&&remaining<=(contact?privacyContactBudgetMs:600000));
   const deadline=start+remaining,nonce=randomBytes(32).toString('base64url'),probes=new Set(),unknown=new Promise(()=>{}),requested=new WeakSet();
   const expected=Object.freeze({run:cfg.runId,operation:cfg.operation,nodeResource:cfg.nodeResource,jvmResource:cfg.jvmResource});
   let app,channel,owner,session,appFns,channelFns,ownerFns,watcher,watchFns,watchWork,incomingPeer,apiOrigin;

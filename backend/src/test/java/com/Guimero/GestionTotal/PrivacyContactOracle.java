@@ -110,7 +110,7 @@ final class PrivacyContactOracle {
     }
     /** Fixed future profile factory; DATA/URL/UUID from a frame cannot select a fixture or SQL source. */
     static Bundle forFixture(BusinessAcceptanceFixture f,Binding binding,String origin,long deadline){try{
-        require(f!=null&&binding!=null);var owner=f.owner;DataActivity active=()->{f.active();long left=deadline-System.nanoTime();require(left>0&&left<=600_000_000_000L&&owner==BusinessFixtureSession.current()&&f.owner==owner
+        require(f!=null&&binding!=null);var owner=f.owner;DataActivity active=()->{f.active();long left=deadline-System.nanoTime();require(left>0&&left<=PrivacyContactBootstrap.BUDGET_NANOS&&owner==BusinessFixtureSession.current()&&f.owner==owner
                 &&binding.run().equals(owner.ids.run())&&binding.operation().equals(owner.ids.operation().toString())&&binding.resource().equals(owner.ids.resource().toString())&&f.privacyFrontendMatches(origin));};active.check();
         var admin=f.admin();active.check();var user=f.account();f.request("POST","/auth/register",f.registration(user),null,201);active.check();String verification=f.confirmation(user);active.check();
         f.request("POST","/auth/verify-email",Map.of("token",verification),null,200);active.check();f.noPendingMail();
