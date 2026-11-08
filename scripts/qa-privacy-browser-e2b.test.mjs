@@ -2488,3 +2488,61 @@ test('application CLOSE_VERIFY reports original pending receipt leaf not a synth
     }finally{release.resolve();await complete;}
   });
 });
+
+// Tiny owned filesystem fixture only: unlike withApplicationFixture, starts NO server, Worker, app or SDK.
+async function qa323TreeFixture(action){
+  const base=path.join(root,'reports/qa323-application-build-cost-20261108/scratch');await mkdir(base,{recursive:true});const directory=path.join(base,randomUUID());await mkdir(directory);const identity=await lstat(directory);
+  try{for(let i=0;i<20;i++)await writeFile(path.join(directory,`f${String(i).padStart(2,'0')}.bin`),'qa323-small-'+i,{flag:'wx'});await action({directory,handles:new Set()});}
+  finally{const current=await lstat(directory);assert.equal(current.dev,identity.dev);assert.equal(current.ino,identity.ino);assert.equal(current.isSymbolicLink(),false);await rm(directory,{recursive:true,force:false});}
+}
+test('QA323 one slow original file metadata admission no longer serializes the free Tree16 lanes and fresh physical rows retain DFS order', {timeout:15000},async()=>{
+  await qa323TreeFixture(async({directory,handles})=>{
+    const baseline=await finiteTreeRows(directory),entered=deferred(),release=deferred();let baseStats=0,heads=0,metadataLive=0,metadataMax=0,opens=0,closes=0,fdLive=0,fdMax=0;
+    const head=async action=>{const first=++heads===1;metadataMax=Math.max(metadataMax,++metadataLive);try{if(first){entered.resolve();await release.promise;}return await action();}finally{metadataLive--;}};
+    const trace={async wait(op,action){if(op==='STAT'&&++baseStats===3)return head(action);return action();},fork(){let first=true;return {async wait(op,action){const atHead=first;first=false;return atHead&&op==='STAT'?head(action):action();},read(){},file(){first=true;}};}};
+    const native=[],io={lstat,allocate:size=>{assert.ok(size<=65536);return Buffer.allocUnsafe(size);},async open(...args){const fd=await open(...args);native.push(fd);opens++;fdMax=Math.max(fdMax,++fdLive);return {stat:opts=>fd.stat(opts),read:(...values)=>fd.read(...values),async close(){await fd.close();closes++;fdLive--;}};}};
+    const work=__privacyApplicationTree(directory,handles,false,100000,2147483648,baseline.files,io,trace);void work.catch(()=>{});let issuedBeforeRelease;
+    try{await entered.promise;await tickForApplication();issuedBeforeRelease=heads;release.resolve();const tree=await work;
+      assert.deepEqual([...tree.files].map(([name,row])=>[name,{size:row.size,sha256:row.sha256}]),[...baseline.files]);assert.deepEqual([...tree.dirs],[...baseline.dirs]);assert.deepEqual([...tree.dirIds],[...baseline.dirIds]);assert.equal(tree.bytes,baseline.bytes);assert.equal(tree.entries,baseline.entries);
+      assert.ok(metadataMax<=16&&fdMax<=16);assert.equal(opens,20);assert.equal(closes,20);assert.equal(fdLive,0);assert.equal(handles.size,0);for(const fd of native)await applicationFdClosed(fd);
+      if(issuedBeforeRelease<=1)throw new Error('QA323_SERIAL_FILE_STAT_HEAD_OF_LINE');
+      assert.equal(heads,20); // Every original native file admission remains; no metadata is cached or skipped.
+    }finally{release.resolve();await work.catch(()=>{});for(const fd of native)try{await fd.stat();await fd.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});
+test('QA323 metadata lanes retain global quota fresh reads type rejection cancellation and every original late or unknown FD close', {timeout:15000},async()=>{
+  await qa323TreeFixture(async({directory,handles})=>{
+    for(const [entries,bytes,expected]of [[0,2147483648,undefined],[100000,0,undefined],[100000,2147483648,new Map()]]){let opens=0,allocations=0;const io={lstat,allocate:size=>{allocations++;return Buffer.allocUnsafe(size);},async open(...args){opens++;return open(...args);}};
+      await assert.rejects(__privacyApplicationTree(directory,handles,false,entries,bytes,expected,io),e=>fixed(e,'PRIVACY_APPLICATION_INVALID'));assert.equal(opens,0);assert.equal(allocations,0);assert.equal(handles.size,0);}
+    const baseline=await finiteTreeRows(directory),one=[...baseline.files][0][1].size;let allocations=0,opens=0;const io={lstat,allocate:size=>{allocations++;return Buffer.allocUnsafe(size);},async open(...args){opens++;return open(...args);}};
+    await assert.rejects(__privacyApplicationTree(directory,handles,false,100000,one,undefined,io),e=>fixed(e,'PRIVACY_APPLICATION_INVALID'));assert.ok(opens<=1&&allocations<=1);assert.equal(handles.size,0);
+    let reads=0,closed=0;const freshIo={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(...args){const fd=await open(...args);return {stat:opts=>fd.stat(opts),read(...args){reads++;return fd.read(...args);},async close(){closed++;await fd.close();}};}};
+    const first=await __privacyApplicationTree(directory,handles,false,100000,2147483648,undefined,freshIo),name=[...first.files.keys()][0];await writeFile(path.join(directory,name),Buffer.alloc(first.files.get(name).size,120));
+    const second=await __privacyApplicationTree(directory,handles,false,first.entries,first.bytes,first.files,freshIo);assert.notEqual(second.files.get(name).sha256,first.files.get(name).sha256);assert.equal(reads,40);assert.equal(closed,40);assert.equal(handles.size,0);
+    await mkdir(path.join(directory,'src'));await writeFile(path.join(directory,'src/main.ts'),'input');await mkdir(path.join(directory,'node_modules/pkg'),{recursive:true});await writeFile(path.join(directory,'node_modules/pkg/index.js'),'dependency');
+    const primary=await __privacyApplicationTree(directory,handles,true);assert.deepEqual([...primary.files.keys()].sort(),['node_modules/pkg/index.js','src/main.ts']);assert.equal(handles.size,0); // No dependency omission/cache shortcut.
+  });
+  for(const at of ['observe','read'])await qa323TreeFixture(async({directory,handles})=>{const target=path.join(directory,'f00.bin'),race=applicationFileRace(target,{at});
+    await assert.rejects(__privacyApplicationTree(directory,handles,false,100000,2147483648,undefined,race.io),e=>fixed(e,'PRIVACY_APPLICATION_INVALID'));assert.ok(race.state.changed&&race.state.sameInode&&race.state.physicalClosed);assert.equal(race.state.closes,1);assert.equal(race.state.allocations,at==='read'?1:0);assert.equal(handles.size,0);await applicationFdClosed(race.state.handle);
+  });
+  for(const fault of ['stale-type','reparse'])await qa323TreeFixture(async({directory,handles})=>{
+    if(fault==='reparse'){const target=path.join(directory,'target');await mkdir(target);await symlink(target,path.join(directory,'linked'),'junction');}
+    let changed=false;const trace={async wait(op,action){const result=await action();if(fault==='stale-type'&&op==='TREE'&&!changed){changed=true;const file=path.join(directory,'f00.bin');await rm(file);await mkdir(file);}return result;}};
+    await assert.rejects(__privacyApplicationTree(directory,handles,false,100000,2147483648,undefined,undefined,trace),e=>fixed(e,'PRIVACY_APPLICATION_INVALID'));assert.equal(handles.size,0);
+  });
+  await qa323TreeFixture(async({directory,handles})=>{const entered=deferred(),release=deferred();let heads=0,active=true,opens=0;
+    const trace={wait:(_op,action)=>action(),fork(){let first=true;return {async wait(op,action){const head=first&&op==='STAT';first=false;if(head){if(++heads===16)entered.resolve();await release.promise;}return action();},read(){},file(){}};}};
+    const io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(...args){opens++;return open(...args);}},work=__privacyApplicationTree(directory,handles,false,100000,2147483648,undefined,io,trace,()=>active);void work.catch(()=>{});
+    try{await entered.promise;assert.equal(heads,16);assert.equal(opens,0);active=false;release.resolve();await assert.rejects(work,e=>fixed(e,'PRIVACY_APPLICATION_INVALID'));assert.equal(opens,0);assert.equal(handles.size,0);}finally{active=false;release.resolve();await work.catch(()=>{});}
+  });
+  for(const fault of ['late-close','unknown-close'])await qa323TreeFixture(async({directory,handles})=>{
+    const readGate=deferred(),allReads=deferred(),closeGate=deferred(),firstClose=deferred(),othersClosed=deferred(),native=[],wrappers=[];let reads=0,opens=0,closes=0,physicalClosed=0,active=true,settled=false;
+    const original=new Error('QA323_CLOSE_UNCONFIRMED'),io={lstat,allocate:size=>Buffer.allocUnsafe(size),async open(...args){const index=opens++,fd=await open(...args);native[index]=fd;return wrappers[index]={stat:opts=>fd.stat(opts),async read(...args){if(++reads===16)allReads.resolve();await readGate.promise;return fd.read(...args);},async close(){closes++;if(index===0){firstClose.resolve();if(fault==='unknown-close')throw original;await closeGate.promise;}await fd.close();if(++physicalClosed===15)othersClosed.resolve();}};}};
+    const work=__privacyApplicationTree(directory,handles,false,100000,2147483648,undefined,io,undefined,()=>active);void work.then(()=>{settled=true;},()=>{settled=true;});
+    try{await allReads.promise;assert.equal(opens,16);const otherSlots=[...handles].filter(slot=>slot.handle!==wrappers[0]);assert.equal(otherSlots.length,15);active=false;readGate.resolve();await firstClose.promise;await othersClosed.promise;await Promise.all(otherSlots.map(slot=>slot.done));
+      if(fault==='late-close'){assert.equal(settled,false);assert.equal(handles.size,1);closeGate.resolve();await assert.rejects(work,e=>fixed(e,'PRIVACY_APPLICATION_INVALID'));assert.equal(handles.size,0);}
+      else{await assert.rejects(work);assert.equal(handles.size,1);const slot=[...handles][0];let joined=false;void slot.done.then(()=>{joined=true;});await native[0].close();await applicationFdClosed(native[0]);await tickForApplication();assert.ok(handles.has(slot)&&!slot.closed&&!joined,'QA323_EXTERNAL_CLOSE_NOT_ADOPTED');}
+      assert.equal(opens,16);assert.equal(closes,16);for(const fd of native)await applicationFdClosed(fd);
+    }finally{active=false;readGate.resolve();closeGate.resolve();await work.catch(()=>{});for(const fd of native)try{await fd.stat();await fd.close();}catch(error){if(error.code!=='EBADF')throw error;}}
+  });
+});

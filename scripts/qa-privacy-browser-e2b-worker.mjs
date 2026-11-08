@@ -484,16 +484,22 @@ async function applicationTree(directory,handles,primary=false,entryLimit=100000
       if(++entries>entryLimit)throw invalid('PRIVACY_APPLICATION_INVALID');
       const name=relative?relative+'/'+entry.name:entry.name,alias=name.toLowerCase();if(aliases.has(alias))throw invalid('PRIVACY_APPLICATION_INVALID');aliases.add(alias);
       if(primary&&!relative&&!applicationInputs.includes(entry.name))continue;
-      const file=path.join(folder,entry.name),stat=await meta('STAT',()=>lstat(file,{bigint:true}));
-      if(stat.isSymbolicLink())throw invalid('PRIVACY_APPLICATION_INVALID');
-      if(stat.isDirectory()){dirs.add(name);await walk(file,name,depth+1);}else{
-         const wanted=expectedFiles?.get(name);if(expectedFiles&&!wanted)throw invalid('PRIVACY_APPLICATION_INVALID');
-         regular(stat);const size=Number(stat.size),remaining=byteLimit-bytes;
-         if(!Number.isSafeInteger(size)||size<0||!Number.isSafeInteger(remaining)||remaining<0||stat.size>BigInt(remaining))throw invalid('PRIVACY_APPLICATION_INVALID');
-         bytes+=size; // Authentic native observed bytes reserved atomically ONCE, before file IO/admission/allocation.
-         const lane=await available();check();files.set(name,undefined); // DFS insertion order, never completion order.
-         lane.work=(async()=>{try{const row=await applicationFile(file,handles,{remaining:size,maxSize:wanted?.size??2147483648,expectedSize:wanted?.size??size,observed:stat},io,lane.fileTrace);
-           check();files.set(name,row);}catch(error){stop(error,lane.scope);}finally{lane.work=null;const notify=wake;wake=undefined;notify?.();}})();
+       const file=path.join(folder,entry.name);
+       if(entry.isDirectory()){
+         const stat=await meta('STAT',()=>lstat(file,{bigint:true}));
+         if(stat.isSymbolicLink()||!stat.isDirectory())throw invalid('PRIVACY_APPLICATION_INVALID');
+         dirs.add(name);await walk(file,name,depth+1);
+       }else{
+          const wanted=expectedFiles?.get(name);if(expectedFiles&&!wanted)throw invalid('PRIVACY_APPLICATION_INVALID');
+          const lane=await available();check();files.set(name,undefined); // DFS insertion order, never completion order.
+          lane.work=(async()=>{try{
+            // The SAME 16 lanes own metadata admission too: one slow file stat cannot serialize free siblings.
+            // Dirent selects a lane, never grants type/identity/quota; the fresh native stat remains mandatory.
+            const stat=regular(await step(lane.scope,'STAT',()=>lstat(file,{bigint:true}))),size=Number(stat.size),remaining=byteLimit-bytes;
+            if(!Number.isSafeInteger(size)||size<0||!Number.isSafeInteger(remaining)||remaining<0||stat.size>BigInt(remaining))throw invalid('PRIVACY_APPLICATION_INVALID');
+            bytes+=size; // One synchronous reservation against the traversal total, BEFORE file opener/allocation/read.
+            const row=await applicationFile(file,handles,{remaining:size,maxSize:wanted?.size??2147483648,expectedSize:wanted?.size??size,observed:stat},io,lane.fileTrace);
+            check();files.set(name,row);}catch(error){stop(error,lane.scope);}finally{lane.work=null;const notify=wake;wake=undefined;notify?.();}})();
        }
      }
    };
