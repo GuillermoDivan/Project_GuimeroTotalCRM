@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { frontend, cache, owned, shaFile, hash, exists } from './qa-runtime.mjs';
 
 // Frontend only: one global pool (including directory jobs), not one pool per directory.
-// Four jobs limit simultaneous handles/buffers; this is not a total RSS guarantee.
+// Sixteen jobs limit handles/read buffers (<=16 x 64KiB); this is not a total RSS guarantee.
 export function frontendInstallationDigest(directory, { io = { owned, readdir, open } } = {}) {
   const ignore = new Set(['.bin', '.cache', '.vite']);
   const tree = { directory, children: [] };
@@ -68,7 +68,7 @@ export function frontendInstallationDigest(directory, { io = { owned, readdir, o
       }
     }
     function pump() {
-      while (!failed && active < 4 && next < queue.length) {
+      while (!failed && active < 16 && next < queue.length) {
         const job = queue[next]; queue[next++] = null; active++;
         void run(job); // run observes every failure and drains all admitted jobs before settlement.
       }

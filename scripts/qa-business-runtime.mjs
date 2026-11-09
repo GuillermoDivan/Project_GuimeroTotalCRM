@@ -23,7 +23,7 @@ import { retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 import { projectPublicFailureEvidence } from './qa-privacy-public-failure.mjs';
 import { privacyAdminEnd, privacyAdminBootstrap } from './qa-privacy-admin-contract.mjs';
 import { privacySessionBootstrap, privacySessionPeer, privacySessionEnd,privacySessionSource } from './qa-privacy-session-contract.mjs';
-import { privacyContactBootstrap,privacyContactPeer,privacyContactEnd,privacyContactSource } from './qa-privacy-browser-contact-contract.mjs';
+import { privacyContactBootstrap,privacyContactPeer,privacyContactEnd,privacyContactSource,privacyContactBudgetMs } from './qa-privacy-browser-contact-contract.mjs';
 
 // Source-fixed SESSION programmatic route only; never a CLI/profile/JSON-selected Native entry.
 const sessionLaunchProofs=new WeakMap(),sessionArgumentOwners=new WeakSet(),sessionRetainedSources=new Set(); // Production only.
@@ -31,7 +31,7 @@ const fakeSessionArgumentOwners=new WeakSet(),fakeSessionRetainedSources=new Set
 const nativeSessionContexts=new WeakSet(),nativeSessionPendingContexts=new Set(); // Only the fixed physical producer can register here.
 const sessionResultObservations=new WeakMap(); // Production result identity only; never populated by FAKE constructors.
 const contactRecords=new WeakSet(),contactContexts=new WeakSet(),contactLedgers=new WeakSet(),contactFailureObservations=new WeakMap(),contactAttemptObservations=new WeakMap();
-const contactSelector='privacy-browser-contact',contactSelection=Object.freeze({ids:Object.freeze(['PF06']),deadlineMs:600000,cancellation:false});
+const contactSelector='privacy-browser-contact',contactSelection=Object.freeze({ids:Object.freeze(['PF06']),deadlineMs:privacyContactBudgetMs,cancellation:false});
 const contactRoot=r=>!!r&&contactRecords.has(r),rootSelector=r=>contactRoot(r)?contactSelector:sessionSelector;
 const rootScope=r=>contactRoot(r)?'OWNED_CONTACT_PARTIAL':'OWNED_USER_SESSION_PARTIAL',rootSequence=r=>contactRoot(r)?'contactSequenceObserved':'sessionSequenceObserved',rootSources=r=>contactRoot(r)?'contactSourcesVerified':'sessionSourcesVerified';
 const rootEnd=r=>contactRoot(r)?privacyContactEnd:privacySessionEnd,rootSource=r=>contactRoot(r)?privacyContactSource:privacySessionSource;
@@ -314,8 +314,9 @@ function fakeSessionSource(javaHome,d,context,failureLedger=context?.failureLedg
 async function sessionSourceBranch(javaHome,dependencies,prepare,retainedSources,context,failureLedger=context?.failureLedger,contact=false){
   sessionNeed(typeof javaHome==='string'&&path.isAbsolute(javaHome)&&Object.values(dependencies).every(f=>typeof f==='function'&&!types.isProxy(f)));
   await dependencies.validate(javaHome); // Context/input verification before the Root budget and directory/FD/argfile creators.
-  const epoch=dependencies.epoch(),now=dependencies.now();sessionNeed(Number.isSafeInteger(epoch)&&epoch>0&&epoch<=Number.MAX_SAFE_INTEGER-600000&&Number.isFinite(now));
-  const run=context?context.run:new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),r={dependencies,javaHome,run,operation:context?context.operation:randomUUID(),startedAt:epoch,deadlineEpoch:epoch+600000,monotonicEnd:now+600000,lastNow:now,
+  const budget=contact?privacyContactBudgetMs:sessionSelection.deadlineMs;
+  const epoch=dependencies.epoch(),now=dependencies.now();sessionNeed(Number.isSafeInteger(epoch)&&epoch>0&&epoch<=Number.MAX_SAFE_INTEGER-budget&&Number.isFinite(now));
+  const run=context?context.run:new Date().toISOString().replace(/\D/g,'')+'-'+randomUUID(),r={dependencies,javaHome,run,operation:context?context.operation:randomUUID(),startedAt:epoch,deadlineEpoch:epoch+budget,monotonicEnd:now+budget,lastNow:now,
     directory:path.join(root,'reports','privacy-browser',run),invalid:false,closing:false,preparePending:false,argumentPending:false,failureLedger};
   if(contact)contactRecords.add(r);
   if(failureLedger)failureLedger.record=r;

@@ -7,7 +7,7 @@ import { root,owned,frontend,cache } from './qa-runtime.mjs';
 import { openControlReceiver,requireProcessEffectsActive } from './qa-process-effects.mjs';
 import { privateMessages } from './qa-business-browser-child.mjs';
 import { privacySessionEnd as sessionEnd,privacySessionSource as sessionSource } from './qa-privacy-session-contract.mjs';
-import { privacyContactEnd,privacyContactSource } from './qa-privacy-browser-contact-contract.mjs';
+import { privacyContactEnd,privacyContactSource,privacyContactBudgetMs } from './qa-privacy-browser-contact-contract.mjs';
 import { createPrivacyBrowserOriginals,retainPrivacyBrowserLifetime } from './qa-privacy-browser-child.mjs';
 import { readPrivacyBrowserControlReceipt } from './qa-privacy-browser.mjs';
 import { browserReceipt } from './qa-frontend.mjs';
@@ -82,7 +82,7 @@ async function run(runtime,dep,contact=false){
     cfg=data(await initial,['schema','run','operation','nodeResource','jvmResource','caseId','stage','deadlineEpoch','receiptSha256','actorId']);active();
     need(cfg.schema===1&&cfg.run===runtime.env.CRM_QA_RUN_ID&&cfg.operation===runtime.env.CRM_QA_BUSINESS_OPERATION&&cfg.nodeResource===runtime.env.CRM_QA_CONTROL_RESOURCE
       &&uuid(cfg.jvmResource)&&cfg.jvmResource!==cfg.nodeResource&&cfg.caseId===(contact?'CONTACT':'SESSION')&&cfg.stage===(contact?'CONTACT':'USER_SESSION')&&uuid(cfg.actorId)&&typeof cfg.receiptSha256==='string'&&/^[a-f0-9]{64}$/.test(cfg.receiptSha256));
-    need(Number.isSafeInteger(cfg.deadlineEpoch));const remaining=cfg.deadlineEpoch-dep.epoch();need(remaining>0&&remaining<=600000);lastNow=dep.now();need(Number.isFinite(lastNow));deadline=lastNow+remaining;
+    need(Number.isSafeInteger(cfg.deadlineEpoch));const remaining=cfg.deadlineEpoch-dep.epoch();need(remaining>0&&remaining<=(contact?privacyContactBudgetMs:600000));lastNow=dep.now();need(Number.isFinite(lastNow));deadline=lastNow+remaining;
     timer=dep.schedule(stop,remaining);await gate();receiptAttempt=true;const prepared=await dep.browser(cfg.receiptSha256);receiptReturned=true;const pinned=data(prepared,['executable','executableSha256']);await gate();
     need(typeof pinned.executable==='string'&&path.isAbsolute(pinned.executable)&&typeof pinned.executableSha256==='string'&&/^[a-f0-9]{64}$/.test(pinned.executableSha256));
     const env={};for(const k of 'PATH Path SystemRoot SYSTEMROOT WINDIR windir SystemDrive ComSpec COMSPEC HOME USERPROFILE APPDATA LOCALAPPDATA LANG LC_ALL PLAYWRIGHT_BROWSERS_PATH'.split(' ')){

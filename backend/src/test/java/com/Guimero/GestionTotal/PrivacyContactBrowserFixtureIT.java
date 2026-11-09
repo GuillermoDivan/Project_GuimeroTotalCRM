@@ -21,12 +21,12 @@ class PrivacyContactBrowserFixtureIT {
     static synchronized void prepare(InputStream original){try{
         require(BusinessFixtureMain.privacyBrowserContact()&&original==System.in&&!attempted&&state==null);attempted=true;
         long preparation=System.nanoTime();var owner=BusinessFixtureSession.current();owner.active(false);String expected=BusinessFixtureMain.privacyContactNodeResource();
-        var node=BusinessBrowserProtocol.readPublic(original,null,false,false,preparation+600_000_000_000L,System::nanoTime);owner.active(false);
+        var node=BusinessBrowserProtocol.readPublic(original,null,false,false,preparation+PrivacyContactBootstrap.BUDGET_NANOS,System::nanoTime);owner.active(false);
         var boot=PrivacyContactBootstrap.parse(node,owner.ids,expected,System.currentTimeMillis(),System.nanoTime(),preparation);
         owner.registry.register(PrivacyCanaries.Kind.PASSWORD,boot.base().nonce());state=new State(boot,owner);contactActive(owner);
     }catch(Exception originalFailure){throw new IllegalStateException(CODE);}}
     static void contactActive(BusinessFixtureSession owner)throws Exception{var s=state;require(BusinessFixtureMain.privacyBrowserContact()&&s!=null&&owner==s.owner&&owner==BusinessFixtureSession.current()
-            &&s.boot.base().nodeResource().equals(BusinessFixtureMain.privacyContactNodeResource()));long left=s.boot.deadlineNanos()-System.nanoTime();require(left>0&&left<=600_000_000_000L);owner.active(false);}
+            &&s.boot.base().nodeResource().equals(BusinessFixtureMain.privacyContactNodeResource()));long left=s.boot.deadlineNanos()-System.nanoTime();require(left>0&&left<=PrivacyContactBootstrap.BUDGET_NANOS);owner.active(false);}
     static void admitPreparedOrigin(String origin)throws Exception{var s=state;require(s!=null&&s.boot.base().origin().equals(origin));contactActive(s.owner);}
     static Map<String,Object> summary(boolean capture,boolean observed,boolean eof,boolean broker,boolean backend,boolean six,int helper){var m=new LinkedHashMap<String,Object>();m.put("schema",1);m.put("scope","OWNED_CONTACT_PARTIAL");m.put("caseId","CONTACT");m.put("stage","CONTACT");m.put("result","INCOMPLETE_PRIVACY");m.put("c3","INCOMPLETE");m.put("passed",false);m.put("controlPassed",false);
         m.put("contactSequenceObserved",capture&&observed&&eof&&broker&&backend&&six&&helper==6);m.put("peerEof",eof);m.put("brokerClosed",broker);m.put("backendClosed",backend);m.put("registrySixKindsObserved",six);m.put("helperHttp",helper);return Collections.unmodifiableMap(m);}

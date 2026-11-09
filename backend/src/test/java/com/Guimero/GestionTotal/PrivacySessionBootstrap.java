@@ -26,13 +26,13 @@ final class PrivacySessionBootstrap {
      * Framing/UTF-8/duplicates/trailing integrity belong to BusinessBrowserProtocol, never JSON reserialization here.
      */
     static Data parse(JsonNode node,BusinessFixtureOutput.Ids ids,String expectedNodeResource,long nowEpoch,long nowNanos,long preparationNanos){
-        return parseNamed(node,ids,expectedNodeResource,nowEpoch,nowNanos,preparationNanos,"SESSION","USER_SESSION");
+        return parseNamed(node,ids,expectedNodeResource,nowEpoch,nowNanos,preparationNanos,"SESSION","USER_SESSION",BUDGET_NANOS);
     }
     /** Closed CONTACT entry, never selected by a caller-supplied case/flag and never rewritten as SESSION DATA. */
     static Data parseContact(JsonNode node,BusinessFixtureOutput.Ids ids,String expectedNodeResource,long nowEpoch,long nowNanos,long preparationNanos){
-        return parseNamed(node,ids,expectedNodeResource,nowEpoch,nowNanos,preparationNanos,"CONTACT","CONTACT");
+        return parseNamed(node,ids,expectedNodeResource,nowEpoch,nowNanos,preparationNanos,"CONTACT","CONTACT",PrivacyContactBootstrap.BUDGET_NANOS);
     }
-    private static Data parseNamed(JsonNode node,BusinessFixtureOutput.Ids ids,String expectedNodeResource,long nowEpoch,long nowNanos,long preparationNanos,String caseId,String stage){
+    private static Data parseNamed(JsonNode node,BusinessFixtureOutput.Ids ids,String expectedNodeResource,long nowEpoch,long nowNanos,long preparationNanos,String caseId,String stage,long budgetNanos){
         try{
             require(ids!=null&&expectedNodeResource!=null);BusinessBrowserProtocol.fields(node,FIELDS);
             require(node.path("schema").isIntegralNumber()&&node.path("schema").canConvertToInt()&&node.path("schema").intValue()==1
@@ -48,10 +48,10 @@ final class PrivacySessionBootstrap {
             require(port>=1024&&port<=65535&&port!=8080&&port!=4200&&origin.equals("http://127.0.0.1:"+port));
             var endNode=node.path("deadlineEpoch");require(endNode.isIntegralNumber()&&endNode.canConvertToLong());long end=endNode.longValue();
             require(nowEpoch>=0&&nowEpoch<=MAX_SAFE_INTEGER&&end>nowEpoch&&end<=MAX_SAFE_INTEGER);
-            long epochRemaining=end-nowEpoch;require(epochRemaining<=600_000L);
+            long epochRemaining=end-nowEpoch;require(epochRemaining<=budgetNanos/1_000_000L);
             // Arbitrary signed nanoTime origins and legitimate MAX -> MIN wrap are valid bounded differences.
-            long elapsed=nowNanos-preparationNanos;require(elapsed>=0&&elapsed<BUDGET_NANOS);
-            long remaining=Math.min(epochRemaining*1_000_000L,BUDGET_NANOS-elapsed);require(remaining>0);
+            long elapsed=nowNanos-preparationNanos;require(elapsed>=0&&elapsed<budgetNanos);
+            long remaining=Math.min(epochRemaining*1_000_000L,budgetNanos-elapsed);require(remaining>0);
             long deadline=nowNanos+remaining;require(deadline-nowNanos==remaining);
             return new Data(new Base(run,operation,nodeId,jvmId,nonce,origin),end,deadline);
         }catch(Exception failure){throw new IllegalStateException(CODE);}

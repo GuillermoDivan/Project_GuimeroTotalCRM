@@ -29,7 +29,7 @@ final class PrivacyContactBridge {
     }catch(Exception original){throw new IllegalStateException(CODE);}}
     private static void require(boolean value){if(!value)throw new IllegalStateException(CODE);}
     private IllegalStateException rejected(){invalid=true;bundle.oracle.invalidate();return new IllegalStateException(CODE);}
-    private void gate()throws Exception{require(!invalid&&!eof);long left=deadline-clock.getAsLong();require(left>0&&left<=600_000_000_000L);activity.check();require(!invalid&&!eof);}
+    private void gate()throws Exception{require(!invalid&&!eof);long left=deadline-clock.getAsLong();require(left>0&&left<=PrivacyContactBootstrap.BUDGET_NANOS);activity.check();require(!invalid&&!eof);}
     private static void bounded(JsonNode node)throws Exception{require(node!=null&&node.isObject()&&JSON.writeValueAsBytes(node).length<=4096);}
     synchronized Map<String,Object> authenticate(JsonNode node){try{gate();require(!authenticated&&pendingAck==null);bounded(node);binding.authenticate(node,AUTH);authenticated=true;
         var ack=new LinkedHashMap<String,Object>();ack.put("schema",1);ack.put("ok",true);ack.put("caseId","CONTACT");ack.put("source","PUBLIC_ADMIN_USER");ack.put("contact",bundle.contact);ack.put("admin",bundle.admin);ack.put("user",bundle.user);ack.put("verification",bundle.verification);ack.put("apiOrigin",bundle.apiOrigin);
@@ -70,7 +70,7 @@ final class PrivacyContactBridge {
         catch(Exception failure){throw rejected();}}
     void restoreAfterTransportFailure()throws Exception{if(armIntent)bundle.oracle.restoreAndAssertUnchanged().toCompletableFuture().get();}
     static PrivacyContactBridge forFixture(BusinessAcceptanceFixture f,Binding binding,String origin,long deadline){try{
-        var owner=f.owner;Activity active=()->{f.active();long left=deadline-System.nanoTime();require(left>0&&left<=600_000_000_000L&&owner==BusinessFixtureSession.current()&&f.owner==owner
+        var owner=f.owner;Activity active=()->{f.active();long left=deadline-System.nanoTime();require(left>0&&left<=PrivacyContactBootstrap.BUDGET_NANOS&&owner==BusinessFixtureSession.current()&&f.owner==owner
                 &&binding.run().equals(owner.ids.run())&&binding.resource().equals(owner.ids.resource().toString())&&binding.operation().equals(owner.ids.operation().toString())&&f.privacyFrontendMatches(origin));};
         active.check();var bundle=PrivacyContactOracle.forFixture(f,binding,origin,deadline);active.check();return new PrivacyContactBridge(binding,owner.registry,bundle,active,System::nanoTime,deadline);
     }catch(Exception original){throw new IllegalStateException(CODE);}}

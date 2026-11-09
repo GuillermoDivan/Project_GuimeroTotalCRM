@@ -10,7 +10,7 @@ import { DirectResources,openControlReceiver,requireProcessEffectsActive } from 
 import { privateMessages } from './qa-business-browser-child.mjs';
 import { __privacySessionChildSource,__privacyContactChildSource } from './qa-business-runtime.mjs';
 import { privacySessionEnd as sessionEnd,privacySessionSource as sessionSource } from './qa-privacy-session-contract.mjs';
-import { privacyContactEnd,privacyContactSource } from './qa-privacy-browser-contact-contract.mjs';
+import { privacyContactEnd,privacyContactSource,privacyContactBudgetMs } from './qa-privacy-browser-contact-contract.mjs';
 import { OriginalOutputCapture,owned,root,frontend,cache,shaFile } from './qa-runtime.mjs';
 import { readPrivacyBrowserControlReceipt } from './qa-privacy-browser.mjs';
 import { browserReceipt } from './qa-frontend.mjs';
@@ -52,7 +52,7 @@ function start(options,dep,lookup,contact=false){
   need(cfg.env&&typeof cfg.env==='object'&&!types.isProxy(cfg.env)&&[Object.prototype,null].includes(Object.getPrototypeOf(cfg.env)));const env=Object.create(null);
   for(const key of ['PATH','Path','SystemRoot','WINDIR','COMSPEC','PATHEXT','HOME','USERPROFILE','APPDATA','LOCALAPPDATA','LANG']){const d=Object.getOwnPropertyDescriptor(cfg.env,key);if(d){need('value'in d&&typeof d.value==='string');env[key]=d.value;}}
   env.CRM_QA_RUN_ID=cfg.run;env.CRM_QA_BUSINESS_OPERATION=cfg.operation;
-  const epoch=dep.epoch(),started=dep.now(),remaining=cfg.deadlineEpoch-epoch;need(Number.isFinite(started)&&Number.isFinite(epoch)&&remaining>0&&remaining<=600000);
+  const epoch=dep.epoch(),started=dep.now(),remaining=cfg.deadlineEpoch-epoch;need(Number.isFinite(started)&&Number.isFinite(epoch)&&remaining>0&&remaining<=(contact?privacyContactBudgetMs:600000));
   need(globalThis.TextDecoder===NativeTextDecoder);const deadline=Math.min(source.monotonicEnd,started+remaining),capture=new OriginalOutputCapture(8388608),capability=source.nodeCapability,nodeBinding=source.nodeBinding,jvmBinding=source.jvmBinding;
   // Retain both original decoders before any gate/creator/stream processing; never rebase them at EOF or lookup.
   const captureOriginal={capture,channels:Object.getOwnPropertyDescriptor(capture,'channels'),states:['stdout','stderr'].map(k=>{const channel=Object.getOwnPropertyDescriptor(capture.channels,k),state=channel.value,decoder=Object.getOwnPropertyDescriptor(state,'decoder');return {channel,state,decoder,ref:decoder.value};})};

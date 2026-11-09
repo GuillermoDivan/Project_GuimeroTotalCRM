@@ -2,6 +2,7 @@
 import { types } from 'node:util';
 import { privacySessionOwnerSource as ownedRegistryData, privacySessionSetupSource as closedSetupData, projectSessionDiagnostic as setupStageData } from './qa-privacy-session-contract.mjs';
 import { projectPrivacyApplicationDiagnostic } from './qa-business-browser-child.mjs';
+export const privacyContactBudgetMs = 1200000; // Source-fixed CONTACT cap, not caller-selected authority or a renewable lease.
 const need = v => { if (!v) throw new Error('PRIVACY_CONTACT_MESSAGE'); };
 function data(v, keys) { need(v && typeof v === 'object' && !types.isProxy(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v))); const names = Reflect.ownKeys(v), out = Object.create(null); need(names.length === keys.length && names.every(k => keys.includes(k))); for (const k of keys) { const d = Object.getOwnPropertyDescriptor(v, k); need(d && 'value' in d); out[k] = d.value; } return out; }
 const uuid = v => typeof v === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(v), integer = (v, n) => Number.isSafeInteger(v) && v >= 0 && v <= n;

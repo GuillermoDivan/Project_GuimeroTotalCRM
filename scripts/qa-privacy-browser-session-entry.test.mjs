@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import { readFile } from 'node:fs/promises';
-import { __runPrivacyBrowserSessionEntry,runPrivacyBrowserSessionEntry } from './qa-privacy-browser-session-entry.mjs';
+import { __runPrivacyBrowserSessionEntry,runPrivacyBrowserSessionEntry,__runPrivacyBrowserContactEntry } from './qa-privacy-browser-session-entry.mjs';
 import { createPrivacyBrowserOriginals } from './qa-privacy-browser-child.mjs';
 import { privateMessages } from './qa-business-browser-child.mjs';
 import { privacySessionEnd,privacySessionSetupSource,privacySessionSource } from './qa-privacy-session-contract.mjs';
@@ -202,5 +202,19 @@ test('SESSION entry F1 source failure during original END write waits callback t
       check(f.runtime.exitCode===1&&result.code!=='OK'&&!result.sequenceObserved&&!result.sessionSequenceObserved&&!result.captureComplete&&!result.originalsVerified,'F1_END_SETTLEMENT_DOES_NOT_CACHE_SOURCE_ACCEPTANCE');
       check(f.end().code==='OK'&&f.lines.filter(l=>l.text.startsWith('CRM_QA_PRIVACY_SESSION_END ')).length===1&&f.originals.healthy()===true,'F1_SINGLE_HISTORICAL_PACKET');safe(result);
     }finally{written?.();}
+  }
+});
+test('QA337 fixed entry CONTACT cap twenty minutes and SESSION ten retain the incoming epoch deadline and never renew timer admission',async()=>{
+  for(const contact of [false,true]){
+    const wait=deferred(),f=fixture({doneWait:wait}),scheduled=[],budget=contact?1200000:600000,spent=120000;
+    f.init={...f.init,deadlineEpoch:1000000+budget,...contact?{caseId:'CONTACT',stage:'CONTACT'}:{}};f.clock(100+spent);f.epoch(1000000+spent);
+    if(contact){delete f.summary.sessionSequenceObserved;Object.assign(f.summary,{scope:'OWNED_CONTACT_PARTIAL',caseId:'CONTACT',stage:'CONTACT',contactSequenceObserved:false,counts:{...f.summary.counts,functional:7,phaseControls:2}});}
+    f.setup.checkOriginals=()=>false;f.dep.schedule=(_fn,ms)=>{scheduled.push(ms);return 7;};const work=contact?__runPrivacyBrowserContactEntry(f.runtime,f.dep):f.start();
+    try{await until(()=>f.events.includes('setup'));assert.equal(f.options.deadlineEpoch,1000000+budget);assert.deepEqual(scheduled,[budget-spent]);assert.equal(f.options.admitEntry(),true);
+      f.clock(100+budget);assert.equal(f.options.admitEntry(),false);f.clock(100+spent);assert.equal(f.options.admitEntry(),false);wait.resolve();await work;check(f.events.includes('FDclose')&&f.events.includes('physical')&&f.runtime.exitCode===1);assert.deepEqual(scheduled,[budget-spent]);
+    }finally{wait.resolve();await work;}
+  }
+  for(const [contact,delta]of [[false,{deadlineEpoch:2200000}],[true,{deadlineEpoch:2200001}],[true,{deadlineEpoch:1000000}],[true,{caseId:'SESSION'}],[true,{profile:'CONTACT'}]]){
+    const f=fixture();f.init={...f.init,...contact?{caseId:'CONTACT',stage:'CONTACT'}:{},...delta};await(contact?__runPrivacyBrowserContactEntry(f.runtime,f.dep):f.start());check(!f.events.includes('receipt')&&!f.events.includes('setup')&&f.runtime.exitCode===1);
   }
 });
