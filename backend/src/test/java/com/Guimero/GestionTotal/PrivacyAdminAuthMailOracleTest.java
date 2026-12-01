@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import java.lang.reflect.Method;
+import org.junit.platform.launcher.LauncherSessionListener;
+
 import java.time.Duration;
 import java.util.*;
 import org.junit.jupiter.api.Test;
@@ -234,9 +237,9 @@ class PrivacyAdminAuthMailOracleTest {
             privateCode=own.equals(PrivacyAdminAuthMailOracle.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(BusinessClock.class.getProtectionDomain().getCodeSource().getLocation());need(privateCode);
             var actual=Arrays.stream(PrivacyAdminAuthMailOracleTest.class.getDeclaredMethods()).filter(method->method.isAnnotationPresent(Test.class))
-                    .map(java.lang.reflect.Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
+                    .map(Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
             var selections=METHODS.stream().map(name->new PrivacyTestLauncher.Selection(name,PrivacyAdminAuthMailOracleTest.class.getName(),name)).toList();
-            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,org.junit.platform.launcher.LauncherSessionListener.class,boolean.class,Map.class);
+            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,LauncherSessionListener.class,boolean.class,Map.class);
             execute.setAccessible(true);outcome=(PrivacyTestLauncher.Outcome)execute.invoke(null,selections,null,false,results);
             identities=results.size()==METHODS.size()&&METHODS.stream().allMatch(results::containsKey);
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}

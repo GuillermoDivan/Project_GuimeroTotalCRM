@@ -1,5 +1,9 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.core.json.JsonWriteFeature;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.OutputStream;
 import java.util.*;
@@ -38,7 +42,7 @@ final class PrivacyAdminAuthMailBridge {
             require(!this.admin.get("email").equals(this.account.get("email")));
             var login=new LinkedHashMap<String,Object>();login.put("email",this.admin.get("email"));login.put("password",this.admin.get("password"));
             // JSON.stringify parity, including lowercase control escapes. Do not mutate the shared protocol mapper.
-            expectedBody=JSON.writer().without(com.fasterxml.jackson.core.json.JsonWriteFeature.WRITE_HEX_UPPER_CASE).writeValueAsString(login);
+            expectedBody=JSON.writer().without(JsonWriteFeature.WRITE_HEX_UPPER_CASE).writeValueAsString(login);
             require(PrivacyCanaries.validValue(expectedBody));
             this.origin=PrivacyBrowserFixtureIT.loopbackOrigin(origin);this.apiOrigin=PrivacyBrowserFixtureIT.loopbackOrigin(apiOrigin);
             require(!this.origin.equals(this.apiOrigin));this.oracle=oracle;this.activity=activity;this.clock=clock;this.deadline=deadline;
@@ -50,7 +54,7 @@ final class PrivacyAdminAuthMailBridge {
         require(values!=null&&values.keySet().equals(fields));var copy=new LinkedHashMap<String,Object>();
         for(String key:fields){require(values.get(key) instanceof String);String value=(String)values.get(key);
             int min=Set.of("email","password").contains(key)?8:3,max=Set.of("email","password").contains(key)?50:20;
-            require(value.length()>=min&&value.length()<=max&&java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(value)
+            require(value.length()>=min&&value.length()<=max&&StandardCharsets.UTF_8.newEncoder().canEncode(value)
                     &&value.indexOf('\r')<0&&value.indexOf('\n')<0&&value.indexOf('\0')<0);copy.put(key,value);}
         require(((String)copy.get("email")).matches("(?U)[^\\s@]+@[^\\s@]+\\.[^\\s@]+"));return Map.copyOf(copy);
     }
@@ -63,7 +67,7 @@ final class PrivacyAdminAuthMailBridge {
         require(node!=null&&node.isObject());
         // Caller still owns strict raw <=4096 framing/duplicate detection. Also bound direct-control nodes before registry effects.
         for(var values=node.elements();values.hasNext();){var value=values.next();if(value.isTextual())
-            require(java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(value.textValue()));}
+            require(StandardCharsets.UTF_8.newEncoder().canEncode(value.textValue()));}
         require(JSON.writeValueAsBytes(node).length<=4096);
     }
     synchronized Map<String,Object> authenticate(JsonNode node){
@@ -121,10 +125,10 @@ final class PrivacyAdminAuthMailBridge {
         try{
             gate();require(!busy&&pendingAck!=null&&ack==pendingAck&&output!=null);busy=admitted=true;
             var guarded=new OutputStream(){
-                private void active() throws java.io.IOException {try{gate();}catch(Exception failure){throw new java.io.IOException(CODE);}}
-                @Override public void write(int value) throws java.io.IOException {active();output.write(value);active();}
-                @Override public void write(byte[] values,int offset,int length) throws java.io.IOException {active();output.write(values,offset,length);active();}
-                @Override public void flush() throws java.io.IOException {active();output.flush();active();}
+                private void active() throws IOException {try{gate();}catch(Exception failure){throw new IOException(CODE);}}
+                @Override public void write(int value) throws IOException {active();output.write(value);active();}
+                @Override public void write(byte[] values,int offset,int length) throws IOException {active();output.write(values,offset,length);active();}
+                @Override public void flush() throws IOException {active();output.flush();active();}
             };
             gate();write(guarded,ack);gate();pendingAck=null;
         }catch(Exception failure){throw rejected();}finally{if(admitted)busy=false;}

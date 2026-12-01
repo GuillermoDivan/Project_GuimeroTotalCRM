@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal.Security.HttpPerimeter;
 
+import java.io.ByteArrayOutputStream;
+
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.Part;
@@ -37,7 +39,7 @@ final class ReplayMultipart implements AutoCloseable {
             while (iterator.hasNext()) {
                 if (partLimit > -1 && parts.size() >= partLimit) throw new FileCountLimitExceededException("Demasiadas partes multipart", partLimit);
                 var item = iterator.next();
-                var bytes = new java.io.ByteArrayOutputStream(Math.min(admittedSize, 8192));
+                var bytes = new ByteArrayOutputStream(Math.min(admittedSize, 8192));
                 try (var stream = item.openStream()) {
                     var block = new byte[8192]; int count;
                     while ((count = stream.read(block)) != -1) {

@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal.Security.RateLimiting;
 
+import java.nio.charset.StandardCharsets;
+
 import com.Guimero.GestionTotal.PrivacyCase;
 import com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -37,7 +39,7 @@ public class RateLimitPrivacyTest {
     @Test void a18FiltersRejectAndFailOpen() throws Exception {
         var properties = new RateLimitProperties(); var service = mock(RateLimitService.class); var routes = new RateLimitRouteResolver();
         var mapper = new ObjectMapper(); var request = new MockHttpServletRequest("POST", "/api/users"); request.setRemoteAddr("127.0.0.1");
-        request.addHeader("Authorization", c.password); request.setContent(c.body.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        request.addHeader("Authorization", c.password); request.setContent(c.body.getBytes(StandardCharsets.UTF_8));
         when(service.modeFor("application")).thenReturn(RateLimitProperties.Mode.ENFORCE); when(service.enter(RateLimitProperties.Mode.ENFORCE)).thenReturn(false);
         var calls = new AtomicInteger(); var pre = new MockHttpServletResponse();
         new RateLimitFilter(properties, service, routes, mapper).doFilter(request, pre, (req, res) -> calls.incrementAndGet());

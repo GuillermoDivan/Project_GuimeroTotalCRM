@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
 import com.Guimero.GestionTotal.Controllers.TaskController;
@@ -61,7 +64,7 @@ class AuthorizationContractIntegrationTest {
 
     private User a, b, admin, unconfirmed, disabled;
     private static final String PASSWORD = "synthetic-password-123";
-    private static final java.util.concurrent.atomic.AtomicInteger PEER = new java.util.concurrent.atomic.AtomicInteger();
+    private static final AtomicInteger PEER = new AtomicInteger();
     private String peer;
     private String identitySuffix;
 
@@ -337,7 +340,7 @@ class AuthorizationContractIntegrationTest {
             assertEquals(page < total ? 1 : 0, response.get("content").size());
             if (page < total) assertTrue(actual.add(response.get("content").get(0).get("id").asText()), "Pages must not repeat records");
         }
-        assertEquals(expected.stream().map(UUID::toString).collect(java.util.stream.Collectors.toSet()), actual);
+        assertEquals(expected.stream().map(UUID::toString).collect(Collectors.toSet()), actual);
     }
 
     private User account(String username, RoleEnum role, boolean enabled, boolean confirmed) {

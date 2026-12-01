@@ -1,5 +1,9 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.core.json.JsonWriteFeature;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.OutputStream;
 import java.util.*;
@@ -40,7 +44,7 @@ final class PrivacySessionBridge {
             input(invalidPassword,50);require(!invalidPassword.equals(copy.get("password")));this.invalidPassword=invalidPassword;
             require(verification!=null&&verification.matches("[A-Za-z0-9_-]{32,256}"));this.verification=verification;
             var body=new LinkedHashMap<String,Object>();body.put("email",copy.get("email"));body.put("password",invalidPassword);
-            expectedBody=JSON.writer().without(com.fasterxml.jackson.core.json.JsonWriteFeature.WRITE_HEX_UPPER_CASE).writeValueAsString(body);
+            expectedBody=JSON.writer().without(JsonWriteFeature.WRITE_HEX_UPPER_CASE).writeValueAsString(body);
             require(PrivacyCanaries.validValue(expectedBody));String frontend=PrivacyBrowserFixtureIT.loopbackOrigin(origin);
             this.apiOrigin=PrivacyBrowserFixtureIT.loopbackOrigin(apiOrigin);require(!frontend.equals(this.apiOrigin));
             this.oracle=oracle;this.activity=activity;this.clock=clock;this.deadline=deadline;
@@ -49,7 +53,7 @@ final class PrivacySessionBridge {
         }catch(Exception failure){throw new IllegalStateException(CODE);}
     }
     private static void input(String value,int max){require(value!=null&&value.length()>=8&&value.length()<=max&&!value.isBlank()
-            &&java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(value)&&value.indexOf('\r')<0&&value.indexOf('\n')<0&&value.indexOf('\0')<0);}
+            &&StandardCharsets.UTF_8.newEncoder().canEncode(value)&&value.indexOf('\r')<0&&value.indexOf('\n')<0&&value.indexOf('\0')<0);}
     private static void require(boolean value){if(!value)throw new IllegalStateException(CODE);}
     private IllegalStateException rejected(){invalid=true;oracle.invalidate();return new IllegalStateException(CODE);}
     private void local(){require(!invalid&&!eof);}
@@ -65,7 +69,7 @@ final class PrivacySessionBridge {
     }
     private void bounded(JsonNode node) throws Exception {
         require(node!=null&&node.isObject());for(var values=node.elements();values.hasNext();){var value=values.next();
-            if(value.isTextual())require(java.nio.charset.StandardCharsets.UTF_8.newEncoder().canEncode(value.textValue()));}
+            if(value.isTextual())require(StandardCharsets.UTF_8.newEncoder().canEncode(value.textValue()));}
         require(JSON.writeValueAsBytes(node).length<=4096); // Strict raw duplicate/trailing/length reader remains caller responsibility.
     }
     synchronized Map<String,Object> authenticate(JsonNode node){return turn(()->{
@@ -103,9 +107,9 @@ final class PrivacySessionBridge {
     synchronized void writeAck(OutputStream output,Map<String,Object> ack){turn(()->{
         require(output!=null&&pendingAck!=null&&ack==pendingAck);
         var guarded=new OutputStream(){
-            @Override public void write(int value) throws java.io.IOException {try{io(()->{output.write(value);return null;});}catch(Exception failure){throw new java.io.IOException(CODE);}}
-            @Override public void write(byte[] values,int offset,int length) throws java.io.IOException {Objects.checkFromIndexSize(offset,length,values.length);for(int i=0;i<length;i++)write(values[offset+i]);}
-            @Override public void flush() throws java.io.IOException {try{io(()->{output.flush();return null;});}catch(Exception failure){throw new java.io.IOException(CODE);}}
+            @Override public void write(int value) throws IOException {try{io(()->{output.write(value);return null;});}catch(Exception failure){throw new IOException(CODE);}}
+            @Override public void write(byte[] values,int offset,int length) throws IOException {Objects.checkFromIndexSize(offset,length,values.length);for(int i=0;i<length;i++)write(values[offset+i]);}
+            @Override public void flush() throws IOException {try{io(()->{output.flush();return null;});}catch(Exception failure){throw new IOException(CODE);}}
         };
         gate();write(guarded,ack);gate();pendingAck=null;return null;
     });}

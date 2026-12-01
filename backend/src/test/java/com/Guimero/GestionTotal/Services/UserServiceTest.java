@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal.Services;
 
+import java.util.NoSuchElementException;
+import org.mockito.Spy;
+
 import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Dtos.User.CreateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
@@ -42,7 +45,7 @@ class UserServiceTest {
     @Mock AuthService authService;
     @Mock EmailVerificationService emailVerificationService;
     @Mock com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService rateLimitService;
-    @org.mockito.Spy BusinessTransactions transactions = TestTransactions.create();
+    @Spy BusinessTransactions transactions = TestTransactions.create();
     @InjectMocks UserService service;
 
     private final User user = TestFixtures.user(RoleEnum.USER, true);
@@ -199,7 +202,7 @@ class UserServiceTest {
         when(userRepository.findById(id)).thenReturn(Optional.of(user));
         when(authService.currentUserEmail()).thenReturn(user.getEmail());
         when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.empty());
-        assertThrows(java.util.NoSuchElementException.class, () -> service.getById(id));
+        assertThrows(NoSuchElementException.class, () -> service.getById(id));
     }
 
     @Test

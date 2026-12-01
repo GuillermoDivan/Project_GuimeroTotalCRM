@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal.Security.HttpPerimeter;
 
+import org.springframework.security.web.firewall.FirewalledRequest;
+
 import com.Guimero.GestionTotal.Exceptions.ApiErrorResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.*;
@@ -35,7 +37,7 @@ public final class HttpPerimeterFilter implements Filter {
     @Override public void doFilter(ServletRequest input, ServletResponse output, FilterChain chain) throws IOException, ServletException {
         var original = (HttpServletRequest) input;
         var response = (HttpServletResponse) output;
-        org.springframework.security.web.firewall.FirewalledRequest request;
+        FirewalledRequest request;
         try { request = firewall.getFirewalledRequest(original); }
         catch (RequestRejectedException rejection) {
             if (!response.isCommitted()) new HttpStatusRequestRejectedHandler().handle(original, response, rejection); return;

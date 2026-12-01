@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.platform.engine.DiscoverySelector;
+
 import java.io.PrintStream;
 import java.util.*;
 import org.junit.platform.engine.TestExecutionResult;
@@ -119,7 +122,7 @@ public final class PrivacyTestLauncher {
         boolean perimeter = mode.equals("perimeter-config") || mode.equals("perimeter-mvc") || mode.equals("perimeter-body-unit") || mode.equals("perimeter-policy-mvc") || isWire(mode);
         if (!perimeter && !Set.of("auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics").contains(mode)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
         try (var stream = PrivacyTestLauncher.class.getResourceAsStream("/privacy-selectors.json")) {
-            var node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(stream).get(mode.equals("conflicts") ? "auth-mail" : mode.equals("wire-framing") ? "wire-components" : mode);
+            var node = new ObjectMapper().readTree(stream).get(mode.equals("conflicts") ? "auth-mail" : mode.equals("wire-framing") ? "wire-components" : mode);
             var list = new ArrayList<Selection>();
             for (var entry : node) {
                 if (perimeter && (entry.size() != 3 || !entry.has("id") || !entry.has("className") || !entry.has("method"))) throw new IllegalArgumentException("CLOSED_MANIFEST_FIELDS_CHANGED");
@@ -250,8 +253,8 @@ public final class PrivacyTestLauncher {
                 }
             });
             try (var session = LauncherFactory.openSession(config.build())) {
-                var selectors = brokenDiscovery ? List.<org.junit.platform.engine.DiscoverySelector>of(selectClass("com.Guimero.GestionTotal.MissingPrivacyDiscoveryControl"))
-                        : selections.stream().<org.junit.platform.engine.DiscoverySelector>map(selection -> selectMethod(selection.className(), selection.method())).toList();
+                var selectors = brokenDiscovery ? List.<DiscoverySelector>of(selectClass("com.Guimero.GestionTotal.MissingPrivacyDiscoveryControl"))
+                        : selections.stream().<DiscoverySelector>map(selection -> selectMethod(selection.className(), selection.method())).toList();
                 var request = LauncherDiscoveryRequestBuilder.request().selectors(selectors)
                         .filters(EngineFilter.includeEngines("junit-jupiter"))
                         .configurationParameter("junit.jupiter.execution.parallel.enabled", "false")
@@ -333,7 +336,7 @@ public final class PrivacyTestLauncher {
                     && (mode.equals("perimeter-mvc") ? Integer.valueOf(35).equals(stats.get("performed")) : Integer.valueOf(52).equals(stats.get("performed")));
             summary.put("passed", passed);
         }
-        try { output.println(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(summary)); }
+        try { output.println(new ObjectMapper().writeValueAsString(summary)); }
         catch (Throwable failure) { output.println("{\"schema\":1,\"passed\":false}"); passed = false; }
         System.exit(passed ? 0 : 1);
     }

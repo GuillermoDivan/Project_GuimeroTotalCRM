@@ -1,5 +1,15 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.lang.reflect.Method;
+import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.support.descriptor.MethodSource;
+import org.junit.platform.launcher.LauncherSession;
+import org.junit.platform.launcher.LauncherSessionListener;
+import org.junit.platform.launcher.TestExecutionListener;
+import org.junit.platform.launcher.TestIdentifier;
+import org.springframework.security.oauth2.jwt.JwtValidationException;
+
 import com.Guimero.GestionTotal.Security.JwtService;
 import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
@@ -142,7 +152,7 @@ class PrivacySessionOracleTest {
         for(String field:List.of("subject","userId","version","type","issued","expires")){var s=new Session();s.rotated();s.data.accessEdit=t->change(t,field);reject(s.oracle::oldRefreshRejectedUnchanged);need(s.data.aux.isEmpty());}
     }
     @Test void auxResponseRequiresActualStatusAndExactAuthenticationEnvelope() throws Exception {
-        for(String failure:List.of("status","bodyStatus","code","message","errors","extra")){var s=new Session();s.rotated();var b=s.data.denial.body().deepCopy();switch(failure){case "bodyStatus"->((com.fasterxml.jackson.databind.node.ObjectNode)b).put("status",200);case "code"->((com.fasterxml.jackson.databind.node.ObjectNode)b).put("code","OTHER");case "message"->((com.fasterxml.jackson.databind.node.ObjectNode)b).put("message","other");case "errors"->((com.fasterxml.jackson.databind.node.ObjectNode)b).putObject("errors").put("email","bad");case "extra"->((com.fasterxml.jackson.databind.node.ObjectNode)b).put("extra",true);default->{}}
+        for(String failure:List.of("status","bodyStatus","code","message","errors","extra")){var s=new Session();s.rotated();var b=s.data.denial.body().deepCopy();switch(failure){case "bodyStatus"->((ObjectNode)b).put("status",200);case "code"->((ObjectNode)b).put("code","OTHER");case "message"->((ObjectNode)b).put("message","other");case "errors"->((ObjectNode)b).putObject("errors").put("email","bad");case "extra"->((ObjectNode)b).put("extra",true);default->{}}
             s.data.denial=new PrivacySessionOracle.Rejection(failure.equals("status")?200:401,b);reject(s.oracle::oldRefreshRejectedUnchanged);}
     }
     @Test void twoAuxHooksUseExactlyOldThenRotatedOriginalAndDoNotObserveUiLogoutThemselves() throws Exception {
@@ -162,7 +172,7 @@ class PrivacySessionOracleTest {
     @Test void realJwtCodecWithRamClockConfirmsExistingSkewAndRefreshLifetimeWithoutSpringOrUi(){
         var clock=new FakeClock();var jwt=new JwtService("01234567890123456789012345678901",ACCESS_TTL,REFRESH_TTL,clock);var user=new User();user.setId(UUID.fromString(uuid(USER)));user.setEmail(EMAIL);user.setRole(RoleEnum.USER);user.setUpdatedAt(LocalDateTime.parse(VERSION));
         var issued=jwt.issueTokens(user);var decoder=new SecurityConfig().jwtDecoder(jwt);need(decoder.decode(issued.access()).getSubject().equals(EMAIL));clock.now=clock.now.plusSeconds(7261);
-        boolean expired=false;try{decoder.decode(issued.access());}catch(org.springframework.security.oauth2.jwt.JwtValidationException expected){expired=true;}need(expired&&jwt.extractRefreshClaims(issued.refresh()).getExpiration().toInstant().isAfter(clock.instant()));
+        boolean expired=false;try{decoder.decode(issued.access());}catch(JwtValidationException expected){expired=true;}need(expired&&jwt.extractRefreshClaims(issued.refresh()).getExpiration().toInstant().isAfter(clock.instant()));
     }
     @Test void factoryAndFixedFixtureSecuritySeamStayInactiveAndPrivateRecordsNeverDumpPayload() throws Exception {
         reject(()->PrivacySessionOracle.forFixture(null,null,"http://127.0.0.1:12345",0));need(BusinessAcceptanceFixture.class.getDeclaredMethod("privacySessionSecurity").getParameterCount()==0);
@@ -275,12 +285,12 @@ class PrivacySessionOracleTest {
         var results=new LinkedHashMap<String,String>();var seen=new HashSet<String>();boolean[] unique={true};
         try{capture.installSystemStreams();need(args.length==0);var own=PrivacySessionOracleTest.class.getProtectionDomain().getCodeSource().getLocation();
             privateCode=own.equals(PrivacySessionOracle.class.getProtectionDomain().getCodeSource().getLocation())&&own.equals(BusinessAcceptanceFixture.class.getProtectionDomain().getCodeSource().getLocation());need(privateCode);
-            var actual=Arrays.stream(PrivacySessionOracleTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(java.lang.reflect.Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
-            var tracker=new org.junit.platform.launcher.LauncherSessionListener(){
-                @Override public void launcherSessionOpened(org.junit.platform.launcher.LauncherSession session){session.getLauncher().registerTestExecutionListeners(new org.junit.platform.launcher.TestExecutionListener(){
-                    @Override public void executionFinished(org.junit.platform.launcher.TestIdentifier id,org.junit.platform.engine.TestExecutionResult result){if(!id.isTest())return;
-                        if(!(id.getSource().orElse(null) instanceof org.junit.platform.engine.support.descriptor.MethodSource source)||!source.getClassName().equals(PrivacySessionOracleTest.class.getName())||!METHODS.contains(source.getMethodName())||!seen.add(source.getMethodName())){unique[0]=false;return;}
-                        results.put(source.getMethodName(),result.getStatus()==org.junit.platform.engine.TestExecutionResult.Status.SUCCESSFUL?"PASS":"FAIL");
+            var actual=Arrays.stream(PrivacySessionOracleTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
+            var tracker=new LauncherSessionListener(){
+                @Override public void launcherSessionOpened(LauncherSession session){session.getLauncher().registerTestExecutionListeners(new TestExecutionListener(){
+                    @Override public void executionFinished(TestIdentifier id,TestExecutionResult result){if(!id.isTest())return;
+                        if(!(id.getSource().orElse(null) instanceof MethodSource source)||!source.getClassName().equals(PrivacySessionOracleTest.class.getName())||!METHODS.contains(source.getMethodName())||!seen.add(source.getMethodName())){unique[0]=false;return;}
+                        results.put(source.getMethodName(),result.getStatus()==TestExecutionResult.Status.SUCCESSFUL?"PASS":"FAIL");
                     }
                 });}
             };

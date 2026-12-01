@@ -1,5 +1,15 @@
 package com.Guimero.GestionTotal;
 
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.time.Clock;
+import java.util.Map;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.context.annotation.Import;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
+import org.springframework.security.oauth2.jwt.JwtValidators;
+
 import com.Guimero.GestionTotal.Security.DatabaseUserDetailsService;
 import com.Guimero.GestionTotal.Security.JwtService;
 import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterHeaders;
@@ -46,12 +56,12 @@ import java.util.UUID;
 
 @Configuration
 @EnableMethodSecurity
-@org.springframework.context.annotation.Import(HttpPerimeterConfiguration.class)
+@Import(HttpPerimeterConfiguration.class)
 public class SecurityConfig {
 
     @Bean
-    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean(java.time.Clock.class)
-    public java.time.Clock applicationClock() { return java.time.Clock.systemUTC(); }
+    @ConditionalOnMissingBean(Clock.class)
+    public Clock applicationClock() { return Clock.systemUTC(); }
 
     @Bean
     public PasswordEncoder passwordEncoder() {
@@ -73,15 +83,15 @@ public class SecurityConfig {
         var decoder = NimbusJwtDecoder.withSecretKey(jwtService.getSigningKey())
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
-        var timestamps = new org.springframework.security.oauth2.jwt.JwtTimestampValidator();
+        var timestamps = new JwtTimestampValidator();
         timestamps.setClock(jwtService.getClock());
-        decoder.setJwtValidator(org.springframework.security.oauth2.jwt.JwtValidators.createDefaultWithValidators(timestamps));
+        decoder.setJwtValidator(JwtValidators.createDefaultWithValidators(timestamps));
         return decoder;
     }
 
     @Bean
     public SecurityFilterChain securityFilterChain(
-            org.springframework.security.config.annotation.web.builders.HttpSecurity http,
+            HttpSecurity http,
             JwtAuthenticationConverter jwtAuthenticationConverter,
             BearerTokenResolver bearerTokenResolver,
             ObjectMapper objectMapper,
@@ -164,16 +174,16 @@ public class SecurityConfig {
     }
 
     private void writeSecurityError(
-            jakarta.servlet.http.HttpServletResponse response,
+            HttpServletResponse response,
             ObjectMapper objectMapper,
             int status,
             String code,
             String message
-    ) throws java.io.IOException {
+    ) throws IOException {
         response.setStatus(status);
         response.setContentType("application/json");
         objectMapper.writeValue(response.getOutputStream(),
-                new ApiErrorResponse(status, code, message, java.util.Map.of()));
+                new ApiErrorResponse(status, code, message, Map.of()));
     }
 
     @Bean

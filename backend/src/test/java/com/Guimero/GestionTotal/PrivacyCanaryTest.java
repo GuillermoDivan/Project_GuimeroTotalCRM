@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import java.io.PrintStream;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -114,7 +116,7 @@ class PrivacyCanaryTest {
             var previous = System.out;
             try {
                 restoration.installSystemStreams(); System.out.print("restore-control");
-                System.setOut(new java.io.PrintStream(restoration.stream(STDOUT), true, StandardCharsets.UTF_8));
+                System.setOut(new PrintStream(restoration.stream(STDOUT), true, StandardCharsets.UTF_8));
             } finally { restoration.close(); }
             require(System.out == previous && restoration.evaluate(registry).state() == State.INCOMPLETE);
         } finally { capture.close(); FailureControl.value = null; }

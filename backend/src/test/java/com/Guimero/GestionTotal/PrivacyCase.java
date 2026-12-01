@@ -1,5 +1,13 @@
 package com.Guimero.GestionTotal;
 
+import org.junit.jupiter.api.function.Executable;
+import org.slf4j.MDC;
+import org.springframework.security.core.context.SecurityContext;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.AbstractPlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
+import org.springframework.web.context.request.RequestAttributes;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.mockito.Mockito;
 import org.mockito.MockitoSession;
@@ -16,9 +24,9 @@ public final class PrivacyCase implements AutoCloseable {
     public final String email, password, body, username;
     private final Capture streams = new Capture(Set.of());
     private final Capture diagnostics = new Capture(Set.of());
-    private final org.springframework.security.core.context.SecurityContext security = SecurityContextHolder.getContext();
-    private final org.springframework.web.context.request.RequestAttributes request = RequestContextHolder.getRequestAttributes();
-    private final Map<String, String> mdc = org.slf4j.MDC.getCopyOfContextMap();
+    private final SecurityContext security = SecurityContextHolder.getContext();
+    private final RequestAttributes request = RequestContextHolder.getRequestAttributes();
+    private final Map<String, String> mdc = MDC.getCopyOfContextMap();
     private final MockitoSession mocks;
     private final PrivacyLogCapture logs;
     private boolean closed;
@@ -44,14 +52,14 @@ public final class PrivacyCase implements AutoCloseable {
     }
     public static void require(boolean condition) { if (!condition) throw new Rejection(Code.CONTRACT); }
     public static com.Guimero.GestionTotal.Services.BusinessTransactions transactions() {
-        return new com.Guimero.GestionTotal.Services.BusinessTransactions(new org.springframework.transaction.support.AbstractPlatformTransactionManager() {
+        return new com.Guimero.GestionTotal.Services.BusinessTransactions(new AbstractPlatformTransactionManager() {
             @Override protected Object doGetTransaction() { return new Object(); }
-            @Override protected void doBegin(Object transaction, org.springframework.transaction.TransactionDefinition definition) { }
-            @Override protected void doCommit(org.springframework.transaction.support.DefaultTransactionStatus status) { }
-            @Override protected void doRollback(org.springframework.transaction.support.DefaultTransactionStatus status) { }
+            @Override protected void doBegin(Object transaction, TransactionDefinition definition) { }
+            @Override protected void doCommit(DefaultTransactionStatus status) { }
+            @Override protected void doRollback(DefaultTransactionStatus status) { }
         });
     }
-    public static <E extends Throwable> E expect(Class<E> type, org.junit.jupiter.api.function.Executable action) {
+    public static <E extends Throwable> E expect(Class<E> type, Executable action) {
         try { action.execute(); } catch (Throwable failure) { require(type.isInstance(failure)); return type.cast(failure); }
         throw new AssertionError("EXPECTED_CONTRACT_REJECTION_MISSING");
     }
@@ -61,7 +69,7 @@ public final class PrivacyCase implements AutoCloseable {
         try { mocks.finishMocking(); } catch (Throwable failure) { mocking = false; }
         try {
             SecurityContextHolder.setContext(security); RequestContextHolder.setRequestAttributes(request);
-            if (mdc == null) org.slf4j.MDC.clear(); else org.slf4j.MDC.setContextMap(mdc);
+            if (mdc == null) MDC.clear(); else MDC.setContextMap(mdc);
         } catch (Throwable failure) { complete = false; }
         try { logs.close(); } catch (Throwable failure) { complete = false; }
         try { streams.close(); diagnostics.close(); } catch (Throwable failure) { complete = false; }

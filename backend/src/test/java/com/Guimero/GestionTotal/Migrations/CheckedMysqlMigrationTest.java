@@ -1,5 +1,12 @@
 package com.Guimero.GestionTotal.Migrations;
 
+import org.flywaydb.core.api.ResourceProvider;
+import org.flywaydb.core.api.callback.Callback;
+import org.flywaydb.core.api.migration.JavaMigration;
+import org.flywaydb.core.api.output.MigrateResult;
+import org.flywaydb.core.api.output.ValidateResult;
+import org.flywaydb.core.extensibility.MigrationType;
+
 import java.sql.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -26,8 +33,8 @@ class CheckedMysqlMigrationTest {
                 c -> c.failOnMissingLocations(false), c -> c.ignoreMigrationPatterns("*:missing"), c -> c.target("1"),
                 c -> c.schemas("other"), c -> c.defaultSchema("other"), c -> c.table("other"),
                 c -> c.locations("classpath:other"), c -> c.locations(CheckedMysqlMigration.LOCATION, "classpath:other"),
-                c -> c.initSql("SELECT 1"), c -> c.callbacks(mock(org.flywaydb.core.api.callback.Callback.class)),
-                c -> c.javaMigrations(mock(org.flywaydb.core.api.migration.JavaMigration.class)), c -> c.skipExecutingMigrations(true),
+                c -> c.initSql("SELECT 1"), c -> c.callbacks(mock(Callback.class)),
+                c -> c.javaMigrations(mock(JavaMigration.class)), c -> c.skipExecutingMigrations(true),
                 c -> c.sqlMigrationSuffixes(".txt"), c -> c.sqlMigrationPrefix("R"), c -> c.sqlMigrationSeparator("_"));
         for (var mutation : mutations) {
             var fixture = new Metadata(0); mutation.accept(fixture.configuration);
@@ -96,14 +103,14 @@ class CheckedMysqlMigrationTest {
         var fixture = new Metadata(1);
         var validator = mock(Flyway.class); var fluent = mock(FluentConfiguration.class, RETURNS_SELF);
         when(fluent.load()).thenReturn(validator);
-        when(validator.validateWithResult()).thenReturn(new org.flywaydb.core.api.output.ValidateResult("11.7.2", "crm054_guard", null, true, 1, List.of(), List.of()));
+        when(validator.validateWithResult()).thenReturn(new ValidateResult("11.7.2", "crm054_guard", null, true, 1, List.of(), List.of()));
         try (var factory = mockStatic(Flyway.class)) {
             factory.when(Flyway::configure).thenReturn(fluent);
             CheckedMysqlMigration.migrate(fixture.flyway);
             verify(validator).validateWithResult(); verify(fluent).ignoreMigrationPatterns("*:pending");
         }
         var checksum = new Metadata(1);
-        when(validator.validateWithResult()).thenReturn(new org.flywaydb.core.api.output.ValidateResult("11.7.2", "crm054_guard", null, false, 1, List.of(), List.of()));
+        when(validator.validateWithResult()).thenReturn(new ValidateResult("11.7.2", "crm054_guard", null, false, 1, List.of(), List.of()));
         try (var factory = mockStatic(Flyway.class)) { factory.when(Flyway::configure).thenReturn(fluent); checksum.reject("HISTORY_CHECKSUM"); }
         var actualResources = new Metadata(0); actualResources.configuration.resourceProvider(null);
         CheckedMysqlMigration.migrate(actualResources.flyway); verify(actualResources.flyway).migrate();
@@ -150,7 +157,7 @@ class CheckedMysqlMigrationTest {
             when(flyway.info()).thenReturn(info); when(info.all()).thenReturn(infos);
             for (int i = 0; i < 2; i++) {
                 int index = i;
-                var type = mock(org.flywaydb.core.extensibility.MigrationType.class); when(type.name()).thenReturn("SQL");
+                var type = mock(MigrationType.class); when(type.name()).thenReturn("SQL");
                 when(infos[i].getType()).thenReturn(type); when(infos[i].getVersion()).thenReturn(MigrationVersion.fromVersion(Integer.toString(i + 1)));
                 when(infos[i].getScript()).thenReturn(SCRIPTS.get(i)); when(infos[i].getDescription()).thenReturn(i == 0 ? "create crm tables" : "enforce crm relations");
                 when(infos[i].getChecksum()).thenReturn(100 + i);
@@ -168,10 +175,10 @@ class CheckedMysqlMigrationTest {
                 else throw new AssertionError("UNKNOWN_PREPARED_QUERY");
                 return statement;
             });
-            when(flyway.migrate()).thenAnswer(call -> { version = migrateTo; history = historyRows(version); return mock(org.flywaydb.core.api.output.MigrateResult.class); });
+            when(flyway.migrate()).thenAnswer(call -> { version = migrateTo; history = historyRows(version); return mock(MigrateResult.class); });
         }
         void resources(List<String> names) {
-            var provider = mock(org.flywaydb.core.api.ResourceProvider.class);
+            var provider = mock(ResourceProvider.class);
             var resources = names.stream().map(name -> { var resource = mock(LoadableResource.class); when(resource.getRelativePath()).thenReturn(name); return resource; }).toList();
             when(provider.getResources(eq(""), any(String[].class))).thenReturn(resources); configuration.resourceProvider(provider);
         }

@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+
 import java.nio.file.Path;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -14,8 +17,8 @@ final class BusinessFixtureSession implements AutoCloseable {
     private final QaDirectShutdown.Receiver control;
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private final AtomicBoolean controlCancelled = new AtomicBoolean();
-    private final java.util.concurrent.CountDownLatch stopReceived = new java.util.concurrent.CountDownLatch(1);
-    private final java.util.concurrent.CountDownLatch watcherFinished = new java.util.concurrent.CountDownLatch(1);
+    private final CountDownLatch stopReceived = new CountDownLatch(1);
+    private final CountDownLatch watcherFinished = new CountDownLatch(1);
     private final Thread watcher;
     private volatile LauncherSession junit;
     private AutoCloseable resource;
@@ -30,7 +33,7 @@ final class BusinessFixtureSession implements AutoCloseable {
                     if (control.stopped() || !control.bootstrapAllowed()) {
                         controlCancelled.set(true); cancelled.set(true); stopReceived.countDown(); closeResources(); return;
                     }
-                    watcherFinished.await(100, java.util.concurrent.TimeUnit.MILLISECONDS);
+                    watcherFinished.await(100, TimeUnit.MILLISECONDS);
                 }
             } catch (InterruptedException stopped) { Thread.currentThread().interrupt(); }
             catch (Exception failure) { cancelled.set(true); closeFailed = true; }
@@ -102,6 +105,6 @@ final class BusinessFixtureSession implements AutoCloseable {
         synchronized (BusinessFixtureSession.class) { require(current == this); current = null; }
     }
     boolean cancelledByControl() { return controlCancelled.get(); }
-    boolean awaitBoundStop() throws InterruptedException { return stopReceived.await(10, java.util.concurrent.TimeUnit.SECONDS); }
+    boolean awaitBoundStop() throws InterruptedException { return stopReceived.await(10, TimeUnit.SECONDS); }
     static void require(boolean value) { if (!value) throw new IllegalStateException("BUSINESS_SESSION_REJECTED"); }
 }

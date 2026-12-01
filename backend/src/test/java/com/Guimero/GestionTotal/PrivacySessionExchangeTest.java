@@ -1,5 +1,15 @@
 package com.Guimero.GestionTotal;
 
+import java.lang.reflect.Method;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.support.descriptor.MethodSource;
+import org.junit.platform.launcher.LauncherSession;
+import org.junit.platform.launcher.LauncherSessionListener;
+import org.junit.platform.launcher.TestExecutionListener;
+import org.junit.platform.launcher.TestIdentifier;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.*;
 import java.net.Socket;
@@ -22,7 +32,7 @@ class PrivacySessionExchangeTest {
     private static List<String> row(String... v){return new ArrayList<>(Arrays.asList(v));}
     private static byte[] frame(Object value)throws Exception{var out=new ByteArrayOutputStream();write(out,value);return out.toByteArray();}
     private static byte[] raw(byte[] body)throws Exception{var out=new ByteArrayOutputStream();var d=new DataOutputStream(out);d.writeInt(body.length);d.write(body);return out.toByteArray();}
-    private static byte[] raw(String body)throws Exception{return raw(body.getBytes(java.nio.charset.StandardCharsets.UTF_8));}
+    private static byte[] raw(String body)throws Exception{return raw(body.getBytes(StandardCharsets.UTF_8));}
     private static final class Data implements PrivacySessionOracle.Data {
         Instant instant=Instant.parse("2026-10-30T12:00:00Z");int calls,advances;final List<String> aux=new ArrayList<>();
         final Clock clock=new Clock(){public ZoneId getZone(){return ZoneOffset.UTC;}public Clock withZone(ZoneId z){return this;}public Instant instant(){return instant;}};
@@ -194,7 +204,7 @@ class PrivacySessionExchangeTest {
     private static byte[] withBom(byte[] body,byte[] bom){var all=Arrays.copyOf(bom,bom.length+body.length);System.arraycopy(body,0,all,bom.length,body.length);return all;}
     private static byte[] foreignCharset(String text,int kind,boolean bom){
         String charset=List.of("UTF-16BE","UTF-16LE","UTF-32BE","UTF-32LE").get(kind);
-        byte[] bytes=text.getBytes(java.nio.charset.Charset.forName(charset));
+        byte[] bytes=text.getBytes(Charset.forName(charset));
         byte[][] marks={{(byte)0xfe,(byte)0xff},{(byte)0xff,(byte)0xfe},{0,0,(byte)0xfe,(byte)0xff},{(byte)0xff,(byte)0xfe,0,0}};
         return bom?withBom(bytes,marks[kind]):bytes;
     }
@@ -215,7 +225,7 @@ class PrivacySessionExchangeTest {
         s.input.remaining(bytes.toByteArray());s.prefix(13);need(s.finish()&&s.acked==13&&s.output.flushes==14);utf8BomNominal=true;
     }
     @Test void f1JsonNullEmptyContentAndBomOnlyCannotFabricatePhysicalEof()throws Exception{
-        for(byte[] body:List.of("null".getBytes(java.nio.charset.StandardCharsets.UTF_8),"\"\"".getBytes(java.nio.charset.StandardCharsets.UTF_8)," \t\n".getBytes(java.nio.charset.StandardCharsets.UTF_8),new byte[]{(byte)0xef,(byte)0xbb,(byte)0xbf})){
+        for(byte[] body:List.of("null".getBytes(StandardCharsets.UTF_8),"\"\"".getBytes(StandardCharsets.UTF_8)," \t\n".getBytes(StandardCharsets.UTF_8),new byte[]{(byte)0xef,(byte)0xbb,(byte)0xbf})){
             var s=new Session();s.prefix(13);s.input.remaining(raw(body));sticky(s,s::read);
         }
     }
@@ -241,11 +251,11 @@ class PrivacySessionExchangeTest {
         var results=new LinkedHashMap<String,String>();var seen=new HashSet<String>();boolean[] unique={true};
         try{capture.installSystemStreams();need(args.length==0);var own=PrivacySessionExchangeTest.class.getProtectionDomain().getCodeSource().getLocation();
             privateCode=own.equals(PrivacySessionExchange.class.getProtectionDomain().getCodeSource().getLocation())&&own.equals(PrivacySessionBridge.class.getProtectionDomain().getCodeSource().getLocation())&&own.equals(PrivacySessionOracle.class.getProtectionDomain().getCodeSource().getLocation());need(privateCode);
-            var actual=Arrays.stream(PrivacySessionExchangeTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(java.lang.reflect.Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
-            var tracker=new org.junit.platform.launcher.LauncherSessionListener(){public void launcherSessionOpened(org.junit.platform.launcher.LauncherSession session){session.getLauncher().registerTestExecutionListeners(new org.junit.platform.launcher.TestExecutionListener(){
-                public void executionFinished(org.junit.platform.launcher.TestIdentifier id,org.junit.platform.engine.TestExecutionResult result){if(!id.isTest())return;
-                    if(!(id.getSource().orElse(null) instanceof org.junit.platform.engine.support.descriptor.MethodSource source)||!source.getClassName().equals(PrivacySessionExchangeTest.class.getName())||!METHODS.contains(source.getMethodName())||!seen.add(source.getMethodName())){unique[0]=false;return;}
-                    results.put(source.getMethodName(),result.getStatus()==org.junit.platform.engine.TestExecutionResult.Status.SUCCESSFUL?"PASS":"FAIL");}
+            var actual=Arrays.stream(PrivacySessionExchangeTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
+            var tracker=new LauncherSessionListener(){public void launcherSessionOpened(LauncherSession session){session.getLauncher().registerTestExecutionListeners(new TestExecutionListener(){
+                public void executionFinished(TestIdentifier id,TestExecutionResult result){if(!id.isTest())return;
+                    if(!(id.getSource().orElse(null) instanceof MethodSource source)||!source.getClassName().equals(PrivacySessionExchangeTest.class.getName())||!METHODS.contains(source.getMethodName())||!seen.add(source.getMethodName())){unique[0]=false;return;}
+                    results.put(source.getMethodName(),result.getStatus()==TestExecutionResult.Status.SUCCESSFUL?"PASS":"FAIL");}
             });}};
             outcome=PrivacyTestLauncher.execute(PrivacySessionExchangeTest.class,METHODS,tracker);identities=outcome.complete()&&unique[0]&&seen.equals(Set.copyOf(METHODS))&&results.size()==METHODS.size();
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}finally{try{capture.close();safe=capture.safeForPublication();}catch(Throwable failure){safe=false;}}

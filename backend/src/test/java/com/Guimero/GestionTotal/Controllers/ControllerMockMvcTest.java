@@ -1,5 +1,12 @@
 package com.Guimero.GestionTotal.Controllers;
 
+import org.junit.jupiter.api.Assertions;
+import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
+
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Client.ClientResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Company.CompanyResponseDTO;
@@ -56,9 +63,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService.class,
         ControllerMockMvcTest.Metrics.class})
 class ControllerMockMvcTest {
-    @org.springframework.boot.test.context.TestConfiguration
+    @TestConfiguration
     static class Metrics {
-        @org.springframework.context.annotation.Bean
+        @Bean
         io.micrometer.core.instrument.MeterRegistry registry() { return new io.micrometer.core.instrument.simple.SimpleMeterRegistry(); }
     }
 
@@ -154,11 +161,11 @@ class ControllerMockMvcTest {
         mockMvc.perform(get("/api/users")).andExpect(status().isUnauthorized());
         when(userService.getAll(any())).thenReturn(emptyPage());
 
-        mockMvc.perform(get("/api/users").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("user").roles("USER")))
+        mockMvc.perform(get("/api/users").with(SecurityMockMvcRequestPostProcessors.user("user").roles("USER")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content").isArray());
 
-        mockMvc.perform(get("/api/users").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("admin").roles("ADMIN")))
+        mockMvc.perform(get("/api/users").with(SecurityMockMvcRequestPostProcessors.user("admin").roles("ADMIN")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.content").isArray());
     }
@@ -247,7 +254,7 @@ class ControllerMockMvcTest {
     void userSearchUpdateAndSoftDeleteEndpointsAreMapped() throws Exception {
         when(userService.create(any(), eq(IUserService.CreationOrigin.ADMIN))).thenReturn(new UserResponseDTO(ID, "Ana", "Gomez", "ana",
                 "ana@example.com", com.Guimero.GestionTotal.Entities.Enum.RoleEnum.USER, true, null, null));
-        when(userService.search("ana", org.springframework.data.domain.PageRequest.of(0, 10)))
+        when(userService.search("ana", PageRequest.of(0, 10)))
                 .thenReturn(emptyPage());
         when(userService.getById(ID)).thenReturn(new UserResponseDTO(ID, "Ana", "Gomez", "ana",
                 "ana@example.com", com.Guimero.GestionTotal.Entities.Enum.RoleEnum.USER, true, null, null));
@@ -287,7 +294,7 @@ class ControllerMockMvcTest {
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("AUTHENTICATION_FAILED"));
 
-        mockMvc.perform(post("/api/users").with(org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user("user").roles("USER"))
+        mockMvc.perform(post("/api/users").with(SecurityMockMvcRequestPostProcessors.user("user").roles("USER"))
                         .contentType("application/json").content(body))
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value("ACCESS_DENIED"));
@@ -298,7 +305,7 @@ class ControllerMockMvcTest {
     void clientCreateUpdateSearchFilterAndSoftDeleteEndpointsAreMapped() throws Exception {
         when(clientService.create(any())).thenReturn(null);
         when(clientService.update(eq(ID), any())).thenReturn(null);
-        when(clientService.search("ana", org.springframework.data.domain.PageRequest.of(0, 10))).thenReturn(emptyPage());
+        when(clientService.search("ana", PageRequest.of(0, 10))).thenReturn(emptyPage());
         when(clientService.getByResponsibleUser(eq(ID), any())).thenReturn(emptyPage());
         doNothing().when(clientService).delete(ID, false);
 
@@ -321,7 +328,7 @@ class ControllerMockMvcTest {
     void companyCrudSearchAndSoftDeleteEndpointsAreMapped() throws Exception {
         when(companyService.create(any())).thenReturn(null);
         when(companyService.update(eq(ID), any())).thenReturn(null);
-        when(companyService.search("acme", org.springframework.data.domain.PageRequest.of(0, 10))).thenReturn(emptyPage());
+        when(companyService.search("acme", PageRequest.of(0, 10))).thenReturn(emptyPage());
         doNothing().when(companyService).delete(ID, false);
 
         mockMvc.perform(post("/api/companies")
@@ -350,7 +357,7 @@ class ControllerMockMvcTest {
     void taskCrudSearchAndDeleteEndpointsAreMapped() throws Exception {
         when(taskService.create(any())).thenReturn(null);
         when(taskService.update(eq(ID), any())).thenReturn(null);
-        when(taskService.search("task", org.springframework.data.domain.PageRequest.of(0, 10))).thenReturn(emptyPage());
+        when(taskService.search("task", PageRequest.of(0, 10))).thenReturn(emptyPage());
         doNothing().when(taskService).delete(ID, false);
 
         mockMvc.perform(post("/api/tasks")
@@ -372,7 +379,7 @@ class ControllerMockMvcTest {
     void adminCanReadAndSearchContacts() throws Exception {
         when(contactService.getById(ID)).thenReturn(new ContactResponseDTO(ID, "Maria", "maria@example.com", null,
                 "Consulta", "Mensaje", null));
-        when(contactService.search("maria", org.springframework.data.domain.PageRequest.of(0, 10))).thenReturn(emptyPage());
+        when(contactService.search("maria", PageRequest.of(0, 10))).thenReturn(emptyPage());
         when(contactService.getAll(any())).thenReturn(emptyPage());
 
         mockMvc.perform(get("/api/contact-message/{id}", ID)).andExpect(status().isOk());
@@ -404,10 +411,10 @@ class ControllerMockMvcTest {
                         .param("size", "5000"))
                 .andExpect(status().isOk());
 
-        var pageable = org.mockito.ArgumentCaptor.forClass(Pageable.class);
+        var pageable = ArgumentCaptor.forClass(Pageable.class);
         verify(clientService).getAll(pageable.capture());
-        org.junit.jupiter.api.Assertions.assertEquals(0, pageable.getValue().getPageNumber());
-        org.junit.jupiter.api.Assertions.assertEquals(1000, pageable.getValue().getPageSize());
+        Assertions.assertEquals(0, pageable.getValue().getPageNumber());
+        Assertions.assertEquals(1000, pageable.getValue().getPageSize());
     }
 
     private <T> PageResponseDTO<T> emptyPage() {

@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal.Security.RateLimiting;
 
+import jakarta.servlet.ServletOutputStream;
+import jakarta.servlet.WriteListener;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.FilterChain;
@@ -101,11 +104,11 @@ class RateLimitQaAcceptanceTest {
         outer.doFilter(request("GET", "clients"), new MockHttpServletResponse(),
                 (req, res) -> identity.doFilter(req, res, (r, s) -> { }));
         var broken = new MockHttpServletResponse() {
-            @Override public jakarta.servlet.ServletOutputStream getOutputStream() {
-                return new jakarta.servlet.ServletOutputStream() {
+            @Override public ServletOutputStream getOutputStream() {
+                return new ServletOutputStream() {
                     @Override public void write(int value) throws IOException { throw new IOException("synthetic-output-failure"); }
                     @Override public boolean isReady() { return true; }
-                    @Override public void setWriteListener(jakarta.servlet.WriteListener listener) { }
+                    @Override public void setWriteListener(WriteListener listener) { }
                 };
             }
         };

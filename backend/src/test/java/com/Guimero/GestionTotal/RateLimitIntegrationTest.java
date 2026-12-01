@@ -1,5 +1,11 @@
 package com.Guimero.GestionTotal;
 
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
 import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
@@ -30,7 +36,7 @@ public class RateLimitIntegrationTest {
     @Autowired UserRepository users;
     @Autowired RateLimitProperties properties;
     @MockitoBean JavaMailSender mail;
-    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean com.Guimero.GestionTotal.Mappers.UserMapper userMapper;
+    @MockitoSpyBean com.Guimero.GestionTotal.Mappers.UserMapper userMapper;
     @Autowired IUserService userService;
     @Autowired io.micrometer.core.instrument.MeterRegistry meters;
 
@@ -51,10 +57,10 @@ public class RateLimitIntegrationTest {
                             .content("{\"email\":\"" + email + "\",\"password\":\"secret123\"}"))
                     .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("EMAIL_NOT_VERIFIED"));
         }
-        var captor = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
+        var captor = ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mail, times(2)).send(captor.capture());
-        assertEquals(java.util.Set.of(publicEmail, adminEmail), captor.getAllValues().stream()
-                .map(message -> message.getTo()[0]).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(Set.of(publicEmail, adminEmail), captor.getAllValues().stream()
+                .map(message -> message.getTo()[0]).collect(Collectors.toSet()));
         for (var message : captor.getAllValues()) {
             String raw = message.getText().split("token=", 2)[1].split("\\s", 2)[0];
             mvc.perform(post("/api/auth/verify-email").contentType("application/json").content("{\"token\":\"" + raw + "\"}"))
@@ -110,7 +116,7 @@ public class RateLimitIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "rollback" + suffix + "@example.test";
         doThrow(new IllegalStateException("synthetic mapping failure"))
-                .when(userMapper).toResponseDTO(org.mockito.ArgumentMatchers.argThat(user -> email.equals(user.getEmail())));
+                .when(userMapper).toResponseDTO(ArgumentMatchers.argThat(user -> email.equals(user.getEmail())));
         assertThrows(IllegalStateException.class, () -> userService.create(
                 new com.Guimero.GestionTotal.Dtos.User.CreateUserDTO("Ana", "Gomez", "rollback" + suffix, email, "secret123"),
                 IUserService.CreationOrigin.PUBLIC));

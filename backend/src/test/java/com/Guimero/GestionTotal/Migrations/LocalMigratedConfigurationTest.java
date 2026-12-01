@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal.Migrations;
 
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
+
 import java.util.*;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
@@ -86,7 +88,7 @@ class LocalMigratedConfigurationTest {
         assertThrows(IllegalStateException.class, () -> gate.postProcessBeforeInitialization(factory, "entityManagerFactory"));
     }
     @Test void beansApplyTheirGuardsWithoutOpeningResources() {
-        var beans = mock(org.springframework.beans.factory.config.ConfigurableListableBeanFactory.class);
+        var beans = mock(ConfigurableListableBeanFactory.class);
         assertDoesNotThrow(() -> LocalMigratedConfiguration.migrationEnvironmentGate(environment()).postProcessBeanFactory(beans));
         assertThrows(IllegalStateException.class, () -> LocalMigratedConfiguration.migrationEnvironmentGate(
                 environment().withProperty("spring.flyway.enabled", "false")).postProcessBeanFactory(beans));

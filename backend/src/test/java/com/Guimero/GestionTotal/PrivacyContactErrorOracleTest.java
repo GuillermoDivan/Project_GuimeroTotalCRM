@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
 import java.lang.reflect.*;
 import java.nio.file.*;
 import java.sql.*;
@@ -103,8 +106,8 @@ class PrivacyContactErrorOracleTest {
     /** Monitor model + static source boundary below, not a fabricated production fixture/owner. No reflection/Unsafe/bootstrap. */
     private static void preparingStop(String cut) throws Exception {
         var d=new Fake();var monitor=new Object();var entered=new CountDownLatch(1);var release=new CountDownLatch(1);var closeAdmitted=new CountDownLatch(1);
-        var published=new java.util.concurrent.atomic.AtomicReference<PrivacyContactErrorOracle>();var preparationFailure=new java.util.concurrent.atomic.AtomicReference<Throwable>();var closeFailure=new java.util.concurrent.atomic.AtomicReference<Throwable>();
-        var closeOriginal=new java.util.concurrent.atomic.AtomicReference<CompletionStage<Void>>();var held=new java.util.concurrent.atomic.AtomicBoolean();
+        var published=new AtomicReference<PrivacyContactErrorOracle>();var preparationFailure=new AtomicReference<Throwable>();var closeFailure=new AtomicReference<Throwable>();
+        var closeOriginal=new AtomicReference<CompletionStage<Void>>();var held=new AtomicBoolean();
         Runnable block=()->{if(!held.compareAndSet(false,true))return;need(!Thread.holdsLock(monitor));entered.countDown();try{need(release.await(5,TimeUnit.SECONDS));}catch(InterruptedException original){throw new AssertionError("CONTACT_MODEL_INTERRUPTED");}};
         if(cut.equals("reserve"))d.beforeReserve=block;else d.beforeBaselineQuery=block;
         var prepare=new Thread(()->{try{final PrivacyContactErrorOracle original;synchronized(monitor){need(published.get()==null);original=new PrivacyContactErrorOracle(d);published.set(original);}original.baseline();}catch(Throwable original){preparationFailure.set(original);}},"contact-f1-model-prepare");

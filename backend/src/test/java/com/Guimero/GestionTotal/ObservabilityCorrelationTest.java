@@ -1,5 +1,10 @@
 package com.Guimero.GestionTotal;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponseWrapper;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.atomic.AtomicInteger;
+
 import com.Guimero.GestionTotal.Observability.*;
 import jakarta.servlet.*;
 import jakarta.servlet.http.HttpServletResponse;
@@ -44,7 +49,7 @@ class ObservabilityCorrelationTest {
                 "synthetic-canary@example.invalid","Bearer synthetic-private-token",ID+"\r\nInjected: value",ID.replace("-4234-","-1234-")))values.add(List.of(value));
         for(var headers:values){
             events.clear();var request=new MockHttpServletRequest("POST","/not-recorded");for(String value:headers)request.addHeader(CorrelationFilter.HEADER,value);
-            request.setQueryString("private=synthetic-canary@example.invalid");request.setContent("synthetic-private-body".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            request.setQueryString("private=synthetic-canary@example.invalid");request.setContent("synthetic-private-body".getBytes(StandardCharsets.UTF_8));
             var response=new MockHttpServletResponse();filter.doFilter(request,response,(in,out)->{});destroyed(request);
             String accepted=response.getHeader(CorrelationFilter.HEADER);assertTrue(safeId(accepted));assertFalse(headers.contains(accepted));
             assertEquals(1,events.size());assertEquals(accepted,events.getFirst().id());assertNull(MDC.get("crmCorrelationId"));
@@ -141,11 +146,11 @@ class ObservabilityCorrelationTest {
     @Test void asyncOverloadsKeepCorrelationAndSuppliedWrapperBehavior() throws Exception {
         for(boolean explicit:new boolean[]{false,true}){
             events.clear();var request=new MockHttpServletRequest("GET","/");request.setAsyncSupported(true);request.addHeader(CorrelationFilter.HEADER,ID);
-            var response=new MockHttpServletResponse();var touches=new java.util.concurrent.atomic.AtomicInteger();
+            var response=new MockHttpServletResponse();var touches=new AtomicInteger();
             filter.doFilter(request,response,(in,out)->{
-                var observed=(jakarta.servlet.http.HttpServletRequest)in;
+                var observed=(HttpServletRequest)in;
                 if(explicit){
-                    var supplied=new jakarta.servlet.http.HttpServletResponseWrapper((HttpServletResponse)out){
+                    var supplied=new HttpServletResponseWrapper((HttpServletResponse)out){
                         @Override public void setHeader(String name,String value){touches.incrementAndGet();super.setHeader(name,value);}
                     };
                     observed.startAsync(in,supplied);

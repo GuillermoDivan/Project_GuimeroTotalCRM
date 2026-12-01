@@ -1,5 +1,15 @@
 package com.Guimero.GestionTotal;
 
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.util.concurrent.TimeUnit;
+import java.util.jar.JarFile;
+
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
@@ -29,9 +39,9 @@ final class QaDirectShutdown {
             if (scenario.startsWith("java-parent")) { nativeParent(receiver, scenario); return; }
             if (initiallyPartial) System.out.println("CRM_QA_DUMMY_WAIT phase=PARTIAL");
             if (scenario.equals("exit")) { receiver.close(); System.out.println(receiver.ack("CLOSED")); return; }
-            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             while (!receiver.stopped()) {
-                if (System.nanoTime() > deadline) throw new java.io.IOException("Own dummy timed out; no signal to another process");
+                if (System.nanoTime() > deadline) throw new IOException("Own dummy timed out; no signal to another process");
                 Thread.sleep(20);
             }
             receiver.close();
@@ -50,7 +60,7 @@ final class QaDirectShutdown {
                 child = QaProcessClose.launchSafetyDummy(resource, scenario.equals("java-parent-startup") ? "startup-error" : scenario.equals("java-parent-mismatch") ? "mismatch" : "normal", registered -> {
                     Process captured = (Process) registered.identity();
                     Thread reader = new Thread(() -> {
-                        try (var input = new java.io.BufferedReader(new java.io.InputStreamReader(captured.getInputStream(), StandardCharsets.UTF_8))) {
+                        try (var input = new BufferedReader(new InputStreamReader(captured.getInputStream(), StandardCharsets.UTF_8))) {
                             String line;
                             while ((line = input.readLine()) != null) registered.observe(line);
                         } catch (Exception failure) { registered.readerFailed(); }
@@ -64,18 +74,18 @@ final class QaDirectShutdown {
                 System.out.println("CRM_QA_NATIVE_RESULT verified=false observedExit=true startupFailure=true");
                 System.out.println(outer.ack("CLOSED")); return;
             }
-            if (!resource.request(child, false)) throw new java.io.IOException("Own child stop request denied");
-            if (!child.waitFor(10, java.util.concurrent.TimeUnit.SECONDS)) throw new java.io.IOException("Own Java dummy still alive pid=" + child.pid());
+            if (!resource.request(child, false)) throw new IOException("Own child stop request denied");
+            if (!child.waitFor(10, TimeUnit.SECONDS)) throw new IOException("Own Java dummy still alive pid=" + child.pid());
             resource.exited(); resource.awaitReader();
             boolean verified = resource.verified();
             resource.close(); outer.close();
             System.out.println("CRM_QA_NATIVE_RESULT verified=" + verified + " observedExit=true startupFailure=false");
             if (verified) System.out.println(outer.ack("CLOSED"));
-            else throw new java.io.IOException("BOUND/CLOSED receiver mismatch retained as incomplete");
+            else throw new IOException("BOUND/CLOSED receiver mismatch retained as incomplete");
         }
     }
-    private static boolean loadsBooter(java.net.URL jar) {
-        try (var loader = new java.net.URLClassLoader(new java.net.URL[]{jar}, null)) {
+    private static boolean loadsBooter(URL jar) {
+        try (var loader = new URLClassLoader(new URL[]{jar}, null)) {
             loader.loadClass("org.apache.maven.surefire.booter.ForkedBooter"); return true;
         } catch (Throwable failure) { return false; }
     }
@@ -84,7 +94,7 @@ final class QaDirectShutdown {
         Path normal = input.toAbsolutePath().normalize();
         int entries = 0, malformed = 0, missing = 0;
         boolean mainMatches, manifestExtended = false;
-        try (var jar = new java.util.jar.JarFile(normal.toFile())) {
+        try (var jar = new JarFile(normal.toFile())) {
             var attributes = jar.getManifest().getMainAttributes();
             mainMatches = "org.apache.maven.surefire.booter.ForkedBooter".equals(attributes.getValue("Main-Class"));
             String cp = attributes.getValue("Class-Path");
@@ -92,7 +102,7 @@ final class QaDirectShutdown {
                 entries++;
                 manifestExtended |= entry.contains("%3F") || entry.contains("%3f") || entry.contains("\\\\?\\");
                 try {
-                    var uri = normal.toUri().resolve(java.net.URI.create(entry));
+                    var uri = normal.toUri().resolve(URI.create(entry));
                     if (!"file".equals(uri.getScheme()) || !Files.exists(Path.of(uri))) missing++;
                 } catch (Exception invalid) { malformed++; }
             }
@@ -101,7 +111,7 @@ final class QaDirectShutdown {
         boolean windows = System.getProperty("os.name").startsWith("Windows");
         boolean extendedLoads = false, sameBytes = false;
         if (windows) {
-            var extended = new java.io.File("\\\\?\\" + normal);
+            var extended = new File("\\\\?\\" + normal);
             sameBytes = Arrays.equals(Files.readAllBytes(normal), Files.readAllBytes(extended.toPath()));
             extendedLoads = loadsBooter(extended.toURI().toURL());
         }
@@ -168,7 +178,7 @@ final class QaDirectShutdown {
         }
         private void append(String frame, long position) throws Exception {
             var bytes = ByteBuffer.wrap(frame.getBytes(StandardCharsets.UTF_8));
-            while (bytes.hasRemaining()) { int count = channel.write(bytes, position); if (count <= 0) throw new java.io.IOException("Incomplete control write"); position += count; }
+            while (bytes.hasRemaining()) { int count = channel.write(bytes, position); if (count <= 0) throw new IOException("Incomplete control write"); position += count; }
             channel.force(true);
         }
         synchronized boolean stop() throws Exception {
@@ -209,9 +219,9 @@ final class QaDirectShutdown {
             } catch (Throwable failure) { try { channel.close(); } catch (Throwable secondary) { failure.addSuppressed(secondary); } throw failure; }
         }
         private static String read(FileChannel channel) throws Exception {
-            long size = channel.size(); if (size > 65536) throw new java.io.IOException("Invalid control size");
+            long size = channel.size(); if (size > 65536) throw new IOException("Invalid control size");
             var bytes = ByteBuffer.allocate((int) size); long position = 0;
-            while (bytes.hasRemaining()) { int count = channel.read(bytes, position); if (count <= 0) throw new java.io.IOException("Incomplete control read"); position += count; }
+            while (bytes.hasRemaining()) { int count = channel.read(bytes, position); if (count <= 0) throw new IOException("Incomplete control read"); position += count; }
             return new String(bytes.array(), StandardCharsets.UTF_8);
         }
         synchronized boolean stopped() throws Exception { return QaDirectShutdown.stopped(read(channel), header); }

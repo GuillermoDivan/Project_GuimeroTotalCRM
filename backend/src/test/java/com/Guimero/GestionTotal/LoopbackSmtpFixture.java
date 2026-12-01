@@ -1,5 +1,9 @@
 package com.Guimero.GestionTotal;
 
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
+
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import java.net.*;
 import java.io.*;
@@ -117,10 +121,10 @@ final class LoopbackSmtpFixture implements AutoCloseable {
         }
         byte[] data = bytes.toByteArray(); int length = data.length;
         if (length > 0 && data[length - 1] == '\r') length--;
-        try { String line = StandardCharsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                .decode(java.nio.ByteBuffer.wrap(data, 0, length)).toString();
+        try { String line = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(data, 0, length)).toString();
             synchronized(observation) { if(line.equals("DATA"))dataPending=true;framingPending = false; } return line; }
-        catch (java.nio.charset.CharacterCodingException failure) {
+        catch (CharacterCodingException failure) {
             failSource(); // Publish under the same lock BEFORE exception unwind can close the peer and expose EOF.
             throw new IOException("SMTP_UTF8_INVALID");
         }

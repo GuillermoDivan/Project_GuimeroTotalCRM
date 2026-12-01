@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import java.lang.reflect.Method;
+import org.junit.platform.launcher.LauncherSessionListener;
+
 import java.io.*;
 import java.lang.reflect.Modifier;
 import java.util.*;
@@ -124,10 +127,10 @@ class PrivacyAdminNativeContractTest {
                     &&own.equals(BusinessFixtureMain.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(BusinessAcceptanceFixture.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(PrivacyTestLauncher.class.getProtectionDomain().getCodeSource().getLocation());need(privateCode);
-            var actual=Arrays.stream(PrivacyAdminNativeContractTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(java.lang.reflect.Method::getName).toList();
+            var actual=Arrays.stream(PrivacyAdminNativeContractTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(Method::getName).toList();
             need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
             var selections=METHODS.stream().map(name->new PrivacyTestLauncher.Selection(name,PrivacyAdminNativeContractTest.class.getName(),name)).toList();
-            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,org.junit.platform.launcher.LauncherSessionListener.class,boolean.class,Map.class);
+            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,LauncherSessionListener.class,boolean.class,Map.class);
             execute.setAccessible(true);outcome=(PrivacyTestLauncher.Outcome)execute.invoke(null,selections,null,false,results);
             identities=results.size()==METHODS.size()&&METHODS.stream().allMatch(results::containsKey);
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}

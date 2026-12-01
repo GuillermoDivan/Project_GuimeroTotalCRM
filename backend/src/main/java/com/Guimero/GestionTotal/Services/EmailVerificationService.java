@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal.Services;
 
+import java.time.Clock;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.Guimero.GestionTotal.Entities.EmailVerificationToken;
 import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Exceptions.EmailVerificationException;
@@ -23,7 +26,7 @@ import java.time.Instant;
 import java.util.Base64;
 
 @Service
-@RequiredArgsConstructor(onConstructor_ = @org.springframework.beans.factory.annotation.Autowired)
+@RequiredArgsConstructor(onConstructor_ = @Autowired)
 @Slf4j
 public class EmailVerificationService {
 
@@ -32,12 +35,12 @@ public class EmailVerificationService {
     private final JavaMailSender mailSender;
     private final RateLimitService rateLimitService;
     private final BusinessTransactions transactions;
-    @lombok.NonNull private final java.time.Clock clock;
+    @lombok.NonNull private final Clock clock;
     private final SecureRandom secureRandom = new SecureRandom();
 
     public EmailVerificationService(EmailVerificationTokenRepository tokenRepository, UserRepository userRepository,
                                     JavaMailSender mailSender, RateLimitService rateLimitService, BusinessTransactions transactions) {
-        this(tokenRepository, userRepository, mailSender, rateLimitService, transactions, java.time.Clock.systemUTC());
+        this(tokenRepository, userRepository, mailSender, rateLimitService, transactions, Clock.systemUTC());
     }
 
     @Value("${spring.mail.username}")

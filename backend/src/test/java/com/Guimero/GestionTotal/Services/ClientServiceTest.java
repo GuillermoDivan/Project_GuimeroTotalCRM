@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal.Services;
 
+import java.util.Date;
+
 import com.Guimero.GestionTotal.Dtos.Client.ClientResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Client.CreateClientDTO;
 import com.Guimero.GestionTotal.Dtos.Client.UpdateClientDTO;
@@ -47,9 +49,9 @@ class ClientServiceTest {
     private final Client client = TestFixtures.client(user, company, true);
     private final UUID id = client.getId();
     private final CreateClientDTO createDto = new CreateClientDTO("Juan", "Perez", "juan@example.com", "12345678",
-            new java.util.Date(), "1122334455", company.getId(), user.getId());
+            new Date(), "1122334455", company.getId(), user.getId());
     private final UpdateClientDTO updateDto = new UpdateClientDTO("Juan", "Perez", "juan2@example.com", "12345677",
-            new java.util.Date(), "1122334455", company.getId(), ClientStatusEnum.ACTIVE, true, user.getId());
+            new Date(), "1122334455", company.getId(), ClientStatusEnum.ACTIVE, true, user.getId());
 
     @Test
     void createResolvesEnabledRelations() {

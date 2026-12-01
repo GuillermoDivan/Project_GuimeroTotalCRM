@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+
 import java.time.Duration;
 import java.util.*;
 import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
@@ -171,8 +174,8 @@ final class PrivacyAdminAuthMailOracle {
         @Override public String toString(){return "ADMIN_ORACLE_BUNDLE_PRIVATE";}
     }
     private static String hash(String token) throws Exception {
-        return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                .digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(token.getBytes(StandardCharsets.UTF_8)));
     }
     /** Genuine, source-fixed fixture callbacks. Never accepts SQL, duration, account, or owner from JSON. */
     static Bundle forFixture(BusinessAcceptanceFixture f,Binding binding,String origin,long deadline){

@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import java.util.List;
+
 import java.io.PrintStream;
 import java.util.Objects;
 import java.util.Set;
@@ -110,7 +112,7 @@ final class BusinessFixtureOutput implements AutoCloseable {
         }
     }
 
-    void resource(Ids expected, String container, String session, java.util.List<String> volumes, String phase) {
+    void resource(Ids expected, String container, String session, List<String> volumes, String phase) {
         synchronized (LOCK) {
             requireActive(expected);
             if (container == null || !container.matches("[a-f0-9]{64}") || session == null

@@ -46,9 +46,49 @@ async function harness(t, program, initialEnv = {}, options = {}) {
     console: { error: value => messages.push(String(value)), log: value => messages.push(String(value)) },
     setTimeout(fn, ms) { const timer = { fn, ms, cleared: false };timers.push(timer);return timer; }, clearTimeout(timer) { timer.cleared = true; },
   });
-  vm.runInContext(body + '\nglobalThis.operator={docker,purgeLogs,inventory,cleanup,own,commandCapture,cancel,verifyPublication,publishedHttp,main};', context);
+  vm.runInContext(body + '\nglobalThis.operator={docker,purgeLogs,inventory,cleanup,own,commandCapture,cancel,verifyPublication,publishedHttp,composeArgs,verifyLowMemoryProfile,lowMemoryOverride,parseUpOptions,main};', context);
   return { root, operator: context.operator, calls, messages, children, timers, handlers, complete };
 }
+
+test('low-memory profile is applied only to its own run', async t => {
+  const h = await harness(t, () => ({}));
+  const base = { project: 'crm-fixture', run: 'synthetic', dbPort: null };
+  assert.equal(h.operator.composeArgs(base, 'create').some(x => String(x).endsWith('low-memory.yaml')), false);
+  const args = h.operator.composeArgs({ ...base, lowMemory: true }, 'create');
+  assert.equal(args.filter(x => String(x).endsWith('low-memory.yaml')).length, 1);
+  assert.equal(args.at(-1), 'create');
+});
+
+test('up options combine low-memory with a valid private DB port and reject invalid input', async t => {
+  const h = await harness(t, () => ({}));
+  const parsed = h.operator.parseUpOptions(['--low-memory', '--db-port', '13306']);
+  assert.equal(parsed.lowMemory, true);assert.equal(parsed.dbPort, 13306);
+  const defaultRun = h.operator.parseUpOptions([]);
+  assert.equal(defaultRun.lowMemory, false);assert.equal(defaultRun.dbPort, undefined);
+  for (const args of [['--low-memory', '--low-memory'], ['--db-port'], ['--db-port', '3306'], ['--db-port', '8080'], ['--db-port', 'no'], ['--unknown']]) {
+    assert.throws(() => h.operator.parseUpOptions(args));
+  }
+});
+
+test('cleanup remains available when a low-memory profile is missing or changed', async t => {
+  const h = await harness(t, () => ({}));
+  const state = { run: 'synthetic', lowMemory: true };
+  await h.operator.verifyLowMemoryProfile(state, 'down');
+  await h.operator.verifyLowMemoryProfile(state, 'reset');
+  await assert.rejects(h.operator.verifyLowMemoryProfile(state, 'up'));
+  const directory = path.join(h.root, 'reports', 'local-stack', state.run);
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, 'low-memory.yaml'), 'changed');
+  await h.operator.verifyLowMemoryProfile(state, 'down');
+  await assert.rejects(h.operator.verifyLowMemoryProfile(state, 'up'), error => error.code === 'LOW_MEMORY_PROFILE_CHANGED');
+});
+
+test('low-memory mysql health check uses a private temporary credentials file and removes it', async t => {
+  const h = await harness(t, () => ({}));
+  assert.match(h.operator.lowMemoryOverride, /mktemp \/dev\/shm\/crm-health\./);
+  assert.match(h.operator.lowMemoryOverride, /umask 077/);
+  assert.match(h.operator.lowMemoryOverride, /trap .*rm -f/);
+});
 
 test('original Docker wrapper retains split UTF8 and announces stderr even for native exit zero without payload forwarding', async t => {
   const secret = 'synthetic-canary@example.invalid';

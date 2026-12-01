@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import java.util.stream.IntStream;
+
 import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.Environment;
@@ -10,7 +12,7 @@ import java.util.*;
 final class PrivacyRuntimePolicy {
     static final String PROFILE = "crm052-privacy-real";
     static final String SCOPE = "CRM052_BACKEND_REAL";
-    static final List<String> CASES = java.util.stream.IntStream.rangeClosed(1, 10).mapToObj(i -> "REAL-R%02d".formatted(i)).toList();
+    static final List<String> CASES = IntStream.rangeClosed(1, 10).mapToObj(i -> "REAL-R%02d".formatted(i)).toList();
     record Identity(String run, String daemon, String image, String container, String session, String host, int port,
                     String schema, Map<String, String> labels, List<String> mounts) { }
     static void require(boolean valid) { if (!valid) throw new IllegalStateException("PRIVACY_RUNTIME_ADMISSION_REJECTED"); }

@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal.Services;
 
+import org.junit.jupiter.api.Assertions;
+import org.mockito.ArgumentCaptor;
+
 import com.Guimero.GestionTotal.Entities.Contact;
 import com.Guimero.GestionTotal.TestFixtures;
 import org.junit.jupiter.api.Test;
@@ -30,14 +33,14 @@ class ContactNotificationServiceTest {
 
         service.sendNewContactNotification(contact);
 
-        var captor = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
+        var captor = ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mailSender).send(captor.capture());
         SimpleMailMessage message = captor.getValue();
         assertEquals("from@example.com", message.getFrom());
         assertEquals("to@example.com", message.getTo()[0]);
         assertEquals(contact.getEmail(), message.getReplyTo());
         assertEquals("Nuevo mensaje de contacto: " + contact.getSubject(), message.getSubject());
-        org.junit.jupiter.api.Assertions.assertTrue(message.getText().contains(contact.getMessage()));
+        Assertions.assertTrue(message.getText().contains(contact.getMessage()));
     }
 
     @Test
@@ -49,7 +52,7 @@ class ContactNotificationServiceTest {
 
         service.sendNewContactNotification(contact);
 
-        var captor = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
+        var captor = ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mailSender).send(captor.capture());
         assertTrue(captor.getValue().getText().contains("Empresa: No informado"));
     }

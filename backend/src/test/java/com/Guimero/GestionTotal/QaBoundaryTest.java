@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.core.env.MapPropertySource;
@@ -11,7 +13,7 @@ class QaBoundaryTest {
         try (var context = new GenericApplicationContext()) {
             context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("sentinel", Map.of(
                     "spring.datasource.url", "jdbc:mysql://127.0.0.1:1/sentinel", "spring.jpa.hibernate.ddl-auto", "create-drop")));
-            var created = new java.util.concurrent.atomic.AtomicBoolean();
+            var created = new AtomicBoolean();
             context.registerBean("sentinelDatasource", Object.class, () -> { created.set(true); return new Object(); });
             QaBoundary.install(context, "negative");
             assertThrows(IllegalStateException.class, context::refresh);

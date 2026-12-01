@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import java.io.IOException;
+
 import com.Guimero.GestionTotal.Observability.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -93,7 +95,7 @@ class ObservabilityEventLogTest {
                     if(invocation.getMethod().getName().equals("getOwner")&&invocation.getArgument(0) instanceof Path candidate
                             &&candidate.getFileName().toString().matches("\\.owner-[a-f0-9-]{36}")){
                         actualProbe.set(candidate);
-                        probeVisible.countDown();if(!releaseProbe.await(5,TimeUnit.SECONDS))throw new java.io.IOException("fixture barrier timeout");
+                        probeVisible.countDown();if(!releaseProbe.await(5,TimeUnit.SECONDS))throw new IOException("fixture barrier timeout");
                     }
                     return invocation.callRealMethod();
                 })){
@@ -109,7 +111,7 @@ class ObservabilityEventLogTest {
             }
             finally{releaseProbe.countDown();contender.join(5000);}
             assertFalse(contender.isAlive(),"own contender thread did not terminate");assertNotNull(maintenanceFailure.get());
-            assertInstanceOf(java.io.IOException.class,maintenanceFailure.get());
+            assertInstanceOf(IOException.class,maintenanceFailure.get());
             assertEquals("PRIVATE_OPERATIONAL_LOG_STORAGE_UNSAFE",maintenanceFailure.get().getMessage());
             assertFalse(Files.exists(actualProbe.get(),LinkOption.NOFOLLOW_LINKS));
             assertFalse(Files.exists(actualProbe.get().getParent(),LinkOption.NOFOLLOW_LINKS));

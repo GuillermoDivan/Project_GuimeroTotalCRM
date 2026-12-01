@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import java.time.Duration;
+import java.time.LocalDateTime;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import java.time.LocalDate;
 import java.util.*;
@@ -40,7 +43,7 @@ class BusinessApiMySqlIT {
         var activeTokens = fixture.login(account); // Fresh active refresh, never consumed before advancing.
         fixture.request("GET", "/users/" + id, null, activeTokens.access(), 200);
         var beforeExpiry = fixture.graph();
-        fixture.clock.advance(java.time.Duration.ofHours(48).plusSeconds(61)); // Original TTLs, no override.
+        fixture.clock.advance(Duration.ofHours(48).plusSeconds(61)); // Original TTLs, no override.
         fixture.request("GET", "/users/" + id, null, activeTokens.access(), 401);
         fixture.request("POST", "/auth/refresh", Map.of("refresh", activeTokens.refresh()), null, 401);
         check(fixture.graph().equals(beforeExpiry));
@@ -200,14 +203,14 @@ class BusinessApiMySqlIT {
         String original = fixture.confirmation(account); int attempts = fixture.mailAttempts(); var before = fixture.graph();
         var response = fixture.request("POST", "/auth/resend-verification", Map.of("email", account.email()), null, 200);
         check(fixture.graph().equals(before) && fixture.mailAttempts() == attempts); fixture.noPendingMail();
-        fixture.clock.advance(java.time.Duration.ofSeconds(61));
+        fixture.clock.advance(Duration.ofSeconds(61));
         check(fixture.request("POST", "/auth/resend-verification", Map.of("email", account.email()), null, 200).equals(response));
         String replacement = fixture.confirmation(account); check(!replacement.equals(original));
         check(fixture.mailAttempts() == attempts + 1);
         check(fixture.scalar("SELECT COUNT(*) FROM email_verification_tokens t JOIN usuarios u ON u.id=t.user_id WHERE u.email=? AND t.consumedAt IS NULL", account.email()).equals("1"));
         var replaced = fixture.graph();
         rejected(fixture, "POST", "/auth/verify-email", Map.of("token", original), null, 400, "EMAIL_VERIFICATION_FAILED", replaced);
-        fixture.clock.advance(java.time.Duration.ofHours(24).plusSeconds(1));
+        fixture.clock.advance(Duration.ofHours(24).plusSeconds(1));
         rejected(fixture, "POST", "/auth/verify-email", Map.of("token", replacement), null, 400, "EMAIL_VERIFICATION_FAILED", replaced);
         rejected(fixture, "POST", "/auth/login", Map.of("email", account.email(), "password", account.password()), null, 403, "EMAIL_NOT_VERIFIED", replaced);
         check(fixture.scalar("SELECT emailVerified FROM usuarios WHERE email=?", account.email()).equals("0"));
@@ -229,11 +232,11 @@ class BusinessApiMySqlIT {
             var fields = new HashSet<String>(); persisted.fieldNames().forEachRemaining(fields::add);
             check(fields.equals(Set.of("id", "name", "email", "company", "subject", "message", "createdAt")));
             for (String field : List.of("id", "name", "email", "company", "subject", "message")) check(persisted.path(field).equals(created.path(field)));
-            var persistedTime = java.time.LocalDateTime.parse(persisted.path("createdAt").asText());
-            check(persistedTime.equals(java.time.LocalDateTime.parse(fixture.scalar("SELECT DATE_FORMAT(createdAt,'%Y-%m-%dT%H:%i:%s.%f') FROM mensajes_contacto WHERE HEX(id)=REPLACE(UPPER(?),'-','')", id))));
+            var persistedTime = LocalDateTime.parse(persisted.path("createdAt").asText());
+            check(persistedTime.equals(LocalDateTime.parse(fixture.scalar("SELECT DATE_FORMAT(createdAt,'%Y-%m-%dT%H:%i:%s.%f') FROM mensajes_contacto WHERE HEX(id)=REPLACE(UPPER(?),'-','')", id))));
             // The existing schema is datetime(6); Java @PrePersist can return nanoseconds on create.
-            check(java.time.Duration.between(java.time.LocalDateTime.parse(created.path("createdAt").asText()), persistedTime).abs()
-                    .compareTo(java.time.Duration.ofNanos(1000)) < 0);
+            check(Duration.between(LocalDateTime.parse(created.path("createdAt").asText()), persistedTime).abs()
+                    .compareTo(Duration.ofNanos(1000)) < 0);
         }
         var graph = fixture.graph();
         for (String route : List.of("/contact-message/" + ids.getFirst(), "/contact-message", "/contact-message/search?query=Match")) {

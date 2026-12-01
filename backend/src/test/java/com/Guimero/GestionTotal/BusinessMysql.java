@@ -1,5 +1,12 @@
 package com.Guimero.GestionTotal;
 
+import java.net.InetAddress;
+import java.net.URI;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.utility.ResourceReaper;
+
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.PortBinding;
@@ -64,10 +71,10 @@ final class BusinessMysql extends MySQLContainer<BusinessMysql> {
     private void inventoryReaper() {
         try {
             // TC1.21.3 has no public accessor. Read the actual factory-held object, never adopt by name/PID.
-            var reaper = org.testcontainers.utility.ResourceReaper.instance();
+            var reaper = ResourceReaper.instance();
             require(reaper.getClass().getName().equals("org.testcontainers.utility.RyukResourceReaper"));
             var field = reaper.getClass().getDeclaredField("ryukContainer"); field.setAccessible(true);
-            var owned = (org.testcontainers.containers.GenericContainer<?>) field.get(reaper);
+            var owned = (GenericContainer<?>) field.get(reaper);
             String id = owned.getContainerId(); var info = dockerClient.inspectContainerCmd(id).exec();
             require(id.equals(info.getId()) && "true".equals(info.getConfig().getLabels().get("org.testcontainers.ryuk"))
                     && info.getName().equals("/testcontainers-ryuk-" + DockerClientFactory.SESSION_ID));
@@ -99,24 +106,24 @@ final class BusinessMysql extends MySQLContainer<BusinessMysql> {
         require(route.equals(System.getenv("TESTCONTAINERS_HOST_OVERRIDE")));
         if(Set.of("127.0.0.1","localhost").contains(route))return;
         require(System.getProperty("os.name").equals("Linux") && endpoint.startsWith("unix:///"));
-        var socket=java.nio.file.Path.of(java.net.URI.create(endpoint)).toRealPath();
-        require((((Number)java.nio.file.Files.getAttribute(socket,"unix:mode")).intValue() & 0170000)==0140000);
+        var socket=Path.of(URI.create(endpoint)).toRealPath();
+        require((((Number)Files.getAttribute(socket,"unix:mode")).intValue() & 0170000)==0140000);
         String runner=System.getenv("CRM_QA_DOCKER_RUNNER_ID"), override=System.getenv("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE");
         require(runner != null && runner.matches("[a-f0-9]{64}"));
-        var own=org.testcontainers.DockerClientFactory.instance().client().inspectContainerCmd(runner).exec();
-        String hostname=java.nio.file.Files.readString(java.nio.file.Path.of("/etc/hostname")).trim();
+        var own=DockerClientFactory.instance().client().inspectContainerCmd(runner).exec();
+        String hostname=Files.readString(Path.of("/etc/hostname")).trim();
         require(runner.equals(own.getId()) && runner.startsWith(hostname) && hostname.equals(own.getConfig().getHostName())
                 && "CRM-048".equals(own.getConfig().getLabels().get("crm.qa.runner")));
         require(override != null && own.getMounts().stream().anyMatch(m->{
-            try{return java.nio.file.Path.of(m.getDestination().getPath()).toRealPath().equals(socket) && override.equals(m.getSource());}
+            try{return Path.of(m.getDestination().getPath()).toRealPath().equals(socket) && override.equals(m.getSource());}
             catch(Exception failure){return false;}
         }));
-        String gateway=java.nio.file.Files.readAllLines(java.nio.file.Path.of("/proc/net/route")).stream().map(line->line.trim().split("\\s+"))
+        String gateway=Files.readAllLines(Path.of("/proc/net/route")).stream().map(line->line.trim().split("\\s+"))
                 .filter(parts->parts.length>2 && parts[1].equals("00000000")).map(parts->{
                     String h=parts[2];return Integer.parseInt(h.substring(6,8),16)+"."+Integer.parseInt(h.substring(4,6),16)+"."+Integer.parseInt(h.substring(2,4),16)+"."+Integer.parseInt(h.substring(0,2),16);
                 }).findFirst().orElse("");
         require(Set.of("host.docker.internal","gateway.docker.internal").contains(route) || route.equals(gateway));
-        for(var address:java.net.InetAddress.getAllByName(route)) require(address.isLoopbackAddress() || address.isSiteLocalAddress());
+        for(var address:InetAddress.getAllByName(route)) require(address.isLoopbackAddress() || address.isSiteLocalAddress());
     }
     synchronized String url() {
         bound();int port=getMappedPort(3306);

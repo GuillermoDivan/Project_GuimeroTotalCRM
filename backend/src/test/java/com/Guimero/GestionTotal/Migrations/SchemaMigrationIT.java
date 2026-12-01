@@ -1,5 +1,41 @@
 package com.Guimero.GestionTotal.Migrations;
 
+import com.zaxxer.hikari.HikariDataSource;
+import java.io.IOException;
+import java.io.Reader;
+import java.io.StringReader;
+import java.net.URL;
+import java.net.URLClassLoader;
+import java.nio.charset.StandardCharsets;
+import java.sql.SQLFeatureNotSupportedException;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.Date;
+import java.util.Enumeration;
+import java.util.jar.JarEntry;
+import java.util.jar.JarOutputStream;
+import javax.sql.DataSource;
+import org.flywaydb.core.api.ResourceProvider;
+import org.flywaydb.core.api.configuration.ClassicConfiguration;
+import org.flywaydb.core.api.resource.LoadableResource;
+import org.mockito.Mockito;
+import org.springframework.beans.factory.config.BeanPostProcessor;
+import org.springframework.boot.ApplicationRunner;
+import org.springframework.boot.autoconfigure.orm.jpa.HibernateProperties;
+import org.springframework.boot.autoconfigure.orm.jpa.HibernatePropertiesCustomizer;
+import org.springframework.boot.autoconfigure.orm.jpa.HibernateSettings;
+import org.springframework.boot.autoconfigure.orm.jpa.JpaProperties;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.web.context.WebServerInitializedEvent;
+import org.springframework.context.ApplicationListener;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean;
+
 import com.Guimero.GestionTotal.GestionTotalApplication;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.flywaydb.core.Flyway;
@@ -24,7 +60,7 @@ public class SchemaMigrationIT {
     static Path report;
     static final AtomicInteger webStarted = new AtomicInteger();
     static final AtomicInteger jpaInitialized = new AtomicInteger();
-    static com.zaxxer.hikari.HikariDataSource lastMysqlPool;
+    static HikariDataSource lastMysqlPool;
     static final String USER = "00000000000000000000000000000001", COMPANY = "00000000000000000000000000000002",
             CLIENT = "00000000000000000000000000000003", TASK = "00000000000000000000000000000004";
 
@@ -44,42 +80,42 @@ public class SchemaMigrationIT {
         @Override public Connection getConnection(String user, String password) throws SQLException { throw new SQLException("No overrides"); }
         @Override public int getLoginTimeout() { return 5; } // Actual fixed Connector/J connectTimeout=5000, not AbstractDataSource's zero.
         @Override public void setLoginTimeout(int seconds) throws SQLException {
-            if (seconds < 5) throw new java.sql.SQLFeatureNotSupportedException("Fixed owned connect timeout is five seconds");
+            if (seconds < 5) throw new SQLFeatureNotSupportedException("Fixed owned connect timeout is five seconds");
         }
     }
-    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    @TestConfiguration(proxyBeanMethods = false)
     static class FixtureBeans {
-        @Bean @Primary javax.sql.DataSource dataSource() { return new BoundSource(); }
-        @Bean @Primary JavaMailSender mailSender() { return org.mockito.Mockito.mock(JavaMailSender.class); }
+        @Bean @Primary DataSource dataSource() { return new BoundSource(); }
+        @Bean @Primary JavaMailSender mailSender() { return Mockito.mock(JavaMailSender.class); }
     }
-    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    @TestConfiguration(proxyBeanMethods = false)
     static class HikariMysqlFixtureBeans {
-        @Bean @Primary JavaMailSender mailSender() { return org.mockito.Mockito.mock(JavaMailSender.class); }
-        @Bean(destroyMethod = "close") @Primary com.zaxxer.hikari.HikariDataSource dataSource() {
-            var pool = new com.zaxxer.hikari.HikariDataSource();
+        @Bean @Primary JavaMailSender mailSender() { return Mockito.mock(JavaMailSender.class); }
+        @Bean(destroyMethod = "close") @Primary HikariDataSource dataSource() {
+            var pool = new HikariDataSource();
             pool.setPoolName("crm051-owned-mysql"); pool.setDataSource(new BoundSource());
             pool.setMaximumPoolSize(2); pool.setMinimumIdle(0); pool.setConnectionTimeout(15000);
             pool.setThreadFactory(MigrationFixtureControl::poolThread);
             pool.setInitializationFailTimeout(1); MigrationFixtureControl.pool(pool); lastMysqlPool = pool;
             return pool;
         }
-        @Bean org.springframework.boot.ApplicationRunner poolFailure(org.springframework.core.env.Environment env) {
+        @Bean ApplicationRunner poolFailure(Environment env) {
             return args -> { if (env.getProperty("fixture.pool.fail", Boolean.class, false)) throw new IllegalStateException("CRM051_INDUCED_POOL_STARTUP_FAILURE"); };
         }
     }
-    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    @TestConfiguration(proxyBeanMethods = false)
     static class H2FixtureBeans {
-        @Bean @Primary JavaMailSender mailSender() { return org.mockito.Mockito.mock(JavaMailSender.class); }
+        @Bean @Primary JavaMailSender mailSender() { return Mockito.mock(JavaMailSender.class); }
     }
-    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    @TestConfiguration(proxyBeanMethods = false)
     static class LateJpaOverride {
-        @Bean org.springframework.boot.autoconfigure.orm.jpa.HibernatePropertiesCustomizer lateCreate() {
+        @Bean HibernatePropertiesCustomizer lateCreate() {
             return properties -> properties.put("hibernate.hbm2ddl.auto", "create");
         }
     }
-    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    @TestConfiguration(proxyBeanMethods = false)
     static class LateCatalogOverride {
-        @Bean org.springframework.boot.autoconfigure.orm.jpa.HibernatePropertiesCustomizer lateDestination(org.springframework.core.env.Environment env) {
+        @Bean HibernatePropertiesCustomizer lateDestination(Environment env) {
             return properties -> properties.put(env.getRequiredProperty("fixture.jpa.destination-key"), "other_crm_schema");
         }
     }
@@ -106,18 +142,18 @@ public class SchemaMigrationIT {
                 : new SpringApplication(GestionTotalApplication.class, hikari ? HikariMysqlFixtureBeans.class : FixtureBeans.class);
         app.addInitializers(application -> {
             MigrationFixtureControl.context(application);
-            application.addBeanFactoryPostProcessor(factory -> factory.addBeanPostProcessor(new org.springframework.beans.factory.config.BeanPostProcessor() {
+            application.addBeanFactoryPostProcessor(factory -> factory.addBeanPostProcessor(new BeanPostProcessor() {
                 @Override public Object postProcessBeforeInitialization(Object bean, String name) {
-                    if (bean instanceof org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean) MigrationFixtureControl.checkpoint("CONTEXT");
+                    if (bean instanceof LocalContainerEntityManagerFactoryBean) MigrationFixtureControl.checkpoint("CONTEXT");
                     return bean;
                 }
                 @Override public Object postProcessAfterInitialization(Object bean, String name) {
-                    if (bean instanceof org.springframework.orm.jpa.LocalContainerEntityManagerFactoryBean) jpaInitialized.incrementAndGet();
+                    if (bean instanceof LocalContainerEntityManagerFactoryBean) jpaInitialized.incrementAndGet();
                     return bean;
                 }
             }));
         });
-        app.addListeners((org.springframework.context.ApplicationListener<org.springframework.boot.web.context.WebServerInitializedEvent>) event -> webStarted.incrementAndGet());
+        app.addListeners((ApplicationListener<WebServerInitializedEvent>) event -> webStarted.incrementAndGet());
         var props = new TreeMap<String, String>(Map.ofEntries(
                 Map.entry("DB_URL", database.getJdbcUrl()), Map.entry("DB_USERNAME", database.getUsername()), Map.entry("DB_PASSWORD", database.getPassword()),
                 Map.entry("JWT_SECRET", "01234567890123456789012345678901"), Map.entry("MAIL_USERNAME", "fixture@example.test"),
@@ -148,7 +184,7 @@ public class SchemaMigrationIT {
             assertEquals("validate", app.getEnvironment().getProperty("spring.jpa.hibernate.ddl-auto"));
             assertEquals("validate", app.getBean(EntityManagerFactory.class).getProperties().get("hibernate.hbm2ddl.auto"));
             assertEquals(0, app.getBean(Flyway.class).getConfiguration().getIgnoreMigrationPatterns().length);
-            assertSame(app.getBean(javax.sql.DataSource.class), app.getBean(Flyway.class).getConfiguration().getDataSource());
+            assertSame(app.getBean(DataSource.class), app.getBean(Flyway.class).getConfiguration().getDataSource());
         }
         var before = snapshot("empty-migrated");
         try (var app = context(Map.of())) { assertNotNull(app.getBean(EntityManagerFactory.class)); }
@@ -282,7 +318,7 @@ public class SchemaMigrationIT {
     @Test @Order(9) void h2DefaultCoexistsWithFlywayDisabledAndPoolCloses() throws Exception {
         var app = new SpringApplication(GestionTotalApplication.class, H2FixtureBeans.class);
         app.addInitializers(MigrationFixtureControl::context);
-        com.zaxxer.hikari.HikariDataSource pool;
+        HikariDataSource pool;
         try (var context = app.run("--spring.config.location=" + Path.of("src/test/resources/application.properties").toAbsolutePath().toUri(),
                 "--server.port=0", "--server.address=127.0.0.1", "--spring.main.allow-bean-definition-overriding=true",
                 "--spring.mail.host=127.0.0.1", "--spring.mail.port=0", "--management.health.mail.enabled=false")) {
@@ -291,7 +327,7 @@ public class SchemaMigrationIT {
             assertEquals("false", context.getEnvironment().getProperty("spring.flyway.enabled"));
             assertTrue(context.getBeansOfType(Flyway.class).isEmpty());
             assertTrue(context.getBean(EntityManagerFactory.class).isOpen());
-            pool = context.getBean(com.zaxxer.hikari.HikariDataSource.class);
+            pool = context.getBean(HikariDataSource.class);
             assertEquals("jdbc:h2:mem:gestiontotal-test;MODE=MySQL;DB_CLOSE_DELAY=-1", pool.getJdbcUrl());
         }
         assertTrue(pool.isClosed()); System.out.println("CRM051_H2 poolClosed=true flyway=disabled");
@@ -318,13 +354,13 @@ public class SchemaMigrationIT {
         assertRejectedStateUnchanged("extra-history-99", () -> CheckedMysqlMigration.migrate(flyway()));
     }
     @Test @Order(11) void bracketJpaOverridesAreRejectedBeforeJdbcAndFinalMapIsValidate() throws Exception {
-        var bindingEnvironment = new org.springframework.core.env.StandardEnvironment();
-        bindingEnvironment.getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("bracket-counterexample", Map.of(
+        var bindingEnvironment = new StandardEnvironment();
+        bindingEnvironment.getPropertySources().addFirst(new MapPropertySource("bracket-counterexample", Map.of(
                 "spring.jpa.hibernate.ddl-auto", "validate", "spring.jpa.properties[hibernate.hbm2ddl.auto]", "create")));
-        var binder = org.springframework.boot.context.properties.bind.Binder.get(bindingEnvironment);
-        var jpa = binder.bind("spring.jpa", org.springframework.boot.context.properties.bind.Bindable.of(org.springframework.boot.autoconfigure.orm.jpa.JpaProperties.class)).get();
-        var hibernate = binder.bind("spring.jpa.hibernate", org.springframework.boot.context.properties.bind.Bindable.of(org.springframework.boot.autoconfigure.orm.jpa.HibernateProperties.class)).get();
-        assertEquals("create", hibernate.determineHibernateProperties(jpa.getProperties(), new org.springframework.boot.autoconfigure.orm.jpa.HibernateSettings()).get("hibernate.hbm2ddl.auto"));
+        var binder = Binder.get(bindingEnvironment);
+        var jpa = binder.bind("spring.jpa", Bindable.of(JpaProperties.class)).get();
+        var hibernate = binder.bind("spring.jpa.hibernate", Bindable.of(HibernateProperties.class)).get();
+        assertEquals("create", hibernate.determineHibernateProperties(jpa.getProperties(), new HibernateSettings()).get("hibernate.hbm2ddl.auto"));
         // Actual Boot binding reproduces the old precedence without opening JPA/DB or claiming observed data loss.
         reset(); flyway("1").migrate(); try (var connection = database.connect()) { seed(connection, false); }
         CheckedMysqlMigration.migrate(flyway());
@@ -400,14 +436,14 @@ public class SchemaMigrationIT {
     }
     @Test @Order(14) void hikariMysqlJpaRoundtripPreservesTemporalUuidOrdinalAndNullValues() throws Exception {
         reset();
-        var instant = java.time.Instant.parse("2026-01-02T03:04:05.123456Z");
-        var local = java.time.LocalDateTime.parse("2026-02-03T04:05:06.123456");
-        var birth = java.util.Date.from(java.time.Instant.parse("2000-02-03T12:34:56.123Z"));
-        com.zaxxer.hikari.HikariDataSource pool;
+        var instant = Instant.parse("2026-01-02T03:04:05.123456Z");
+        var local = LocalDateTime.parse("2026-02-03T04:05:06.123456");
+        var birth = Date.from(Instant.parse("2000-02-03T12:34:56.123Z"));
+        HikariDataSource pool;
         EntityManagerFactory factory;
         var observation = new LinkedHashMap<String, Object>();
         try (var app = hikariContext(Map.of())) {
-            pool = app.getBean(com.zaxxer.hikari.HikariDataSource.class); factory = app.getBean(EntityManagerFactory.class);
+            pool = app.getBean(HikariDataSource.class); factory = app.getBean(EntityManagerFactory.class);
             assertFalse(pool.isClosed()); assertTrue(factory.isOpen());
             assertEquals("validate", factory.getProperties().get("hibernate.hbm2ddl.auto"));
             assertSame(pool, app.getBean(Flyway.class).getConfiguration().getDataSource());
@@ -465,7 +501,7 @@ public class SchemaMigrationIT {
                     }
                 } catch (Throwable error) { if (transaction.isActive()) transaction.rollback(); throw error; }
             }
-            observation.put("runtime", Map.of("java", Runtime.version().toString(), "jvmZone", java.time.ZoneId.systemDefault().toString(),
+            observation.put("runtime", Map.of("java", Runtime.version().toString(), "jvmZone", ZoneId.systemDefault().toString(),
                     "userTimezone", System.getProperty("user.timezone", "unset"), "hibernateJdbcTimezone", String.valueOf(factory.getProperties().get("hibernate.jdbc.time_zone")),
                     "inputDateEpochMillis", birth.getTime(), "inputInstant", instant.toString(), "inputLocalDateTime", local.toString()));
             assertEquals(0, pool.getHikariPoolMXBean().getActiveConnections());
@@ -501,15 +537,15 @@ public class SchemaMigrationIT {
         }
     }
     static Flyway flywayWithClassLoader(ClassLoader loader) {
-        var configuration = new org.flywaydb.core.api.configuration.ClassicConfiguration(flyway().getConfiguration());
+        var configuration = new ClassicConfiguration(flyway().getConfiguration());
         configuration.setClassLoader(loader); return new Flyway(configuration);
     }
-    static java.net.URLClassLoader sqlClasspath(String name, String format, String additional) throws Exception {
+    static URLClassLoader sqlClasspath(String name, String format, String additional) throws Exception {
         String root = "db/migration/mysql";
         var scripts = originalScripts();
         if (additional != null) scripts.put(additional, "CREATE TABLE nested_callback_probe (id int);");
         Path destination = report.resolve("classpath-probes").resolve(name); Files.createDirectories(destination);
-        java.net.URL url;
+        URL url;
         if (format.equals("directory")) {
             for (var entry : scripts.entrySet()) {
                 Path file = destination.resolve(root).resolve(entry.getKey()); Files.createDirectories(file.getParent()); Files.writeString(file, entry.getValue());
@@ -517,22 +553,22 @@ public class SchemaMigrationIT {
             url = destination.toUri().toURL();
         } else {
             Path jar = destination.resolve("own-sql-probe.jar");
-            try (var out = new java.util.jar.JarOutputStream(Files.newOutputStream(jar))) {
+            try (var out = new JarOutputStream(Files.newOutputStream(jar))) {
                 if (format.equals("jar")) for (String directory : List.of("db/", "db/migration/", root + "/", root + "/sub/")) {
-                    out.putNextEntry(new java.util.jar.JarEntry(directory)); out.closeEntry();
+                    out.putNextEntry(new JarEntry(directory)); out.closeEntry();
                 }
                 for (var entry : scripts.entrySet()) {
-                    out.putNextEntry(new java.util.jar.JarEntry(root + "/" + entry.getKey()));
-                    out.write(entry.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8)); out.closeEntry();
+                    out.putNextEntry(new JarEntry(root + "/" + entry.getKey()));
+                    out.write(entry.getValue().getBytes(StandardCharsets.UTF_8)); out.closeEntry();
                 }
             }
             url = jar.toUri().toURL();
         }
-        return new java.net.URLClassLoader(new java.net.URL[]{url}, SchemaMigrationIT.class.getClassLoader()) {
-            @Override public java.util.Enumeration<java.net.URL> getResources(String name) throws java.io.IOException {
+        return new URLClassLoader(new URL[]{url}, SchemaMigrationIT.class.getClassLoader()) {
+            @Override public Enumeration<URL> getResources(String name) throws IOException {
                 return name.equals(root) || name.equals(root + "/") ? findResources(name) : super.getResources(name);
             }
-            @Override public java.net.URL getResource(String name) {
+            @Override public URL getResource(String name) {
                 return name.startsWith(root) ? findResource(name) : super.getResource(name);
             }
         };
@@ -557,18 +593,18 @@ public class SchemaMigrationIT {
         return result;
     }
     static Flyway withScripts(Map<String, String> scripts) {
-        var resources = scripts.entrySet().stream().map(entry -> new org.flywaydb.core.api.resource.LoadableResource() {
-            public java.io.Reader read() { return new java.io.StringReader(entry.getValue()); }
+        var resources = scripts.entrySet().stream().map(entry -> new LoadableResource() {
+            public Reader read() { return new StringReader(entry.getValue()); }
             public String getAbsolutePath() { return "fixed-test/" + entry.getKey(); }
             public String getAbsolutePathOnDisk() { return null; }
             public String getFilename() { return entry.getKey(); }
             public String getRelativePath() { return entry.getKey(); }
         }).toList();
-        return Flyway.configure().configuration(flyway().getConfiguration()).resourceProvider(new org.flywaydb.core.api.ResourceProvider() {
-            public org.flywaydb.core.api.resource.LoadableResource getResource(String name) { return resources.stream().filter(r -> r.getFilename().equals(name)).findFirst().orElse(null); }
-            public Collection<org.flywaydb.core.api.resource.LoadableResource> getResources(String prefix, String[] suffixes) {
+        return Flyway.configure().configuration(flyway().getConfiguration()).resourceProvider(new ResourceProvider() {
+            public LoadableResource getResource(String name) { return resources.stream().filter(r -> r.getFilename().equals(name)).findFirst().orElse(null); }
+            public Collection<LoadableResource> getResources(String prefix, String[] suffixes) {
                 return resources.stream().filter(r -> r.getFilename().startsWith(prefix) && Arrays.stream(suffixes).anyMatch(r.getFilename()::endsWith))
-                        .map(r -> (org.flywaydb.core.api.resource.LoadableResource) r).toList();
+                        .map(r -> (LoadableResource) r).toList();
             }
         }).load();
     }

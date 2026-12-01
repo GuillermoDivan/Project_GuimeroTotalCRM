@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal.Security.RateLimiting;
 
+import java.util.concurrent.TimeUnit;
+import org.slf4j.LoggerFactory;
+
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -89,7 +92,7 @@ class RateLimitServiceTest {
     @Test void slowStoreIsMeasuredAndAggregatedAlertsCannotLeakExceptionContent() {
         var faulty = mock(RateLimitBucketStore.class);
         var limiter = new RateLimitService(properties, faulty, meters);
-        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(RateLimitService.class);
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(RateLimitService.class);
         var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         logs.start();
         logger.addAppender(logs);
@@ -97,7 +100,7 @@ class RateLimitServiceTest {
             doAnswer(invocation -> { Thread.sleep(5); throw new IllegalStateException("PRIVATE_SYNTHETIC_TOKEN_EMAIL_BODY"); })
                     .when(faulty).consume(anyString(), anyString());
             for (int i = 0; i < 10; i++) limiter.checkEmail("contact-email", "synthetic@example.test");
-            assertTrue(meters.get("crm.rate.limit.store.latency").timer().totalTime(java.util.concurrent.TimeUnit.MILLISECONDS) >= 50);
+            assertTrue(meters.get("crm.rate.limit.store.latency").timer().totalTime(TimeUnit.MILLISECONDS) >= 50);
             assertEquals(1, logs.list.size());
             assertFalse(logs.list.getFirst().getFormattedMessage().contains("PRIVATE_SYNTHETIC"));
             assertNull(logs.list.getFirst().getThrowableProxy());

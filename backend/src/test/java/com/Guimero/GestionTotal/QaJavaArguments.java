@@ -1,5 +1,10 @@
 package com.Guimero.GestionTotal;
 
+import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
+import java.nio.channels.FileChannel;
+
 import java.nio.file.*;
 import java.nio.charset.*;
 import java.util.*;
@@ -7,7 +12,7 @@ import java.util.*;
 /** Test-only JDK21 argument file: no options removed, no command line expansion/short paths. */
 final class QaJavaArguments implements AutoCloseable {
     private final Path file;
-    private final java.nio.channels.FileChannel channel;
+    private final FileChannel channel;
     private final String encoding;
     static Charset launcherCharset(String name) {
         if (name != null && name.matches("(?i)UTF-?8")) return StandardCharsets.UTF_8;
@@ -35,10 +40,10 @@ final class QaJavaArguments implements AutoCloseable {
         if (value == null || value.indexOf('\0') >= 0) throw new IllegalArgumentException("UNICODE_UNREPRESENTABLE: no null token/path");
         try {
             var buffer = charset.newEncoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .encode(java.nio.CharBuffer.wrap(value));
+                    .encode(CharBuffer.wrap(value));
             var bytes = new byte[buffer.remaining()]; buffer.get(bytes);
             String decoded = charset.newDecoder().onMalformedInput(CodingErrorAction.REPORT).onUnmappableCharacter(CodingErrorAction.REPORT)
-                    .decode(java.nio.ByteBuffer.wrap(bytes)).toString();
+                    .decode(ByteBuffer.wrap(bytes)).toString();
             if (!value.equals(decoded)) throw new CharacterCodingException();
             return bytes;
         } catch (CharacterCodingException failure) {
@@ -63,10 +68,10 @@ final class QaJavaArguments implements AutoCloseable {
         }
         return String.join("\n", encoded) + "\n";
     }
-    QaJavaArguments(Path directory, List<String> arguments) throws java.io.IOException {
+    QaJavaArguments(Path directory, List<String> arguments) throws IOException {
         Path checkout;
         try { checkout = QaDirectShutdown.checkoutRoot(); }
-        catch (Exception failure) { throw new java.io.IOException("Argument-file factory checkout binding unavailable", failure); }
+        catch (Exception failure) { throw new IOException("Argument-file factory checkout binding unavailable", failure); }
         Path destination = directory.toAbsolutePath().normalize();
         validate(checkout, destination);
         encoding = currentEncoding(); // This factory launches ONLY the same java.home/JDK21, never a guessed other JDK charset.
@@ -74,22 +79,22 @@ final class QaJavaArguments implements AutoCloseable {
         byte[] content = argumentBytes(arguments, encoding, selectedExecutable().toString(), "@" + file);
         Files.createDirectories(destination);
         validate(checkout, destination);
-        channel = java.nio.channels.FileChannel.open(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ, StandardOpenOption.WRITE);
+        channel = FileChannel.open(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ, StandardOpenOption.WRITE);
         try {
-            var bytes = java.nio.ByteBuffer.wrap(content);
-            while (bytes.hasRemaining()) if (channel.write(bytes) <= 0) throw new java.io.IOException("Incomplete Java argument file");
+            var bytes = ByteBuffer.wrap(content);
+            while (bytes.hasRemaining()) if (channel.write(bytes) <= 0) throw new IOException("Incomplete Java argument file");
             channel.force(true);
         } catch (Throwable failure) { try { channel.close(); } catch (Throwable secondary) { failure.addSuppressed(secondary); } throw failure; }
     }
-    private static void validate(Path checkout, Path destination) throws java.io.IOException {
-        if (!destination.startsWith(checkout) || !checkout.toRealPath().equals(checkout)) throw new java.io.IOException("Unowned Java argument-file destination");
+    private static void validate(Path checkout, Path destination) throws IOException {
+        if (!destination.startsWith(checkout) || !checkout.toRealPath().equals(checkout)) throw new IOException("Unowned Java argument-file destination");
         Path current = checkout;
         for (Path part : checkout.relativize(destination)) {
             current = current.resolve(part);
-            if (Files.isSymbolicLink(current) || (Files.exists(current) && !current.toRealPath().equals(current))) throw new java.io.IOException("Linked argument-file ancestor");
+            if (Files.isSymbolicLink(current) || (Files.exists(current) && !current.toRealPath().equals(current))) throw new IOException("Linked argument-file ancestor");
         }
     }
-    List<String> invocation(String executable) throws java.io.IOException {
+    List<String> invocation(String executable) throws IOException {
         try {
             if (!Path.of(executable).toAbsolutePath().normalize().equals(selectedExecutable())) throw new IllegalArgumentException("SELECTED_JDK_MISMATCH");
             strictBytes(executable, encoding); strictBytes("@" + file, encoding);
@@ -99,7 +104,7 @@ final class QaJavaArguments implements AutoCloseable {
             throw failure;
         }
     }
-    @Override public void close() throws java.io.IOException {
+    @Override public void close() throws IOException {
         channel.close(); // No public fstat(FileChannel), no late path fileKey adoption or unproved unlink.
     }
 }

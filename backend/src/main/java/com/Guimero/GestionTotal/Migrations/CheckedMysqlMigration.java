@@ -1,5 +1,14 @@
 package com.Guimero.GestionTotal.Migrations;
 
+import java.io.IOException;
+import java.net.URISyntaxException;
+import java.net.URLClassLoader;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.jar.JarFile;
+import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.flywaydb.core.Flyway;
@@ -96,19 +105,19 @@ public final class CheckedMysqlMigration {
         else try {
             String root = "db/migration/mysql";
             var loader = flyway.getConfiguration().getClassLoader();
-            var resolver = new org.springframework.core.io.support.PathMatchingResourcePatternResolver(loader);
+            var resolver = new PathMatchingResourcePatternResolver(loader);
             Map<String, String> physicalResources = new LinkedHashMap<>();
             for (var resource : resolver.getResources("classpath*:" + root + "/**/*.sql")) {
                 String url = resource.getURL().toExternalForm(), marker = "/" + root + "/";
                 int offset = url.lastIndexOf(marker);
                 require(offset >= 0, "RESOLVED_RESOURCE_PATH");
-                physicalResources.put(url, java.net.URLDecoder.decode(url.substring(offset + marker.length()), java.nio.charset.StandardCharsets.UTF_8));
+                physicalResources.put(url, URLDecoder.decode(url.substring(offset + marker.length()), StandardCharsets.UTF_8));
             }
             // Flyway 11.7.2 falls back to walking URLClassLoader JARs when the location has no directory URL.
             // Match that case, including archives without directory entries; do not call info() to discover callbacks.
-            if (!loader.getResources(root).hasMoreElements() && loader instanceof java.net.URLClassLoader urls) {
+            if (!loader.getResources(root).hasMoreElements() && loader instanceof URLClassLoader urls) {
                 for (var url : urls.getURLs()) if (url.getProtocol().equals("file") && url.getPath().endsWith(".jar")) {
-                    try (var jar = new java.util.jar.JarFile(java.nio.file.Path.of(url.toURI()).toFile())) {
+                    try (var jar = new JarFile(Path.of(url.toURI()).toFile())) {
                         var entries = jar.entries();
                         while (entries.hasMoreElements()) {
                             var entry = entries.nextElement(); String name = entry.getName();
@@ -121,8 +130,8 @@ public final class CheckedMysqlMigration {
                 }
             }
             resources.addAll(physicalResources.values()); // Same filename in different roots remains a duplicate, not silently deduplicated.
-        } catch (java.net.URISyntaxException error) { throw failure("RESOLVED_RESOURCES_UNREADABLE");
-        } catch (java.io.IOException error) { throw failure("RESOLVED_RESOURCES_UNREADABLE"); }
+        } catch (URISyntaxException error) { throw failure("RESOLVED_RESOURCES_UNREADABLE");
+        } catch (IOException error) { throw failure("RESOLVED_RESOURCES_UNREADABLE"); }
         Collections.sort(resources);
         require(resources.equals(List.of("V1__create_crm_tables.sql", "V2__enforce_crm_relations.sql")), "RESOLVED_RESOURCES");
         var infos = flyway.info().all(); // info can dispatch callbacks: call only AFTER the complete resource whitelist.
@@ -184,7 +193,7 @@ public final class CheckedMysqlMigration {
                 result.put("foreignKeys", List.of());
             }
             return result;
-        } catch (java.io.IOException error) { throw failure("CONTRACT_UNREADABLE"); }
+        } catch (IOException error) { throw failure("CONTRACT_UNREADABLE"); }
     }
     private static IllegalStateException failure(String code) { return new IllegalStateException("CRM_SCHEMA_" + code); }
     private static void require(boolean condition, String code) { if (!condition) throw failure(code); }

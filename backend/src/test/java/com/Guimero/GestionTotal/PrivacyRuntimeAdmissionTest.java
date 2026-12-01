@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import org.slf4j.LoggerFactory;
+
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -202,18 +204,18 @@ public class PrivacyRuntimeAdmissionTest {
         // Pure control through the original Logback capture, not evidence of a real SQL failure.
         var capture = new PrivacyLogCapture((name, event) -> counter.observe(name, event.getFormattedMessage()));
         try {
-            require(capture.installed()); org.slf4j.LoggerFactory.getLogger(source).warn(metadata);
+            require(capture.installed()); LoggerFactory.getLogger(source).warn(metadata);
             require(counter.foreignKeyFailures() == 1 && counter.foreignKeyInsertFailures() == 0 && counter.uniqueFailures() == 1);
-            org.slf4j.LoggerFactory.getLogger(source).warn(insertMetadata);
-            org.slf4j.LoggerFactory.getLogger(source).warn("SQL Warning Code: 1292, SQLState: 01000");
-            org.slf4j.LoggerFactory.getLogger(source).warn("Cadena de avisos JDBC incompleta (sin diagnóstico individual)");
+            LoggerFactory.getLogger(source).warn(insertMetadata);
+            LoggerFactory.getLogger(source).warn("SQL Warning Code: 1292, SQLState: 01000");
+            LoggerFactory.getLogger(source).warn("Cadena de avisos JDBC incompleta (sin diagnóstico individual)");
             require(counter.foreignKeyFailures() == 1 && counter.foreignKeyInsertFailures() == 1 && counter.uniqueFailures() == 1
                     && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
-            org.slf4j.LoggerFactory.getLogger(source).warn(insertMetadata); // Second 1452 event; pure control, not SQL execution.
+            LoggerFactory.getLogger(source).warn(insertMetadata); // Second 1452 event; pure control, not SQL execution.
             require(counter.foreignKeyInsertFailures() == 2 && counter.foreignKeyFailures() == 1 && counter.uniqueFailures() == 1
                     && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
             require(counter.notNullFailures() == 0); // The previous 1451/1452/1062 events are not 1048 events.
-            org.slf4j.LoggerFactory.getLogger(source).warn(notNullMetadata); // Pure metadata control, not a real NOT NULL failure.
+            LoggerFactory.getLogger(source).warn(notNullMetadata); // Pure metadata control, not a real NOT NULL failure.
             require(counter.notNullFailures() == 1 && counter.foreignKeyFailures() == 1 && counter.foreignKeyInsertFailures() == 2
                     && counter.uniqueFailures() == 1 && counter.warningEvents() == 1 && counter.warningTruncations() == 1);
         } finally { capture.close(); }
@@ -229,7 +231,7 @@ public class PrivacyRuntimeAdmissionTest {
         var safeClear = new SQLException("Fallo JDBC al limpiar avisos; SQLState: UNKNOWN; code: 0", null, 0);
         safeRead.setStackTrace(new StackTraceElement[0]); safeClear.setStackTrace(new StackTraceElement[0]);
         String source = "org.hibernate.engine.jdbc.spi.SqlExceptionHelper";
-        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(source);
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(source);
         var readEvent = new ch.qos.logback.classic.spi.LoggingEvent("fixture", logger, ch.qos.logback.classic.Level.DEBUG, "could not log warnings", safeRead, null);
         counter.observeWarningAccess("unrelated", readEvent); require(counter.warningReadFailures() == 0);
         var infoEvent = new ch.qos.logback.classic.spi.LoggingEvent("fixture", logger, ch.qos.logback.classic.Level.INFO, "could not log warnings", safeRead, null);

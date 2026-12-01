@@ -4,6 +4,8 @@
 
 CRM with clients, users, companies and tasks, built with Angular and a Spring Boot REST API backed by MySQL.
 
+See the [demonstration and screenshots](docs/portfolio/README.md), recorded locally with fictional data.
+
 ### Structure and architecture
 - `frontend/`: Angular 21, TypeScript 5.9, RxJS, Bootstrap and Bootstrap Icons; standalone components, signals, typed services, authentication guard and JWT interceptor.
 - `backend/`: Java 21, Spring Boot 3.5.6 and Maven Wrapper; Web, JPA, Security, OAuth2 Resource Server, Validation, Actuator, JJWT, MapStruct, Lombok and springdoc.
@@ -35,6 +37,8 @@ Frontend: `http://localhost:4200`; API: `http://localhost:8080/api`; Swagger: `/
 ## Español
 
 Aplicación CRM compuesta por un frontend Angular y una API REST Spring Boot con persistencia MySQL.
+
+Consultá la [demostración y las capturas](docs/portfolio/README.md), grabadas localmente con datos ficticios.
 
 ## Estructura
 
@@ -84,6 +88,7 @@ URLs locales:
 ## Comandos
 
 | Tarea | Frontend | Backend |
+| --- | --- | --- |
 | Build | `npm run build` | `sh ./mvnw package` (Windows: `mvnw.cmd package`) |
 | Tests | `npm test -- --watch=false` | `sh ./mvnw test` (Windows: `mvnw.cmd test`) |
 | Formato | `npx prettier --write .` | No hay comando configurado |
@@ -116,7 +121,7 @@ Endpoints de autenticación:
 - `POST /api/auth/verify-email`
 - `POST /api/auth/resend-verification`
 
-El registro público y el alta iniciada por una persona con rol `ADMIN` crean cuentas `USER` pendientes de confirmación por email. Los demás endpoints requieren un Bearer token, salvo el contacto público y los endpoints de confirmación. Swagger y OpenAPI están disponibles en `/swagger-ui/index.html` y `/v3/api-docs`.
+El registro público y el alta iniciada por una persona con rol `ADMIN` crean cuentas `USER` pendientes de confirmación por email. Los POST de autenticación enumerados, `POST /api/contact-message` y la documentación Swagger/OpenAPI son públicos. Las métricas requieren el rol `ADMIN`; para las demás rutas se permiten solicitudes OPTIONS y se requiere un Bearer token en los otros casos. Swagger y OpenAPI están disponibles en `/swagger-ui/index.html` y `/v3/api-docs`.
 
 La confirmación vence a las 24 horas. El reenvío se puede solicitar desde el inicio de sesión y respeta un cooldown de 60 segundos. Una confirmación repetida es idempotente.
 

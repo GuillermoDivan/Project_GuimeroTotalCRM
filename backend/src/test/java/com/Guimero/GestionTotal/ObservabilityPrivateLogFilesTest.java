@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import org.junit.jupiter.api.function.Executable;
+
 import com.Guimero.GestionTotal.Observability.PrivateLogFiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -24,7 +26,7 @@ class ObservabilityPrivateLogFilesTest {
     }
     private static List<Path> segments(Path root)throws IOException{try(var stream=Files.list(root)){return stream.filter(p->p.getFileName().toString().startsWith("events-")).sorted().toList();}}
     private static String records(Path root)throws IOException{var text=new StringBuilder();for(var path:segments(root))text.append(Files.readString(path));return text.toString();}
-    private static void unsafe(org.junit.jupiter.api.function.Executable action){var error=assertThrows(IOException.class,action);assertEquals("PRIVATE_OPERATIONAL_LOG_STORAGE_UNSAFE",error.getMessage());}
+    private static void unsafe(Executable action){var error=assertThrows(IOException.class,action);assertEquals("PRIVATE_OPERATIONAL_LOG_STORAGE_UNSAFE",error.getMessage());}
     private Path root(String name){return temporary.resolve(name);}
     private static void privatePermissions(Path path,boolean directory)throws IOException{
         if(Files.getFileStore(path).supportsFileAttributeView(PosixFileAttributeView.class)){

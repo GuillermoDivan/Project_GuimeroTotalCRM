@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import org.springframework.data.domain.PageRequest;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.data.web.config.PageableHandlerMethodArgumentResolverCustomizer;
 import org.springframework.data.web.PageableHandlerMethodArgumentResolver;
@@ -16,7 +18,7 @@ class PaginationConfigTest {
 
         customizer.customize(resolver);
 
-        verify(resolver).setFallbackPageable(org.springframework.data.domain.PageRequest.of(0, 10));
+        verify(resolver).setFallbackPageable(PageRequest.of(0, 10));
         verify(resolver).setMaxPageSize(1000);
         verify(resolver).setOneIndexedParameters(false);
     }

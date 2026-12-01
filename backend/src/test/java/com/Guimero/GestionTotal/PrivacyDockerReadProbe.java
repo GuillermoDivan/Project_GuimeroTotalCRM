@@ -1,5 +1,15 @@
 package com.Guimero.GestionTotal;
 
+import com.github.dockerjava.api.exception.BadRequestException;
+import com.github.dockerjava.api.exception.UnauthorizedException;
+import java.net.JarURLConnection;
+import java.net.SocketException;
+import java.net.URI;
+import java.nio.file.NoSuchFileException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import org.slf4j.LoggerFactory;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import org.testcontainers.DockerClientFactory;
@@ -39,7 +49,7 @@ public final class PrivacyDockerReadProbe {
         boolean closed() { return state == CloseState.CLOSED; }
     }
     static final class ProviderLogging implements AutoCloseable {
-        private final ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(PROVIDER_LOGGER);
+        private final ch.qos.logback.classic.Logger logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(PROVIDER_LOGGER);
         private final ch.qos.logback.classic.Level previous = logger.getLevel();
         ProviderLogging() { logger.setLevel(ch.qos.logback.classic.Level.DEBUG); }
         @Override public void close() { logger.setLevel(previous); require(logger.getLevel() == previous); }
@@ -48,7 +58,7 @@ public final class PrivacyDockerReadProbe {
     static final Pattern API = Pattern.compile("client version (1\\.[0-9]{1,3}) is too old\\.\\s*Minimum supported API version is (1\\.[0-9]{1,3})", Pattern.CASE_INSENSITIVE);
     static final Set<String> PROVIDERS = Set.of("TestcontainersHostPropertyClientProviderStrategy", "EnvironmentAndSystemPropertyClientProviderStrategy",
             "NpipeSocketClientProviderStrategy", "UnixSocketClientProviderStrategy", "DockerDesktopClientProviderStrategy", "RootlessDockerClientProviderStrategy", "DockerMachineClientProviderStrategy");
-    static final class Signals implements java.util.function.Consumer<String> {
+    static final class Signals implements Consumer<String> {
         final EnumSet<Signal> found = EnumSet.noneOf(Signal.class);
         int characters; boolean incomplete; String clientApi = "UNKNOWN", minimumApi = "UNKNOWN";
         String applicable = "UNKNOWN", configuredEndpoint = "UNKNOWN", selectedStrategy = "UNKNOWN", selectedEndpoint = "UNKNOWN", endpointKind = "UNKNOWN";
@@ -84,7 +94,7 @@ public final class PrivacyDockerReadProbe {
             var suppressed = value.getSuppressed();
             if (suppressed != null) { if (suppressed.length > 16) { incomplete = true; return; } for (var item : suppressed) loggedThrowable(item, seen, depth + 1); }
         }
-        void configured(boolean isApplicable, java.net.URI actual, java.net.URI expected) {
+        void configured(boolean isApplicable, URI actual, URI expected) {
             applicable = isApplicable ? "YES" : "NO"; configuredEndpoint = actual.equals(expected) ? "MATCH" : "MISMATCH";
             endpointKind = switch (Objects.toString(actual.getScheme(), "")) { case "npipe" -> "NPIPE"; case "unix" -> "UNIX"; case "tcp" -> "TCP"; default -> "OTHER"; };
         }
@@ -100,9 +110,9 @@ public final class PrivacyDockerReadProbe {
                 try {
                     for (Throwable current = failure; current != null; current = current.getCause()) {
                         if (chain.size() >= 16 || !chain.add(current)) { incomplete = true; break; }
-                        rootClass = current instanceof java.net.SocketException ? RootClass.SOCKET : current instanceof IOException ? RootClass.IO
-                                : current instanceof com.github.dockerjava.api.exception.BadRequestException ? RootClass.BAD_REQUEST
-                                : current instanceof com.github.dockerjava.api.exception.UnauthorizedException ? RootClass.AUTH
+                        rootClass = current instanceof SocketException ? RootClass.SOCKET : current instanceof IOException ? RootClass.IO
+                                : current instanceof BadRequestException ? RootClass.BAD_REQUEST
+                                : current instanceof UnauthorizedException ? RootClass.AUTH
                                 : current instanceof LinkageError ? RootClass.LINKAGE : current instanceof IllegalStateException ? RootClass.ILLEGAL_STATE : RootClass.OTHER;
                     }
                 } catch (Throwable rejected) { incomplete = true; }
@@ -126,7 +136,7 @@ public final class PrivacyDockerReadProbe {
                             capture.stream(PrivacyCanaries.Sink.DIAGNOSTIC).write(text.getBytes(StandardCharsets.UTF_8));
                         }
                     }
-                    if (value instanceof java.net.SocketException || value instanceof java.nio.file.NoSuchFileException) found.add(Signal.SOCKET_FAILURE);
+                    if (value instanceof SocketException || value instanceof NoSuchFileException) found.add(Signal.SOCKET_FAILURE);
                     var suppressed = value.getSuppressed(); if (suppressed.length > 16) { incomplete = true; return; }
                     if (value.getCause() != null) queue.add(value.getCause()); Collections.addAll(queue, suppressed);
                 } catch (Throwable rejected) { incomplete = true; }
@@ -159,7 +169,7 @@ public final class PrivacyDockerReadProbe {
         require(!signals.found.contains(Signal.API_TOO_OLD)); // Not an observed SDK log event.
         var registry = new PrivacyCanaries(); registry.register(PrivacyCanaries.Kind.BODY, secret);
         PrivacyLogCapture captured;
-        var logger = org.slf4j.LoggerFactory.getLogger(PROVIDER_LOGGER);
+        var logger = LoggerFactory.getLogger(PROVIDER_LOGGER);
         var classic = (ch.qos.logback.classic.Logger) logger; var level = classic.getLevel();
         try (var scope = new ProviderLogging()) {
             captured = new PrivacyLogCapture(signals::log);
@@ -184,9 +194,9 @@ public final class PrivacyDockerReadProbe {
             try (var scope = new ProviderLogging()) {
                 window = new PrivacyLogCapture(checked::log);
                 try (window) {
-                    if (field == 0) logger.error("SDK failure", new com.github.dockerjava.api.exception.BadRequestException("client version 1.32 is too old. Minimum supported API version is 1.40. " + secret));
+                    if (field == 0) logger.error("SDK failure", new BadRequestException("client version 1.32 is too old. Minimum supported API version is 1.40. " + secret));
                     if (field == 1) logger.atError().addKeyValue("fixture", secret).log("Unknown provider event");
-                    if (field == 2) org.slf4j.LoggerFactory.getLogger("com.Guimero.GestionTotal.probe-control").error("client version 1.32 is too old. Minimum supported API version is 1.40. {}", secret);
+                    if (field == 2) LoggerFactory.getLogger("com.Guimero.GestionTotal.probe-control").error("client version 1.32 is too old. Minimum supported API version is 1.40. {}", secret);
                 }
             }
             require(window.evaluate(registry).state() == PrivacyCanaries.State.LEAK && checked.found.contains(Signal.API_TOO_OLD) == (field == 0));
@@ -197,22 +207,22 @@ public final class PrivacyDockerReadProbe {
         var hostile = new Signals(); hostile.accept("x".repeat(1024 * 1024 + 1)); require(hostile.incomplete);
         require(!endpointOnlyLoader(PrivacyDockerReadProbe.class.getClassLoader()).getResources(SERVICE).hasMoreElements());
         var unknown = new Signals(); unknown.throwable(new IllegalStateException(secret), null); require(unknown.cause() == Signal.UNCLASSIFIED);
-        var closes = new java.util.concurrent.atomic.AtomicInteger();
+        var closes = new AtomicInteger();
         var global = new Lease(Ownership.GLOBAL_FACTORY_NONOWNED, () -> { closes.incrementAndGet(); throw new IllegalStateException(secret); });
         global.finish(); global.finish(); require(closes.get() == 0 && !global.closed() && global.state == CloseState.NOT_OWNED_NOT_CLOSED);
         var privateClient = new Lease(Ownership.PRIVATE_OWNED, () -> closes.incrementAndGet()); privateClient.finish(); privateClient.finish(); require(privateClient.closed() && closes.get() == 1);
-        var failure = new IOException(secret); var failures = new java.util.concurrent.atomic.AtomicInteger();
+        var failure = new IOException(secret); var failures = new AtomicInteger();
         var broken = new Lease(Ownership.PRIVATE_OWNED, () -> { failures.incrementAndGet(); throw failure; });
         require(PrivacyCase.expect(IOException.class, broken::finish) == failure && !broken.closed() && broken.state == CloseState.FAILED);
         PrivacyCase.expect(AssertionError.class, broken::finish); require(failures.get() == 1);
         var primary = new Signals(); var original = new IllegalStateException(secret); original.addSuppressed(new IOException(secret));
-        primary.throwable(original, null); primary.throwable(new java.net.SocketException("Status 401 " + secret), null);
+        primary.throwable(original, null); primary.throwable(new SocketException("Status 401 " + secret), null);
         require(primary.rootClass == RootClass.ILLEGAL_STATE && primary.cause() == Signal.UNCLASSIFIED);
         var auth = new Signals(); auth.accept("Status 401 " + secret); require(auth.cause() == Signal.AUTH_REJECTED);
-        var socket = new Signals(); socket.throwable(new java.net.SocketException(secret), null); require(socket.cause() == Signal.SOCKET_FAILURE && socket.rootClass == RootClass.SOCKET);
-        unknown.configured(false, java.net.URI.create("tcp://user:private@foreign:1234/private"), java.net.URI.create("npipe:////./pipe/dockerDesktopLinuxEngine"));
+        var socket = new Signals(); socket.throwable(new SocketException(secret), null); require(socket.cause() == Signal.SOCKET_FAILURE && socket.rootClass == RootClass.SOCKET);
+        unknown.configured(false, URI.create("tcp://user:private@foreign:1234/private"), URI.create("npipe:////./pipe/dockerDesktopLinuxEngine"));
         String projection = new ObjectMapper().writeValueAsString(unknown.discovery()); require(!projection.contains("private") && !projection.contains("foreign") && unknown.configuredEndpoint.equals("MISMATCH"));
-        var expected = java.net.URI.create("npipe:////./pipe/dockerDesktopLinuxEngine"); unknown.configured(true, expected, expected);
+        var expected = URI.create("npipe:////./pipe/dockerDesktopLinuxEngine"); unknown.configured(true, expected, expected);
         require(unknown.applicable.equals("YES") && unknown.configuredEndpoint.equals("MATCH") && unknown.endpointKind.equals("NPIPE"));
         require(!connected(false, true, true, true, true, true, false) && connected(false, true, true, true, true, true, true));
     }
@@ -235,12 +245,12 @@ public final class PrivacyDockerReadProbe {
             if (!"npipe:////./pipe/dockerDesktopLinuxEngine".equals(endpoint)) { signals.found.add(Signal.HOST_ROUTE_REJECTED); throw new IllegalStateException("PROBE_ADMISSION_REJECTED"); }
             require(Files.isDirectory(Path.of(System.getProperty("user.home"))) && !Files.exists(Path.of(System.getProperty("user.home"), ".testcontainers.properties")));
             phase = Phase.METADATA;
-            Path preparedJar = Path.of(java.net.URI.create(System.getenv("CRM_QA_TESTCONTAINERS_URL"))).toRealPath();
+            Path preparedJar = Path.of(URI.create(System.getenv("CRM_QA_TESTCONTAINERS_URL"))).toRealPath();
             require(Path.of(DockerClientFactory.class.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath().equals(preparedJar));
             var resources = loader.getResources(SERVICE); int resourceCount = 0;
             while (resources.hasMoreElements()) {
                 var resource = resources.nextElement(); require(++resourceCount <= 4 && resource.getProtocol().equals("jar"));
-                var connection = (java.net.JarURLConnection) resource.openConnection();
+                var connection = (JarURLConnection) resource.openConnection();
                 require(Path.of(connection.getJarFileURL().toURI()).toRealPath().equals(preparedJar));
                 try (var in = resource.openStream()) {
                     byte[] bytes = in.readNBytes(16385); require(bytes.length <= 16384);
@@ -255,14 +265,14 @@ public final class PrivacyDockerReadProbe {
             var config = TestcontainersConfiguration.getInstance();
             require(config.getUserProperty("tc.host", null) == null && config.getDockerClientStrategyClassName() == null && "httpclient5".equals(config.getTransportType()));
             var environmentStrategy = new EnvironmentAndSystemPropertyClientProviderStrategy();
-            signals.configured(environmentStrategy.isApplicable(), environmentStrategy.getTransportConfig().getDockerHost(), java.net.URI.create(endpoint));
+            signals.configured(environmentStrategy.isApplicable(), environmentStrategy.getTransportConfig().getDockerHost(), URI.create(endpoint));
             require(signals.configuredEndpoint.equals("MATCH"));
             phase = Phase.GUARDS; noResourceReaper(); Thread.currentThread().setContextClassLoader(endpointOnlyLoader(loader)); guards = true;
             phase = Phase.CLIENT_FACTORY; factoryCalled = true; client = DockerClientFactory.instance().client();
             lease = new Lease(Ownership.GLOBAL_FACTORY_NONOWNED, client);
             phase = Phase.SELECTED_ENDPOINT;
             signals.selectedStrategy = DockerClientFactory.instance().isUsing(EnvironmentAndSystemPropertyClientProviderStrategy.class) ? "ENVIRONMENT" : "OTHER";
-            signals.selectedEndpoint = DockerClientFactory.instance().getTransportConfig().getDockerHost().equals(java.net.URI.create(endpoint)) ? "MATCH" : "MISMATCH";
+            signals.selectedEndpoint = DockerClientFactory.instance().getTransportConfig().getDockerHost().equals(URI.create(endpoint)) ? "MATCH" : "MISMATCH";
             require(signals.selectedStrategy.equals("ENVIRONMENT") && signals.selectedEndpoint.equals("MATCH"));
             phase = Phase.DAEMON_INFO; infoCalled = true; signals.ownInfo = "CALLED";
             try {

@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.MutablePropertySources;
@@ -23,7 +25,7 @@ class EnvironmentContractTest {
     @Test
     void mainFrontendUrlResolvesBothConsumersWithExistingLocalFallbackAndLocalOverride() throws IOException {
         Properties main = properties("src/main/resources/application.properties");
-        for (Map<String, Object> variables : java.util.List.of(Map.<String, Object>of(),
+        for (Map<String, Object> variables : List.of(Map.<String, Object>of(),
                 Map.<String, Object>of("FRONTEND_URL", "http://localhost:4300"))) {
             MutablePropertySources sources = new MutablePropertySources();
             sources.addLast(new MapPropertySource("explicit-local-variables", variables));

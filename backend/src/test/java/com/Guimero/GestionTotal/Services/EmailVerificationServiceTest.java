@@ -1,5 +1,9 @@
 package com.Guimero.GestionTotal.Services;
 
+import java.time.Clock;
+import java.util.concurrent.atomic.AtomicReference;
+import org.mockito.Spy;
+
 import com.Guimero.GestionTotal.Entities.EmailVerificationToken;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Entities.User;
@@ -33,8 +37,8 @@ class EmailVerificationServiceTest {
     @Mock UserRepository userRepository;
     @Mock JavaMailSender mailSender;
     @Mock com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService rateLimitService;
-    @org.mockito.Spy BusinessTransactions transactions = TestTransactions.create();
-    @Mock java.time.Clock clock;
+    @Spy BusinessTransactions transactions = TestTransactions.create();
+    @Mock Clock clock;
     @InjectMocks EmailVerificationService service;
 
     private User user;
@@ -158,7 +162,7 @@ class EmailVerificationServiceTest {
     @Test
     void suppliedClockSetsCreationAndExpiryAndCooldownOpensExactlyAtItsBoundary() {
         var start = Instant.parse("2030-01-01T00:00:00Z");
-        var now = new java.util.concurrent.atomic.AtomicReference<>(start);
+        var now = new AtomicReference<>(start);
         when(clock.instant()).thenAnswer(ignored -> now.get());
         var existing = token(start.plusSeconds(86400)); existing.setCreatedAt(start);
         when(userRepository.findByEmailIgnoreCase(user.getEmail())).thenReturn(Optional.of(user));
@@ -177,7 +181,7 @@ class EmailVerificationServiceTest {
     @Test
     void confirmationUsesClockAtExpiryAndRejectsAfterItWithoutSavingOrConsuming() {
         var expires = Instant.parse("2030-01-02T00:00:00Z");
-        var now = new java.util.concurrent.atomic.AtomicReference<>(expires.plusMillis(1));
+        var now = new AtomicReference<>(expires.plusMillis(1));
         when(clock.instant()).thenAnswer(ignored -> now.get());
         var existing = token(expires);
         when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(existing));

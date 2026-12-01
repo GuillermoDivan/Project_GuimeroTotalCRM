@@ -1,8 +1,11 @@
 package com.Guimero.GestionTotal;
 
+import org.junit.platform.launcher.LauncherSession;
+import org.junit.platform.launcher.LauncherSessionListener;
+
 /** Loaded before JUnit discovery/execution, including before Testcontainers lifecycle callbacks. */
-public final class QaRuntimeListener implements org.junit.platform.launcher.LauncherSessionListener {
-    @Override public void launcherSessionOpened(org.junit.platform.launcher.LauncherSession session) {
+public final class QaRuntimeListener implements LauncherSessionListener {
+    @Override public void launcherSessionOpened(LauncherSession session) {
         QaBoundary.requireRuntime21();
         if (BusinessFixtureSession.present()) {
             try { BusinessFixtureSession.current().opened(session); return; }
@@ -13,7 +16,7 @@ public final class QaRuntimeListener implements org.junit.platform.launcher.Laun
             catch (Exception failure) { throw new IllegalStateException("JUnit control binding failed before fixtures", failure); }
         }
     }
-    @Override public void launcherSessionClosed(org.junit.platform.launcher.LauncherSession session) {
+    @Override public void launcherSessionClosed(LauncherSession session) {
         if (BusinessFixtureSession.present()) {
             try { BusinessFixtureSession.current().finished(session); return; }
             catch (Exception failure) { throw new IllegalStateException("BUSINESS_SESSION_CLOSE_INCOMPLETE"); }

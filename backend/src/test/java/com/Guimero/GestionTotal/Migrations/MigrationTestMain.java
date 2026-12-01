@@ -1,5 +1,9 @@
 package com.Guimero.GestionTotal.Migrations;
 
+import com.zaxxer.hikari.HikariDataSource;
+import java.util.concurrent.TimeUnit;
+import javax.xml.stream.XMLOutputFactory;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.platform.launcher.core.*;
 import org.junit.platform.launcher.*;
@@ -40,7 +44,7 @@ public final class MigrationTestMain {
                     if (mode.equals("migrate")) CheckedMysqlMigration.migrate(SchemaMigrationIT.flyway());
                     if (mode.equals("context")) try (var context = SchemaMigrationIT.context(Map.of())) { /* controlled BEFORE EMF init */ }
                     if (mode.equals("pool")) try (var context = SchemaMigrationIT.hikariContext(Map.of());
-                            var connection = context.getBean(com.zaxxer.hikari.HikariDataSource.class).getConnection()) {
+                            var connection = context.getBean(HikariDataSource.class).getConnection()) {
                         MigrationFixtureControl.checkpoint("POOL"); // Real Hikari lease + EMF + MySQL, not just validation metadata.
                     }
                 }
@@ -87,7 +91,7 @@ public final class MigrationTestMain {
         receipt.put("workerAlive", worker.isAlive()); receipt.put("closeAlive", closer.isAlive()); receipt.put("state", state);
         receipt.put("failure", failure.get() == null ? null : failure.get().getClass().getName());
         var children = childInventory();
-        long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(3);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
         while (!children.isEmpty() && System.nanoTime() < until) { Thread.sleep(100); children = childInventory(); }
         receipt.put("descendantInventory", children); receipt.put("descendants", children.size());
         mapper.writerWithDefaultPrettyPrinter().writeValue(report.resolve("closure.json").toFile(), receipt);
@@ -138,7 +142,7 @@ public final class MigrationTestMain {
     private static void writeXml(Path report, List<TestCase> cases) throws Exception {
         Files.createDirectories(report.resolve("xml"));
         try (var out = Files.newBufferedWriter(report.resolve("xml/TEST-com.Guimero.GestionTotal.Migrations.SchemaMigrationIT.xml"))) {
-            var xml = javax.xml.stream.XMLOutputFactory.newFactory().createXMLStreamWriter(out);
+            var xml = XMLOutputFactory.newFactory().createXMLStreamWriter(out);
             xml.writeStartDocument(); xml.writeStartElement("testsuite");
             xml.writeAttribute("name", SchemaMigrationIT.class.getName()); xml.writeAttribute("tests", "" + cases.size());
             xml.writeAttribute("errors", "" + cases.stream().filter(c -> c.error != null).count()); xml.writeAttribute("failures", "0");

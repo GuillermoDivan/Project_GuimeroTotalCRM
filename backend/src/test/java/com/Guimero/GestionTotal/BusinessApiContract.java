@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
+import java.io.IOException;
+
 import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -52,10 +55,10 @@ final class BusinessApiContract {
         boolean accepted() { return complete && failed == 0 && skipped == 0; }
     }
 
-    static List<Selection> manifest(InputStream stream) throws java.io.IOException {
+    static List<Selection> manifest(InputStream stream) throws IOException {
         require(stream != null, "BUSINESS_MANIFEST_MISSING");
         var mapper = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-                .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         JsonNode root = mapper.readTree(stream);
         require(fields(root, Set.of("schema", "business-api")) && root.get("schema").isInt()
                 && root.get("schema").intValue() == 1, "BUSINESS_MANIFEST_INVALID");

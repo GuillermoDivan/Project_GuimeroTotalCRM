@@ -1,5 +1,16 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import java.lang.reflect.Method;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.support.descriptor.MethodSource;
+import org.junit.platform.launcher.LauncherSession;
+import org.junit.platform.launcher.LauncherSessionListener;
+import org.junit.platform.launcher.TestExecutionListener;
+import org.junit.platform.launcher.TestIdentifier;
+
 import org.junit.jupiter.api.Test;
 import java.io.*;
 import java.net.*;
@@ -40,7 +51,7 @@ class BusinessBrowserProtocolTest {
         closed(listeners[0],executors[0],clients[0],accepted[0]);
         assertThrows(IllegalStateException.class,()->BusinessBrowserProtocol.read(new ByteArrayInputStream(new byte[]{0,0,16,1}),null));
         assertThrows(Exception.class,()->BusinessBrowserProtocol.read(new ByteArrayInputStream(new byte[]{0,0,0,4,'{'}),null));
-        var duplicate=new ByteArrayOutputStream();byte[] text="{\"nonce\":\"first\",\"nonce\":\"second\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var duplicate=new ByteArrayOutputStream();byte[] text="{\"nonce\":\"first\",\"nonce\":\"second\"}".getBytes(StandardCharsets.UTF_8);
         new DataOutputStream(duplicate).writeInt(text.length);duplicate.write(text);assertThrows(Exception.class,()->BusinessBrowserProtocol.read(new ByteArrayInputStream(duplicate.toByteArray()),null));
         try(var listener=new ServerSocket(0,1,InetAddress.getByName("127.0.0.1"));var workers=Executors.newSingleThreadExecutor()){
             listeners[1]=listener;executors[1]=workers;
@@ -59,7 +70,7 @@ class BusinessBrowserProtocolTest {
     private static boolean denied(Work work){try{work.run();return false;}catch(Exception expected){return true;}}
     private static byte[] raw(byte[] body)throws Exception{var out=new ByteArrayOutputStream();var data=new DataOutputStream(out);data.writeInt(body.length);data.write(body);return out.toByteArray();}
     private static byte[] join(byte[] first,byte[] second){var bytes=Arrays.copyOf(first,first.length+second.length);System.arraycopy(second,0,bytes,first.length,second.length);return bytes;}
-    private static com.fasterxml.jackson.databind.JsonNode read(byte[] bytes,int caller)throws Exception{
+    private static JsonNode read(byte[] bytes,int caller)throws Exception{
         var input=new ByteArrayInputStream(bytes);return switch(caller){case 0->BusinessBrowserProtocol.read(input,null);case 1->BusinessBrowserProtocol.readBuild(input,null,true,600_000_000_000L,()->0);case 2->BusinessBrowserProtocol.readPublic(input,null,false,false,600_000_000_000L,()->0);default->throw new AssertionError("CLOSED_CALLER");};
     }
     @Test void utf16AndUtf32CannotBeAutodetectedByAnyOriginalReaderEntry()throws Exception{
@@ -67,7 +78,7 @@ class BusinessBrowserProtocolTest {
         var binding=new BusinessBrowserProtocol.Binding((String)auth.get("run"),(String)auth.get("resource"),(String)auth.get("operation"),(String)auth.get("session"),(String)auth.get("nonce"));binding.authenticate(BusinessBrowserProtocol.JSON.valueToTree(auth),auth.keySet());
         String text=BusinessBrowserProtocol.JSON.writeValueAsString(auth);String[] charsets={"UTF-16BE","UTF-16LE","UTF-32BE","UTF-32LE"};byte[][] boms={{(byte)0xfe,(byte)0xff},{(byte)0xff,(byte)0xfe},{0,0,(byte)0xfe,(byte)0xff},{(byte)0xff,(byte)0xfe,0,0}};
         for(int kind=0;kind<4;kind++)for(boolean bom:List.of(false,true))for(int caller=0;caller<3;caller++){
-            byte[] body=text.getBytes(java.nio.charset.Charset.forName(charsets[kind]));if(bom)body=join(boms[kind],body);check(body.length<=4096);byte[] frame=raw(body);final int selected=caller;
+            byte[] body=text.getBytes(Charset.forName(charsets[kind]));if(bom)body=join(boms[kind],body);check(body.length<=4096);byte[] frame=raw(body);final int selected=caller;
             if(!denied(()->read(frame,selected))){foreignFramesAccepted++;if(bom)originalByteBomControlAccepted=true;}
         }
         check(foreignFramesAccepted==0);
@@ -86,7 +97,7 @@ class BusinessBrowserProtocolTest {
         }
     }
     @Test void malformedOverlongSurrogateTruncatedUtf8AndMisencodedBomAreNeverReplaced()throws Exception{
-        byte[] before="{\"x\":\"".getBytes(java.nio.charset.StandardCharsets.UTF_8),after="\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        byte[] before="{\"x\":\"".getBytes(StandardCharsets.UTF_8),after="\"}".getBytes(StandardCharsets.UTF_8);
         for(byte[] invalid:List.of(new byte[]{(byte)0xc3,0x28},new byte[]{(byte)0xc0,(byte)0xaf},new byte[]{(byte)0xed,(byte)0xa0,(byte)0x80},new byte[]{(byte)0xf0,(byte)0x9f,(byte)0x98},new byte[]{(byte)0xef,(byte)0xbb,0},new byte[]{(byte)0xef}))for(int caller=0;caller<3;caller++){
             final int selected=caller;byte[] frame=raw(join(join(before,invalid),after));check(denied(()->read(frame,selected)));
         }
@@ -94,9 +105,9 @@ class BusinessBrowserProtocolTest {
     @Test void onlyPhysicalMinusOneIsEofWhileLengthsDuplicatesAndTrailingTokensRemainStrict()throws Exception{
         for(int caller=0;caller<3;caller++){
             final int selected=caller;check(read(new byte[0],caller)==null);
-            for(String text:List.of("null","\"\""," \t\n")){try{var node=read(raw(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)),caller);check(node!=null);}catch(Exception allowedDenial){}}
-            byte[] valid=("{\"x\":\""+"a".repeat(4088)+"\"}").getBytes(java.nio.charset.StandardCharsets.UTF_8);check(valid.length==4096&&read(raw(valid),caller).path("x").textValue().length()==4088);
-            for(byte[] bad:List.of(new byte[]{0,0,0,0},new byte[]{0,0,16,1},new byte[]{0,0,0,4,'{'},raw("{\"x\":1,\"x\":2}".getBytes(java.nio.charset.StandardCharsets.UTF_8)),raw("{} {}".getBytes(java.nio.charset.StandardCharsets.UTF_8))))check(denied(()->read(bad,selected)));
+            for(String text:List.of("null","\"\""," \t\n")){try{var node=read(raw(text.getBytes(StandardCharsets.UTF_8)),caller);check(node!=null);}catch(Exception allowedDenial){}}
+            byte[] valid=("{\"x\":\""+"a".repeat(4088)+"\"}").getBytes(StandardCharsets.UTF_8);check(valid.length==4096&&read(raw(valid),caller).path("x").textValue().length()==4088);
+            for(byte[] bad:List.of(new byte[]{0,0,0,0},new byte[]{0,0,16,1},new byte[]{0,0,0,4,'{'},raw("{\"x\":1,\"x\":2}".getBytes(StandardCharsets.UTF_8)),raw("{} {}".getBytes(StandardCharsets.UTF_8))))check(denied(()->read(bad,selected)));
         }
     }
     private static final List<String> METHODS=List.of("privateFramesRejectForeignIdentityNonceOperationsLimitsAndPartialData","utf16AndUtf32CannotBeAutodetectedByAnyOriginalReaderEntry",
@@ -106,11 +117,11 @@ class BusinessBrowserProtocolTest {
         var output=System.out;var capture=new PrivacyCanaries.Capture(Set.of());var outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);boolean safe=false,identities=false,privateCode=false;
         var results=new LinkedHashMap<String,String>();var seen=new HashSet<String>();boolean[] unique={true};
         try{capture.installSystemStreams();check(args.length==0);var own=BusinessBrowserProtocolTest.class.getProtectionDomain().getCodeSource().getLocation();privateCode=own.equals(BusinessBrowserProtocol.class.getProtectionDomain().getCodeSource().getLocation());check(privateCode);
-            var actual=Arrays.stream(BusinessBrowserProtocolTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(java.lang.reflect.Method::getName).toList();check(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
-            var tracker=new org.junit.platform.launcher.LauncherSessionListener(){public void launcherSessionOpened(org.junit.platform.launcher.LauncherSession session){session.getLauncher().registerTestExecutionListeners(new org.junit.platform.launcher.TestExecutionListener(){
-                public void executionFinished(org.junit.platform.launcher.TestIdentifier id,org.junit.platform.engine.TestExecutionResult result){if(!id.isTest())return;
-                    if(!(id.getSource().orElse(null) instanceof org.junit.platform.engine.support.descriptor.MethodSource source)||!source.getClassName().equals(BusinessBrowserProtocolTest.class.getName())||!METHODS.contains(source.getMethodName())||!seen.add(source.getMethodName())){unique[0]=false;return;}
-                    results.put(source.getMethodName(),result.getStatus()==org.junit.platform.engine.TestExecutionResult.Status.SUCCESSFUL?"PASS":"FAIL");}
+            var actual=Arrays.stream(BusinessBrowserProtocolTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(Method::getName).toList();check(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
+            var tracker=new LauncherSessionListener(){public void launcherSessionOpened(LauncherSession session){session.getLauncher().registerTestExecutionListeners(new TestExecutionListener(){
+                public void executionFinished(TestIdentifier id,TestExecutionResult result){if(!id.isTest())return;
+                    if(!(id.getSource().orElse(null) instanceof MethodSource source)||!source.getClassName().equals(BusinessBrowserProtocolTest.class.getName())||!METHODS.contains(source.getMethodName())||!seen.add(source.getMethodName())){unique[0]=false;return;}
+                    results.put(source.getMethodName(),result.getStatus()==TestExecutionResult.Status.SUCCESSFUL?"PASS":"FAIL");}
             });}};
             outcome=PrivacyTestLauncher.execute(BusinessBrowserProtocolTest.class,METHODS,tracker);identities=outcome.complete()&&unique[0]&&seen.equals(Set.copyOf(METHODS))&&results.size()==METHODS.size();
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}finally{try{capture.close();safe=capture.safeForPublication();}catch(Throwable failure){safe=false;}}

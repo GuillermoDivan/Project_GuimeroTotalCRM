@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import org.testcontainers.shaded.com.github.dockerjava.core.DefaultDockerClientConfig;
+
 import org.junit.jupiter.api.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.exception.BadRequestException;
@@ -41,8 +43,8 @@ public class PrivacyRuntimeDiagnosticsTest {
     }
     @Test void t03SdkConfigurationOnlyAgainstRecordedMinimum() {
         // Same prepared shaded docker-java-core builder, not DockerClientFactory/client()/Docker availability.
-        var defaults = org.testcontainers.shaded.com.github.dockerjava.core.DefaultDockerClientConfig.createDefaultConfigBuilder().build();
-        var explicit = org.testcontainers.shaded.com.github.dockerjava.core.DefaultDockerClientConfig.createDefaultConfigBuilder().withApiVersion("1.44").build();
+        var defaults = DefaultDockerClientConfig.createDefaultConfigBuilder().build();
+        var explicit = DefaultDockerClientConfig.createDefaultConfigBuilder().withApiVersion("1.44").build();
         String observed = defaults.getApiVersion().getVersion();
         String value = observed != null && observed.matches("1\\.[0-9]+") ? observed : "UNKNOWN";
         require("1.44".equals(explicit.getApiVersion().getVersion()));

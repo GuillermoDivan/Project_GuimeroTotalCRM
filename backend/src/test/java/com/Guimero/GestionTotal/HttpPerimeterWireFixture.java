@@ -1,5 +1,26 @@
 package com.Guimero.GestionTotal;
 
+import jakarta.persistence.EntityManagerFactory;
+import java.util.logging.Logger;
+import javax.sql.DataSource;
+import org.apache.catalina.Globals;
+import org.apache.catalina.Wrapper;
+import org.apache.catalina.connector.Request;
+import org.apache.catalina.connector.Response;
+import org.apache.catalina.valves.ValveBase;
+import org.apache.tomcat.util.descriptor.web.ErrorPage;
+import org.apache.tomcat.util.descriptor.web.FilterMap;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.boot.autoconfigure.security.servlet.SecurityFilterAutoConfiguration;
+import org.springframework.boot.test.context.TestComponent;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
+import org.springframework.data.web.config.EnableSpringDataWebSupport;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.web.cors.DefaultCorsProcessor;
+
 import com.Guimero.GestionTotal.Controllers.*;
 import com.Guimero.GestionTotal.Dtos.Contact.ContactResponseDTO;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
@@ -95,15 +116,15 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
         volatile boolean limitsChanged;
         State(Path base) { this.base = base; }
     }
-    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    @TestConfiguration(proxyBeanMethods = false)
     @EnableWebMvc @EnableWebSecurity
-    @org.springframework.data.web.config.EnableSpringDataWebSupport
+    @EnableSpringDataWebSupport
     @EnableConfigurationProperties({ServerProperties.class, MultipartProperties.class})
     @Import({SecurityConfig.class, PaginationConfig.class, RateLimitProperties.class, RateLimitRouteResolver.class, GlobalExceptionHandler.class,
             AuthController.class, UserController.class, ContactController.class, ReplaySeam.class})
     static class Slice {
         @Bean static WebServerFactoryCustomizerBeanPostProcessor factoryCustomizers() { return new WebServerFactoryCustomizerBeanPostProcessor(); }
-        @Bean static org.springframework.context.support.PropertySourcesPlaceholderConfigurer placeholders() { return new org.springframework.context.support.PropertySourcesPlaceholderConfigurer(); }
+        @Bean static PropertySourcesPlaceholderConfigurer placeholders() { return new PropertySourcesPlaceholderConfigurer(); }
         @Bean ObjectMapper objectMapper() { return new ObjectMapper(); }
         @Bean TomcatWebServerFactoryCustomizer tomcatDefaults(ConfigurableEnvironment environment, ServerProperties properties) { return new TomcatWebServerFactoryCustomizer(environment, properties); }
         @Bean TomcatServletWebServerFactory servletFactory(ConfigurableEnvironment environment, State state) throws Exception {
@@ -112,8 +133,8 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
             factory.setContextPath(environment.getRequiredProperty("fixture.context")); factory.setBaseDirectory(state.base.toFile());
             factory.addProtocolHandlerCustomizers(protocol -> protocol.setExecutor(state.workers));
             factory.addConnectorCustomizers(connector -> connector.setProperty("connectionTimeout", "2000"));
-            factory.addContextValves(new org.apache.catalina.valves.ValveBase(true) {
-                @Override public void invoke(org.apache.catalina.connector.Request request, org.apache.catalina.connector.Response response) throws IOException, ServletException {
+            factory.addContextValves(new ValveBase(true) {
+                @Override public void invoke(Request request, Response response) throws IOException, ServletException {
                     if (state.limitsChanged) { request.setMaxParameterCount(request.getConnector().getMaxParameterCount()); request.setMaxPartCount(request.getConnector().getMaxPartCount()); request.setMaxPartHeaderSize(request.getConnector().getMaxPartHeaderSize()); }
                     getNext().invoke(request, response);
                 }
@@ -133,11 +154,11 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
             var filter = new OrderedCharacterEncodingFilter(); filter.setEncoding("UTF-8"); filter.setForceEncoding(true); return filter;
         }
         @Bean DelegatingFilterProxyRegistrationBean securityRegistration() {
-            return new org.springframework.boot.autoconfigure.security.servlet.SecurityFilterAutoConfiguration().securityFilterChainRegistration(new SecurityProperties());
+            return new SecurityFilterAutoConfiguration().securityFilterChainRegistration(new SecurityProperties());
         }
         @Bean FilterRegistrationBean<Filter> wireReadAudit(State state) {
             Filter filter = (input, response, chain) -> {
-                java.util.logging.Logger.getLogger(HttpPerimeterWireFixture.class.getName()).warning("PERIMETER_JUL_THREAD_CONTROL");
+                Logger.getLogger(HttpPerimeterWireFixture.class.getName()).warning("PERIMETER_JUL_THREAD_CONTROL");
                 state.entered.incrementAndGet(); state.rawBytes.set(0); state.afterAdmissionReads.set(0); state.downstream = false;
                 var original = (HttpServletRequest) input;
                 var counted = new HttpServletRequestWrapper(original) {
@@ -229,13 +250,13 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
             catch (ServletException error) { throw new IOException("CONTRACT_PARTS_CHANGED"); }
         }
         var result = new LinkedHashMap<String, Object>(); result.put("first", first); result.put("second", second); result.put("parts", count); result.put("filename", filename);
-        result.put("reader", readerResult); result.put("parameters", parameters); result.put("failed", Boolean.TRUE.equals(request.getAttribute(org.apache.catalina.Globals.PARAMETER_PARSE_FAILED_ATTR)));
+        result.put("reader", readerResult); result.put("parameters", parameters); result.put("failed", Boolean.TRUE.equals(request.getAttribute(Globals.PARAMETER_PARSE_FAILED_ATTR)));
         return result;
     }
     void parserLimits(int parameters, int parts, int post, long file, long total, int body) {
         var connector = server.getTomcat().getConnector(); connector.setMaxParameterCount(parameters); connector.setMaxPartCount(parts); connector.setMaxPostSize(post);
         Context nativeContext = (Context) server.getTomcat().getHost().findChild(contextPath);
-        var wrapper = (org.apache.catalina.Wrapper) nativeContext.findChild(context.getBean(DispatcherServletRegistrationBean.class).getServletName());
+        var wrapper = (Wrapper) nativeContext.findChild(context.getBean(DispatcherServletRegistrationBean.class).getServletName());
         if (wrapper == null) throw new Failure(Code.WIRE_SETUP);
         wrapper.setMultipartConfigElement(new MultipartConfigElement("", file, total, 0));
         context.getBean(HttpPerimeterProperties.class).setMaxRequestSize(body);
@@ -244,16 +265,16 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
     void partHeaderLimit(int bytes) { server.getTomcat().getConnector().setMaxPartHeaderSize(bytes); state.limitsChanged = true; }
     void errorPage(boolean enabled) {
         Context nativeContext = (Context) server.getTomcat().getHost().findChild(contextPath);
-        var page = new org.apache.tomcat.util.descriptor.web.ErrorPage(); page.setErrorCode(400); page.setLocation("/error");
+        var page = new ErrorPage(); page.setErrorCode(400); page.setLocation("/error");
         if (enabled) nativeContext.addErrorPage(page); else nativeContext.removeErrorPage(page);
     }
-    @org.springframework.boot.test.context.TestComponent
+    @TestComponent
     @RestController
     public static class ReplaySeam {
         private final State state;
         ReplaySeam(State state) { this.state = state; }
         @RequestMapping(value = {"/api/wire-replay", "/swagger-ui/replay"}, method = {RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
-        public org.springframework.http.ResponseEntity<Void> replay(HttpServletRequest request) throws Exception {
+        public ResponseEntity<Void> replay(HttpServletRequest request) throws Exception {
             for (var entry : state.expectedParameters.entrySet()) if (!Arrays.equals(entry.getValue(), request.getParameterValues(entry.getKey()))) throw new Failure(Code.WIRE_REPLAY);
             if (request.getParameterMap().size() != state.expectedParameters.size()) throw new Failure(Code.WIRE_REPLAY);
             if (Objects.toString(request.getContentType(), "").startsWith("multipart/")) {
@@ -261,10 +282,10 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
                 if (request.getParts().size() != 2 || first != request.getPart("file") || !"fixture.txt".equals(first.getSubmittedFileName())
                         || !Arrays.equals(first.getInputStream().readAllBytes(), state.expectedPart)) throw new Failure(Code.WIRE_REPLAY);
             }
-            return org.springframework.http.ResponseEntity.noContent().header("X-CRM-Test-Layer", "TCP_SERVLET_REPLAY_SEAM").build();
+            return ResponseEntity.noContent().header("X-CRM-Test-Layer", "TCP_SERVLET_REPLAY_SEAM").build();
         }
         @RequestMapping(value = {"/swagger-ui/index.html", "/swagger-ui.html", "/v3/api-docs", "/actuator/metrics", "/actuator/health"}, method = {RequestMethod.GET, RequestMethod.OPTIONS})
-        public org.springframework.http.ResponseEntity<Void> seam() { return org.springframework.http.ResponseEntity.noContent().header("X-CRM-Test-Layer", "TCP_AUTHORIZATION_SEAM").build(); }
+        public ResponseEntity<Void> seam() { return ResponseEntity.noContent().header("X-CRM-Test-Layer", "TCP_AUTHORIZATION_SEAM").build(); }
     }
     public HttpPerimeterWireFixture(PrivacyCase privacy, String contextPath, boolean failBeforeRefresh) throws Exception {
         this(privacy,contextPath,failBeforeRefresh,()->PerimeterTemporaryFiles.create("FIXTURE"));
@@ -300,14 +321,14 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
             addMock("authService", AuthService.class); addMock("emailVerificationService", EmailVerificationService.class); addMock("userService", IUserService.class);
             addMock("jwtService", JwtService.class); addMock("databaseUserDetailsService", DatabaseUserDetailsService.class);
             context.addBeanFactoryPostProcessor(factory -> {
-                var registry = (org.springframework.beans.factory.support.DefaultListableBeanFactory) factory;
+                var registry = (DefaultListableBeanFactory) factory;
                 if (registry.containsBeanDefinition("jwtDecoder")) registry.removeBeanDefinition("jwtDecoder"); registry.registerSingleton("jwtDecoder", decoder);
                 if (failBeforeRefresh) throw new IllegalStateException("CONTROLLED_WIRE_BOOTSTRAP_FAILURE");
             });
             stage = 2; context.refresh(); server = (TomcatWebServer) context.getWebServer(); port = server.getPort(); STARTED.incrementAndGet();
             stage = 3;
-            if (port <= 0 || port == 8080 || !context.getBeansOfType(javax.sql.DataSource.class).isEmpty()
-                    || !context.getBeansOfType(jakarta.persistence.EntityManagerFactory.class).isEmpty() || !context.getBeansOfType(org.springframework.mail.javamail.JavaMailSender.class).isEmpty()) throw new Failure(Code.WIRE_SETUP);
+            if (port <= 0 || port == 8080 || !context.getBeansOfType(DataSource.class).isEmpty()
+                    || !context.getBeansOfType(EntityManagerFactory.class).isEmpty() || !context.getBeansOfType(JavaMailSender.class).isEmpty()) throw new Failure(Code.WIRE_SETUP);
             ioAbsent = true;
             var connector = server.getTomcat().getConnector();
             if (!"127.0.0.1".equals(connector.getProperty("address").toString().replace("/", ""))) throw new Failure(Code.WIRE_SETUP);
@@ -315,14 +336,14 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
             maxSwallow = ((AbstractHttp11Protocol<?>) connector.getProtocolHandler()).getMaxSwallowSize();
             continueTiming = ((AbstractHttp11Protocol<?>) connector.getProtocolHandler()).getContinueResponseTimingInternal().name(); settingsObserved = true;
             Context nativeContext = (Context) server.getTomcat().getHost().findChild(contextPath);
-            var maps = Arrays.stream(nativeContext.findFilterMaps()).map(org.apache.tomcat.util.descriptor.web.FilterMap::getFilterName).toList();
+            var maps = Arrays.stream(nativeContext.findFilterMaps()).map(FilterMap::getFilterName).toList();
             var expected = List.of("wireReadAudit", "httpPerimeter", "wireAdmissionReached", "formContentFilter", "springSecurityFilterChain");
             int previous = -1;
             for (String name : expected) { int index = maps.indexOf(name); if (index <= previous || Collections.frequency(maps, name) != 1) throw new Failure(Code.WIRE_SETUP); previous = index; }
             if (maps.contains("corsFilter")) throw new Failure(Code.WIRE_SETUP); orderObserved = true;
             var cors = context.getBean("corsFilter", CorsFilter.class); var chain = context.getBean(FilterChainProxy.class);
             if (chain.getFilters("/api/contact-message").stream().filter(CorsFilter.class::isInstance).findFirst().orElse(null) != cors) throw new Failure(Code.WIRE_SETUP);
-            var processor = new org.springframework.web.cors.DefaultCorsProcessor();
+            var processor = new DefaultCorsProcessor();
             cors.setCorsProcessor((configuration, request, response) -> { state.corsCalls.incrementAndGet(); return processor.processRequest(configuration, request, response); });
             when(limiter.modeFor(anyString())).thenReturn(RateLimitProperties.Mode.ENFORCE); when(limiter.enter(RateLimitProperties.Mode.ENFORCE)).thenReturn(true);
             stage = 4;
@@ -382,7 +403,7 @@ public final class HttpPerimeterWireFixture implements AutoCloseable {
     }
     void expectContact() { when(contacts.create(any())).thenReturn(new ContactResponseDTO(UUID.fromString("11111111-1111-1111-1111-111111111111"), "Fixture", privacy.email, null, "Consulta", "Respuesta", null)); }
     void verifyContactBody() {
-        var argument = org.mockito.ArgumentCaptor.forClass(com.Guimero.GestionTotal.Dtos.Contact.CreateContactDTO.class);
+        var argument = ArgumentCaptor.forClass(com.Guimero.GestionTotal.Dtos.Contact.CreateContactDTO.class);
         verify(contacts).create(argument.capture()); var value = argument.getValue();
         require((privacy.body + "€").equals(value.message()) && privacy.email.equals(value.email()) && "Fixture".equals(value.name()) && "Consulta".equals(value.subject()) && value.company() == null);
     }

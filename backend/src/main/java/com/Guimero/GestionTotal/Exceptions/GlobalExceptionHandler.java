@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal.Exceptions;
 
+import java.util.ArrayList;
+
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitExceededException;
 import jakarta.persistence.EntityNotFoundException;
 import org.slf4j.Logger;
@@ -97,7 +99,7 @@ public class GlobalExceptionHandler {
     public ApiErrorResponse handleValidation(MethodArgumentNotValidException exception) {
         Map<String, List<String>> errors = new LinkedHashMap<>();
         exception.getBindingResult().getFieldErrors().forEach(error ->
-                errors.computeIfAbsent(error.getField(), ignored -> new java.util.ArrayList<>())
+                errors.computeIfAbsent(error.getField(), ignored -> new ArrayList<>())
                         .add(error.getDefaultMessage())
         );
 

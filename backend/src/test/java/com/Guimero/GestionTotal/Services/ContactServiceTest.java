@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal.Services;
 
+import org.mockito.Spy;
+
 import com.Guimero.GestionTotal.Dtos.Contact.ContactResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Contact.CreateContactDTO;
 import com.Guimero.GestionTotal.Entities.Contact;
@@ -30,7 +32,7 @@ class ContactServiceTest {
     @Mock ContactMapper contactMapper;
     @Mock ContactNotificationService notificationService;
     @Mock com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService rateLimitService;
-    @org.mockito.Spy BusinessTransactions transactions = TestTransactions.create();
+    @Spy BusinessTransactions transactions = TestTransactions.create();
     @InjectMocks ContactService service;
 
     private final Contact contact = TestFixtures.contact();

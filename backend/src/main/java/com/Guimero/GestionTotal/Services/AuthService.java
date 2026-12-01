@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal.Services;
 
+import java.time.Clock;
+import org.springframework.beans.factory.annotation.Autowired;
+
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Auth.LoginRequestDTO;
 import com.Guimero.GestionTotal.Dtos.Auth.RefreshTokenRequestDTO;
@@ -23,18 +26,18 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 @Service
-@RequiredArgsConstructor(onConstructor_ = @org.springframework.beans.factory.annotation.Autowired)
+@RequiredArgsConstructor(onConstructor_ = @Autowired)
 public class AuthService {
 
     private final AuthenticationManager authenticationManager;
     private final UserRepository userRepository;
     private final JwtService jwtService;
     private final RateLimitService rateLimitService;
-    @lombok.NonNull private final java.time.Clock clock;
+    @lombok.NonNull private final Clock clock;
     private final Map<String, Instant> activeRefreshTokens = new ConcurrentHashMap<>();
 
     public AuthService(AuthenticationManager authenticationManager, UserRepository userRepository, JwtService jwtService, RateLimitService rateLimitService) {
-        this(authenticationManager, userRepository, jwtService, rateLimitService, java.time.Clock.systemUTC());
+        this(authenticationManager, userRepository, jwtService, rateLimitService, Clock.systemUTC());
     }
 
     public AuthTokenResponseDTO login(LoginRequestDTO dto) {

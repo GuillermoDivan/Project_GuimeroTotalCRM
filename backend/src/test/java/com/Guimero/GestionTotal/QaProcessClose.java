@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import java.io.IOException;
+import java.util.concurrent.CompletableFuture;
+
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
@@ -17,7 +20,7 @@ final class QaProcessClose {
         private String phase = "PREPARED";
         private boolean exited, bound, acknowledged, failed;
         private String receiver;
-        private final java.util.concurrent.CompletableFuture<Void> stream = new java.util.concurrent.CompletableFuture<>();
+        private final CompletableFuture<Void> stream = new CompletableFuture<>();
         private Resource(QaDirectShutdown.Control control) { this.control = control; }
         Path path() { return control.path; }
         Object identity() { return capturedIdentity; }
@@ -104,18 +107,18 @@ final class QaProcessClose {
     }
     static void observe(Process process, String line) { Resource resource = ROOTS.get(process); if (resource != null) resource.observe(line); }
     static void close(Process process, Path stop, Thread hook) throws Exception {
-        Resource resource = ROOTS.get(process); if (resource == null) throw new java.io.IOException("Unregistered direct root");
+        Resource resource = ROOTS.get(process); if (resource == null) throw new IOException("Unregistered direct root");
         Exception failure = null;
         try {
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
             if (process.isAlive()) {
-                if (!requestDirect(process, stop)) throw new java.io.IOException("Cooperative shutdown denied");
-                if (!process.waitFor(10, TimeUnit.SECONDS)) throw new java.io.IOException("Direct fixture remains UNCONFIRMED; no forced fallback");
+                if (!requestDirect(process, stop)) throw new IOException("Cooperative shutdown denied");
+                if (!process.waitFor(10, TimeUnit.SECONDS)) throw new IOException("Direct fixture remains UNCONFIRMED; no forced fallback");
             }
             resource.exited();
             long remaining = deadline - System.nanoTime();
             if (!resource.stream.isDone() && remaining > 0) resource.stream.get(remaining, TimeUnit.NANOSECONDS);
-            if (!resource.verified()) throw new java.io.IOException("Direct root exit without bound closure acknowledgement");
+            if (!resource.verified()) throw new IOException("Direct root exit without bound closure acknowledgement");
         } catch (Exception error) { failure = error; throw error; }
         finally {
             Exception primary = failure;

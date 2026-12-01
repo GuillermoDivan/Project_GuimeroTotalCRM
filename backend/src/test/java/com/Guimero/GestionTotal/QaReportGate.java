@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import javax.xml.XMLConstants;
+
 import java.nio.file.*;
 import java.util.*;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -38,8 +40,8 @@ public final class QaReportGate {
         factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
         factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
         factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
-        factory.setAttribute(javax.xml.XMLConstants.ACCESS_EXTERNAL_DTD, "");
-        factory.setAttribute(javax.xml.XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+        factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
         var seen = new TreeSet<String>();
         var cases = new ArrayList<String>();
         int failures = 0, errors = 0, skipped = 0;

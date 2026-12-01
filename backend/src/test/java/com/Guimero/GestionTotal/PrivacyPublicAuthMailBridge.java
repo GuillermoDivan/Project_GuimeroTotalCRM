@@ -1,5 +1,11 @@
 package com.Guimero.GestionTotal;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.HexFormat;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.OutputStream;
 import java.util.*;
@@ -97,8 +103,8 @@ final class PrivacyPublicAuthMailBridge {
         return forFixture(f,binding,origin,deadline,true);
     }
     private static String tokenHash(String token) throws Exception {
-        return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256")
-                .digest(token.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
+                .digest(token.getBytes(StandardCharsets.UTF_8)));
     }
     private static PrivacyPublicAuthMailBridge forFixture(BusinessAcceptanceFixture f,Binding binding,String origin,long deadline,boolean withInvalid) throws Exception {
         Objects.requireNonNull(f);Objects.requireNonNull(binding);var owner=f.owner;
@@ -125,8 +131,8 @@ final class PrivacyPublicAuthMailBridge {
                 require("1".equals(f.scalar("SELECT COUNT(*) FROM email_verification_tokens t JOIN usuarios u ON u.id=t.user_id WHERE u.email=? AND t.tokenHash=? AND t.consumedAt IS NULL",
                         account.email(),assignedHash)));active();}
             public String mintNegativeVerification() throws Exception {
-                active();byte[] bytes=new byte[32];new java.security.SecureRandom().nextBytes(bytes);active();
-                return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+                active();byte[] bytes=new byte[32];new SecureRandom().nextBytes(bytes);active();
+                return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
             }
             public void requireNegativeAbsent(String token) throws Exception {
                 active();String hash=tokenHash(token);active();

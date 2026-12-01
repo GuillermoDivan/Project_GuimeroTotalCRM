@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import java.nio.file.attribute.FileTime;
+import java.util.Comparator;
+
 import com.Guimero.GestionTotal.Observability.PrivateLogFiles;
 import java.io.IOException;
 import java.nio.file.*;
@@ -40,7 +43,7 @@ public final class ObservabilityNativeFilesystemProbe {
             }
             stage="RETENTION_BOUNDARY";var time=new Time();Path expiry=base.resolve("expiry");
             try(var store=new PrivateLogFiles(expiry,time,true)){
-                store.appendHttp(ID,"GET",200,0,false);Files.setLastModifiedTime(segments(expiry).getFirst(),java.nio.file.attribute.FileTime.from(START.plus(Duration.ofDays(999))));
+                store.appendHttp(ID,"GET",200,0,false);Files.setLastModifiedTime(segments(expiry).getFirst(),FileTime.from(START.plus(Duration.ofDays(999))));
                 time.now=START.plus(Duration.ofHours(168)).minusNanos(1);require(store.purgeExpired()==0&&!rows(expiry).isEmpty());
                 time.now=START.plus(Duration.ofHours(168));require(store.purgeExpired()==1&&segments(expiry).isEmpty());cases++;
             }
@@ -69,7 +72,7 @@ public final class ObservabilityNativeFilesystemProbe {
             complete=true;
         }catch(Exception failure){/* Only fixed metadata below; never provider paths/messages/Throwable. */}
         finally{
-            if(base!=null)try(var paths=Files.walk(base)){for(var entry:paths.sorted(java.util.Comparator.reverseOrder()).toList())Files.delete(entry);}
+            if(base!=null)try(var paths=Files.walk(base)){for(var entry:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(entry);}
             catch(Exception cleanup){complete=false;}
             System.out.println("QA058_NATIVE_FILESYSTEM complete="+complete+" cases="+cases+" byteBound="+byteBound+" maxSegmentBytes="+maxSegmentBytes+" stage="+stage+" scope=POSIX_ONLY_NOT_WINDOWS");
         }

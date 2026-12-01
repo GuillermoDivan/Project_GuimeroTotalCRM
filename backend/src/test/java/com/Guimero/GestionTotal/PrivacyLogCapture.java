@@ -1,5 +1,12 @@
 package com.Guimero.GestionTotal;
 
+import static org.slf4j.Logger.ROOT_LOGGER_NAME;
+
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import org.slf4j.MDC;
+
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -15,28 +22,28 @@ import static com.Guimero.GestionTotal.PrivacyCanaries.*;
 
 /** Serial test-only destination isolation. Original events are frozen, never persisted. */
 public final class PrivacyLogCapture implements AutoCloseable {
-    private static final List<String> SOURCES = List.of(org.slf4j.Logger.ROOT_LOGGER_NAME,
+    private static final List<String> SOURCES = List.of(ROOT_LOGGER_NAME,
             "com.Guimero.GestionTotal.Services.EmailVerificationService",
             "com.Guimero.GestionTotal.Services.ContactService",
             "com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler",
             "com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService");
-    private record Saved(Logger logger, ch.qos.logback.classic.Level level, boolean additive,
+    private record Saved(Logger logger, Level level, boolean additive,
                          List<Appender<ILoggingEvent>> originals, List<Appender<ILoggingEvent>> hooks,
                          List<List<Filter<ILoggingEvent>>> filters) { }
     private final LoggerContext context;
     private final List<Saved> saved = new ArrayList<>();
     private final Capture capture;
-    private final java.util.function.Consumer<String> observer;
-    private java.util.function.BiConsumer<String, ILoggingEvent> eventObserver;
+    private final Consumer<String> observer;
+    private BiConsumer<String, ILoggingEvent> eventObserver;
     private final Set<String> observed = new HashSet<>();
     private boolean invalid, closed;
     public PrivacyLogCapture() { this(1024 * 1024, true, null); }
-    PrivacyLogCapture(java.util.function.Consumer<String> observer) { this(1024 * 1024, true, observer); }
-    PrivacyLogCapture(java.util.function.BiConsumer<String, ILoggingEvent> observer) { this(); this.eventObserver = observer; }
+    PrivacyLogCapture(Consumer<String> observer) { this(1024 * 1024, true, observer); }
+    PrivacyLogCapture(BiConsumer<String, ILoggingEvent> observer) { this(); this.eventObserver = observer; }
     private PrivacyLogCapture(int limit, boolean controls) {
         this(limit, controls, null);
     }
-    private PrivacyLogCapture(int limit, boolean controls, java.util.function.Consumer<String> observer) {
+    private PrivacyLogCapture(int limit, boolean controls, Consumer<String> observer) {
         this.observer = observer;
         context = (LoggerContext) LoggerFactory.getILoggerFactory();
         SOURCES.forEach(context::getLogger);
@@ -140,18 +147,18 @@ public final class PrivacyLogCapture implements AutoCloseable {
     public static void verifyControls(PrivacyCanaries registry, String secret) {
         var benign = new PrivacyLogCapture(); benign.close();
         PrivacyCase.require(benign.evaluate(registry).state() == State.CLEAN);
-        var previous = org.slf4j.MDC.getCopyOfContextMap();
+        var previous = MDC.getCopyOfContextMap();
         try {
             // CONTROL_EXPECTED_LEAK: each field has its own private window and benign other fields.
             // An argument without a placeholder cannot be rescued by formatted-message capture.
             for (int field = 0; field < 8; field++) {
-                org.slf4j.MDC.clear();
+                MDC.clear();
                 var positive = new PrivacyLogCapture();
                 try {
                     switch (field) {
                         case 0 -> contextLogger().error(secret);
                         case 1 -> contextLogger().error("fixture-benign", (Object) secret);
-                        case 2 -> { org.slf4j.MDC.put("fixture", secret); contextLogger().error("fixture-benign"); }
+                        case 2 -> { MDC.put("fixture", secret); contextLogger().error("fixture-benign"); }
                         case 3 -> contextLogger().atError().addKeyValue("fixture", secret).log("fixture-benign");
                         case 4 -> contextLogger().error("fixture-benign", new IllegalStateException(secret));
                         case 5 -> contextLogger().error("fixture-benign", new IllegalStateException("benign", new IllegalArgumentException(secret)));
@@ -166,17 +173,17 @@ public final class PrivacyLogCapture implements AutoCloseable {
                         }
                         default -> throw new IllegalStateException("CONTROL_FIELD_INVALID");
                     }
-                } finally { org.slf4j.MDC.clear(); positive.close(); }
+                } finally { MDC.clear(); positive.close(); }
                 PrivacyCase.require(positive.evaluate(registry).state() == State.LEAK);
             }
-        } finally { if (previous == null) org.slf4j.MDC.clear(); else org.slf4j.MDC.setContextMap(previous); }
+        } finally { if (previous == null) MDC.clear(); else MDC.setContextMap(previous); }
         var missing = new PrivacyLogCapture(1024, false); missing.close();
         PrivacyCase.require(missing.evaluate(registry).state() == State.INCOMPLETE);
         var overflow = new PrivacyLogCapture(32, true); overflow.close();
         PrivacyCase.require(overflow.evaluate(registry).state() == State.INCOMPLETE);
         var cleanup = new PrivacyLogCapture();
-        contextLogger().setLevel(ch.qos.logback.classic.Level.OFF); cleanup.close();
+        contextLogger().setLevel(Level.OFF); cleanup.close();
         PrivacyCase.require(cleanup.evaluate(registry).state() == State.INCOMPLETE);
     }
-    private static Logger contextLogger() { return (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME); }
+    private static Logger contextLogger() { return (Logger) LoggerFactory.getLogger(ROOT_LOGGER_NAME); }
 }

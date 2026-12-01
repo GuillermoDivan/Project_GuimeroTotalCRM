@@ -1,5 +1,15 @@
 package com.Guimero.GestionTotal.Security.RateLimiting;
 
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.IntFunction;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.core.env.MapPropertySource;
+import org.springframework.scheduling.annotation.EnableScheduling;
+
 import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -87,9 +97,9 @@ class RateLimitBucketStoreTest {
     }
 
     @Test void scheduledCleanupReclaimsCapacityWithoutTraffic() throws Exception {
-        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
-            context.getEnvironment().getPropertySources().addFirst(new org.springframework.core.env.MapPropertySource("fixture",
-                    java.util.Map.of("security.rate-limit.cleanup-interval", "20ms")));
+        try (var context = new AnnotationConfigApplicationContext()) {
+            context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("fixture",
+                    Map.of("security.rate-limit.cleanup-interval", "20ms")));
             context.register(CleanupFixture.class);
             context.refresh();
             var scheduled = context.getBean(RateLimitBucketStore.class);
@@ -107,7 +117,7 @@ class RateLimitBucketStoreTest {
         properties.getPolicies().get("auth-login-ip").setWindow(Duration.ofSeconds(1));
         var captured = new CountDownLatch(1);
         var resume = new CountDownLatch(1);
-        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        var reads = new AtomicInteger();
         var time = new AtomicLong();
         var raced = new RateLimitBucketStore(properties, () -> {
             long now = time.get();
@@ -134,22 +144,22 @@ class RateLimitBucketStoreTest {
         } finally { resume.countDown(); }
     }
 
-    @org.springframework.boot.test.context.TestConfiguration
-    @org.springframework.scheduling.annotation.EnableScheduling
+    @TestConfiguration
+    @EnableScheduling
     static class CleanupFixture {
-        @org.springframework.context.annotation.Bean RateLimitProperties fixtureProperties() {
+        @Bean RateLimitProperties fixtureProperties() {
             var properties = new RateLimitProperties();
             properties.setBucketTtl(Duration.ofMillis(20));
             properties.getPolicies().get("auth-login-ip").setWindow(Duration.ofMillis(20));
             return properties;
         }
-        @org.springframework.context.annotation.Bean RateLimitBucketStore fixtureStore(RateLimitProperties properties) {
+        @Bean RateLimitBucketStore fixtureStore(RateLimitProperties properties) {
             return new RateLimitBucketStore(properties);
         }
     }
 
-    private java.util.List<RateLimitBucketStore.Decision> concurrent(int count,
-            java.util.function.IntFunction<RateLimitBucketStore.Decision> work) throws Exception {
+    private List<RateLimitBucketStore.Decision> concurrent(int count,
+            IntFunction<RateLimitBucketStore.Decision> work) throws Exception {
         try (var pool = Executors.newFixedThreadPool(32)) {
             var start = new CountDownLatch(1);
             var tasks = new ArrayList<Future<RateLimitBucketStore.Decision>>();

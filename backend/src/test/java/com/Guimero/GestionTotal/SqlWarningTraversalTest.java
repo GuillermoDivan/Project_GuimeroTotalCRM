@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import org.hibernate.dialect.MySQLDialect;
+import org.slf4j.LoggerFactory;
+
 import java.sql.SQLException;
 import java.sql.SQLWarning;
 import java.sql.Statement;
@@ -23,12 +26,12 @@ public class SqlWarningTraversalTest {
     private void withHelper(Action action) throws Exception {
         var environment = mock(JdbcEnvironment.class);
         when(environment.getSqlExceptionHelper()).thenReturn(new SqlExceptionHelper(true));
-        when(environment.getDialect()).thenReturn(new org.hibernate.dialect.MySQLDialect());
+        when(environment.getDialect()).thenReturn(new MySQLDialect());
         var registry = new StandardServiceRegistryBuilder().addService(JdbcEnvironment.class, environment).build();
         try {
             var services = registry.getService(JdbcServices.class);
-            require(services != null && services.getJdbcEnvironment() == environment && services.getDialect() instanceof org.hibernate.dialect.MySQLDialect
-                    && org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class).isWarnEnabled());
+            require(services != null && services.getJdbcEnvironment() == environment && services.getDialect() instanceof MySQLDialect
+                    && LoggerFactory.getLogger(SqlExceptionHelper.class).isWarnEnabled());
             action.run(services.getSqlExceptionHelper());
         } finally { StandardServiceRegistryBuilder.destroy(registry); }
     }

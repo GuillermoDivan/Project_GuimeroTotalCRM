@@ -1,5 +1,10 @@
 package com.Guimero.GestionTotal.Services;
 
+import java.time.Clock;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.BeforeEach;
+
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Auth.LoginRequestDTO;
 import com.Guimero.GestionTotal.Dtos.Auth.RefreshTokenRequestDTO;
@@ -38,10 +43,10 @@ class AuthServiceTest {
     @Mock JwtService jwtService;
     @Mock Claims refreshClaims;
     @Mock com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService rateLimitService;
-    @Mock java.time.Clock clock;
+    @Mock Clock clock;
     @InjectMocks AuthService service;
 
-    @org.junit.jupiter.api.BeforeEach void currentClock() {
+    @BeforeEach void currentClock() {
         lenient().when(clock.instant()).thenAnswer(ignored -> Instant.now());
     }
 
@@ -155,7 +160,7 @@ class AuthServiceTest {
                 () -> service.refresh(new RefreshTokenRequestDTO(tokens.refresh())));
 
         SecurityContextHolder.getContext().setAuthentication(
-                new UsernamePasswordAuthenticationToken(user.getEmail(), null, java.util.List.of()));
+                new UsernamePasswordAuthenticationToken(user.getEmail(), null, List.of()));
         assertFalse(service.isCurrentUserAdmin());
         SecurityContextHolder.clearContext();
         assertThrows(IllegalStateException.class, service::currentUserEmail);
@@ -183,7 +188,7 @@ class AuthServiceTest {
     void currentUserHelpersReadAuthenticationAndAdminRole() {
         SecurityContextHolder.getContext().setAuthentication(
                 new UsernamePasswordAuthenticationToken(
-                        user.getEmail(), null, java.util.List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
+                        user.getEmail(), null, List.of(new SimpleGrantedAuthority("ROLE_ADMIN"))));
 
         assertTrue(service.isCurrentUserAdmin());
         assertEquals(user.getEmail(), service.currentUserEmail());
@@ -191,7 +196,7 @@ class AuthServiceTest {
 
     @Test
     void registeredRefreshExpiresAfterClockAdvanceEvenWhenParserStillAcceptsIt() {
-        var now = new java.util.concurrent.atomic.AtomicReference<>(Instant.parse("2030-01-01T00:00:00Z"));
+        var now = new AtomicReference<>(Instant.parse("2030-01-01T00:00:00Z"));
         when(clock.instant()).thenAnswer(ignored -> now.get());
         when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.of(user));
         stubClaims("live-id", user);

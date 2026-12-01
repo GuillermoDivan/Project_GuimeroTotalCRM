@@ -1,5 +1,22 @@
 package com.Guimero.GestionTotal.Services;
 
+import jakarta.persistence.EntityNotFoundException;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.SQLWarning;
+import java.sql.Statement;
+import org.hibernate.dialect.MySQLDialect;
+import org.hibernate.exception.ConstraintViolationException;
+import org.hibernate.exception.spi.SQLExceptionConverter;
+import org.junit.jupiter.api.function.Executable;
+import org.slf4j.LoggerFactory;
+import org.springframework.core.MethodParameter;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.http.server.ServletServerHttpRequest;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.crypto.password.PasswordEncoder;
+
 import com.Guimero.GestionTotal.*;
 import com.Guimero.GestionTotal.Controllers.*;
 import com.Guimero.GestionTotal.Dtos.Auth.*;
@@ -66,7 +83,7 @@ public class DiagnosticPrivacyTest {
         c.registry.register(ACCESS, response.access()); c.registry.register(REFRESH, response.refresh());
         require(response.role().equals("USER") && !response.access().equals(response.refresh()));
     }
-    private void authError(org.junit.jupiter.api.function.Executable action) throws Exception {
+    private void authError(Executable action) throws Exception {
         expect(AuthenticationException.class, action);
         var error = advice.handleAuthenticationFailure(); require(error.status() == 401 && error.code().equals("AUTHENTICATION_FAILED")); c.diagnostic(error);
     }
@@ -112,10 +129,10 @@ public class DiagnosticPrivacyTest {
     }
     private record Users(UserRepository repo, UserMapper mapper, PasswordEncoderHolder encoder,
                          EmailVerificationService verification, RateLimitService limiter, UserService service) { }
-    private record PasswordEncoderHolder(org.springframework.security.crypto.password.PasswordEncoder value) { }
+    private record PasswordEncoderHolder(PasswordEncoder value) { }
     private Users users() {
         var repo = mock(UserRepository.class); var mapper = mock(UserMapper.class);
-        var encoder = mock(org.springframework.security.crypto.password.PasswordEncoder.class);
+        var encoder = mock(PasswordEncoder.class);
         var verification = mock(EmailVerificationService.class); var limiter = mock(RateLimitService.class);
         var service = new UserService(repo, mock(ClientRepository.class), mock(TaskRepository.class), mapper, encoder,
                 mock(AuthService.class), verification, limiter, PrivacyCase.transactions());
@@ -195,7 +212,7 @@ public class DiagnosticPrivacyTest {
         verify(clients, never()).save(any()); verify(clients, never()).delete(any());
         verifyNoInteractions(clientMapper, clientCompanies, users, tasks);
     }
-    private void businessConflict(org.junit.jupiter.api.function.Executable action, String expected) throws Exception {
+    private void businessConflict(Executable action, String expected) throws Exception {
         var exception = expect(BusinessConflictException.class, action);
         var error = advice.handleConflict(exception); c.diagnostic(error);
         require(error.status() == 409 && error.code().equals("BUSINESS_CONFLICT") && error.errors().isEmpty()
@@ -251,8 +268,8 @@ public class DiagnosticPrivacyTest {
         if (responsible) { verify(users, times(2)).findById(missing); verifyNoInteractions(companies); }
         else { verify(companies, times(2)).findById(missing); verifyNoInteractions(users); }
     }
-    private void notFound(org.junit.jupiter.api.function.Executable action, String expected) throws Exception {
-        var exception = expect(jakarta.persistence.EntityNotFoundException.class, action);
+    private void notFound(Executable action, String expected) throws Exception {
+        var exception = expect(EntityNotFoundException.class, action);
         var error = advice.handleNotFound(exception); c.diagnostic(error);
         require(error.status() == 404 && error.code().equals("RESOURCE_NOT_FOUND") && error.errors().isEmpty()
                 && error.message().startsWith(expected)); // Original canary capture rejects an appended identifier.
@@ -317,23 +334,23 @@ public class DiagnosticPrivacyTest {
     private void withSqlHelper(SqlExceptionHelper original, SqlAction action) throws Exception {
         var environment = mock(JdbcEnvironment.class);
         when(environment.getSqlExceptionHelper()).thenReturn(original);
-        when(environment.getDialect()).thenReturn(new org.hibernate.dialect.MySQLDialect());
+        when(environment.getDialect()).thenReturn(new MySQLDialect());
         var registry = new StandardServiceRegistryBuilder().addService(JdbcEnvironment.class, environment).build();
         try {
             var services = registry.getService(JdbcServices.class);
             require(services != null && services.getJdbcEnvironment() == environment && services.getSqlStatementLogger() != null
-                    && services.getDialect() instanceof org.hibernate.dialect.MySQLDialect);
-            require(org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class).isErrorEnabled()
-                    && org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class).isWarnEnabled());
+                    && services.getDialect() instanceof MySQLDialect);
+            require(LoggerFactory.getLogger(SqlExceptionHelper.class).isErrorEnabled()
+                    && LoggerFactory.getLogger(SqlExceptionHelper.class).isWarnEnabled());
             action.run(services.getSqlExceptionHelper());
         } finally { StandardServiceRegistryBuilder.destroy(registry); }
     }
     @Test void s01SqlExceptionOriginals() throws Exception {
         withSqlHelper(new SqlExceptionHelper(false), helper -> {
-            var failure = new java.sql.SQLException("Duplicate entry " + c.email, "23000", 1062);
-            failure.setNextException(new java.sql.SQLException(c.password, "23000", 1451));
+            var failure = new SQLException("Duplicate entry " + c.email, "23000", 1062);
+            failure.setNextException(new SQLException(c.password, "23000", 1451));
             helper.logExceptions(failure, c.body);
-            var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class);
+            var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(SqlExceptionHelper.class);
             var level = logger.getLevel();
             try {
                 logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
@@ -345,20 +362,20 @@ public class DiagnosticPrivacyTest {
     @Test void s02SqlConversionAndWarnings() throws Exception {
         var original = new SqlExceptionHelper(false);
         withSqlHelper(original, helper -> {
-            var failure = new java.sql.SQLException(c.email, "23000", 1062);
-            org.hibernate.exception.spi.SQLExceptionConverter converter = (exception, message, sql) -> {
+            var failure = new SQLException(c.email, "23000", 1062);
+            SQLExceptionConverter converter = (exception, message, sql) -> {
                 require(exception == failure && message.contains(c.email) && sql.equals(c.body));
-                return new org.hibernate.exception.ConstraintViolationException(message, exception, sql, "fixture_constraint");
+                return new ConstraintViolationException(message, exception, sql, "fixture_constraint");
             };
             helper.setSqlExceptionConverter(converter);
             require(helper.getSqlExceptionConverter() == converter && original.getSqlExceptionConverter() == converter);
             var converted = helper.convert(failure, () -> "Fixture operation failed", c.body);
             require(converted.getSQLException() == failure && converted.getSQL().equals(c.body)
                     && converted.getErrorCode() == 1062 && "23000".equals(converted.getSQLState()));
-            var response = advice.handleIntegrityConflict(new org.springframework.dao.DataIntegrityViolationException("Fixture failure", converted));
+            var response = advice.handleIntegrityConflict(new DataIntegrityViolationException("Fixture failure", converted));
             require(response.getStatusCode().value() == 409 && response.getBody().code().equals("BUSINESS_CONFLICT"));
             c.diagnostic(response.getBody());
-            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            var connection = mock(Connection.class); var statement = mock(Statement.class);
             var handler = mock(SqlExceptionHelper.WarningHandler.class);
             helper.handleAndClearWarnings(connection, handler); helper.logAndClearWarnings(connection);
             helper.handleAndClearWarnings(statement, handler); helper.logAndClearWarnings(statement);
@@ -368,14 +385,14 @@ public class DiagnosticPrivacyTest {
     }
     @Test void s03SqlMetadataAndWarningBoundaries() throws Exception {
         withSqlHelper(new SqlExceptionHelper(true), helper -> {
-            var failure = new java.sql.SQLException(c.password, c.email, Integer.MAX_VALUE); var last = failure;
+            var failure = new SQLException(c.password, c.email, Integer.MAX_VALUE); var last = failure;
             for (int i = 0; i < 16; i++) {
-                var next = new java.sql.SQLException(c.body, "23000", 1062); last.setNextException(next); last = next;
+                var next = new SQLException(c.body, "23000", 1062); last.setNextException(next); last = next;
             }
             helper.logExceptions(failure, c.body);
             require(failure.getSQLState().equals(c.email) && failure.getErrorCode() == Integer.MAX_VALUE);
-            var warning = new java.sql.SQLWarning("Benign fixture warning", "01000", 1);
-            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            var warning = new SQLWarning("Benign fixture warning", "01000", 1);
+            var connection = mock(Connection.class); var statement = mock(Statement.class);
             var handler = mock(SqlExceptionHelper.WarningHandler.class);
             when(connection.getWarnings()).thenReturn(warning); when(statement.getWarnings()).thenReturn(warning);
             when(handler.doProcess()).thenReturn(true);
@@ -386,12 +403,12 @@ public class DiagnosticPrivacyTest {
     }
     @Test void s04DefaultSqlWarnings() throws Exception {
         withSqlHelper(new SqlExceptionHelper(true), helper -> {
-            var warning = new java.sql.SQLWarning(c.email, "01000", 1292);
-            warning.initCause(new java.sql.SQLException(c.password));
-            var next = new java.sql.SQLWarning(c.body, c.password, Integer.MAX_VALUE); warning.setNextWarning(next);
-            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            var warning = new SQLWarning(c.email, "01000", 1292);
+            warning.initCause(new SQLException(c.password));
+            var next = new SQLWarning(c.body, c.password, Integer.MAX_VALUE); warning.setNextWarning(next);
+            var connection = mock(Connection.class); var statement = mock(Statement.class);
             when(connection.getWarnings()).thenReturn(warning); when(statement.getWarnings()).thenReturn(warning);
-            var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class);
+            var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(SqlExceptionHelper.class);
             var level = logger.getLevel();
             try {
                 logger.setLevel(ch.qos.logback.classic.Level.DEBUG);
@@ -408,13 +425,13 @@ public class DiagnosticPrivacyTest {
     }
     @Test void s05WarningPoliciesAndCustomHandlers() throws Exception {
         withSqlHelper(new SqlExceptionHelper(false), helper -> {
-            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
+            var connection = mock(Connection.class); var statement = mock(Statement.class);
             helper.logAndClearWarnings(connection); helper.logAndClearWarnings(statement);
             helper.handleAndClearWarnings(connection, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
             helper.handleAndClearWarnings(statement, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
             verify(connection, never()).getWarnings(); verify(statement, never()).getWarnings();
             verify(connection, times(2)).clearWarnings(); verify(statement, times(2)).clearWarnings();
-            var warning = new java.sql.SQLWarning(c.body, "01000", 1292);
+            var warning = new SQLWarning(c.body, "01000", 1292);
             var custom = mock(SqlExceptionHelper.WarningHandler.class); when(custom.doProcess()).thenReturn(true);
             helper.walkWarnings(warning, custom);
             verify(custom).prepare(warning); verify(custom).handleWarning(warning);
@@ -424,17 +441,17 @@ public class DiagnosticPrivacyTest {
         });
     }
     private void withWarningDebug(SqlExceptionHelper helper, SqlAction action) throws Exception {
-        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class);
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(SqlExceptionHelper.class);
         var level = logger.getLevel();
         try { logger.setLevel(ch.qos.logback.classic.Level.DEBUG); action.run(helper); }
         finally { logger.setLevel(level); }
     }
     @Test void s06WarningReadFailures() throws Exception {
         withSqlHelper(new SqlExceptionHelper(true), helper -> {
-            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
-            var readConnection = new java.sql.SQLException(c.email, "HY000", 101);
-            readConnection.initCause(new java.sql.SQLException(c.password)); readConnection.addSuppressed(new java.sql.SQLException(c.body));
-            var readStatement = new java.sql.SQLException(c.body, c.password, Integer.MAX_VALUE);
+            var connection = mock(Connection.class); var statement = mock(Statement.class);
+            var readConnection = new SQLException(c.email, "HY000", 101);
+            readConnection.initCause(new SQLException(c.password)); readConnection.addSuppressed(new SQLException(c.body));
+            var readStatement = new SQLException(c.body, c.password, Integer.MAX_VALUE);
             when(connection.getWarnings()).thenThrow(readConnection); when(statement.getWarnings()).thenThrow(readStatement);
             withWarningDebug(helper, current -> {
                 current.logAndClearWarnings(connection);
@@ -449,10 +466,10 @@ public class DiagnosticPrivacyTest {
     }
     @Test void s07WarningClearFailures() throws Exception {
         for (boolean enabled : new boolean[]{false, true}) withSqlHelper(new SqlExceptionHelper(enabled), helper -> {
-            var connection = mock(java.sql.Connection.class); var statement = mock(java.sql.Statement.class);
-            var clearConnection = new java.sql.SQLException(c.password, "HY000", 102);
-            clearConnection.initCause(new java.sql.SQLException(c.email)); clearConnection.addSuppressed(new java.sql.SQLException(c.body));
-            var clearStatement = new java.sql.SQLException(c.body, c.email, Integer.MAX_VALUE);
+            var connection = mock(Connection.class); var statement = mock(Statement.class);
+            var clearConnection = new SQLException(c.password, "HY000", 102);
+            clearConnection.initCause(new SQLException(c.email)); clearConnection.addSuppressed(new SQLException(c.body));
+            var clearStatement = new SQLException(c.body, c.email, Integer.MAX_VALUE);
             doThrow(clearConnection).when(connection).clearWarnings(); doThrow(clearStatement).when(statement).clearWarnings();
             withWarningDebug(helper, current -> {
                 current.handleAndClearWarnings(connection, SqlExceptionHelper.STANDARD_WARNING_HANDLER);
@@ -465,7 +482,7 @@ public class DiagnosticPrivacyTest {
                     && clearStatement.getSQLState().equals(c.email) && clearStatement.getErrorCode() == Integer.MAX_VALUE);
         });
         withSqlHelper(new SqlExceptionHelper(true), helper -> {
-            var connection = mock(java.sql.Connection.class); var original = new IllegalStateException(c.body);
+            var connection = mock(Connection.class); var original = new IllegalStateException(c.body);
             when(connection.getWarnings()).thenThrow(original);
             require(expect(IllegalStateException.class, () -> helper.logAndClearWarnings(connection)) == original);
             verify(connection, never()).clearWarnings(); // Preserve the existing unchecked-exception contract, not a fabricated SQLException.
@@ -473,14 +490,14 @@ public class DiagnosticPrivacyTest {
     }
     @Test void a13Malformed() throws Exception {
         var request = new MockHttpServletRequest(); request.setContent((c.body + c.password).getBytes(StandardCharsets.UTF_8));
-        var malformed = new org.springframework.http.converter.HttpMessageNotReadableException(c.body, new IllegalArgumentException(c.password), new org.springframework.http.server.ServletServerHttpRequest(request));
+        var malformed = new HttpMessageNotReadableException(c.body, new IllegalArgumentException(c.password), new ServletServerHttpRequest(request));
         require(malformed.getCause() != null);
         var error = advice.handleMalformedRequest(); require(error.status() == 400 && error.code().equals("MALFORMED_REQUEST")); c.diagnostic(error);
     }
     @Test void a14Validation() throws Exception {
         var binding = new BeanPropertyBindingResult(dto(), "createUserDTO");
         binding.addError(new FieldError("createUserDTO", "email", c.email, false, null, null, "Debe ser válido"));
-        var method = new org.springframework.core.MethodParameter(AuthController.class.getMethod("register", CreateUserDTO.class), 0);
+        var method = new MethodParameter(AuthController.class.getMethod("register", CreateUserDTO.class), 0);
         var error = advice.handleValidation(new MethodArgumentNotValidException(method, binding));
         require(error.status() == 400 && error.errors().get("email").equals(List.of("Debe ser válido"))); c.diagnostic(error);
     }
@@ -493,7 +510,7 @@ public class DiagnosticPrivacyTest {
         AuthenticationEntryPoint entry = ReflectionTestUtils.invokeMethod(config, "authenticationEntryPoint", new ObjectMapper());
         AccessDeniedHandler denied = ReflectionTestUtils.invokeMethod(config, "accessDeniedHandler", new ObjectMapper());
         var unauthorized = new MockHttpServletResponse(); entry.commence(request, unauthorized, new BadCredentialsException(c.email));
-        var forbidden = new MockHttpServletResponse(); denied.handle(request, forbidden, new org.springframework.security.access.AccessDeniedException(c.body));
+        var forbidden = new MockHttpServletResponse(); denied.handle(request, forbidden, new AccessDeniedException(c.body));
         require(unauthorized.getStatus() == 401 && forbidden.getStatus() == 403);
         c.diagnosticText(unauthorized.getContentAsString()); c.diagnosticText(forbidden.getContentAsString());
     }

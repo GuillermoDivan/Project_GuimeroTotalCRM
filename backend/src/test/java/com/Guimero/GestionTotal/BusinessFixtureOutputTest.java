@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import java.net.URLEncoder;
+import java.util.Base64;
+
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -68,8 +71,8 @@ class BusinessFixtureOutputTest {
     @Test void canariesAndSplitUtf8AreObserved() { safe(() -> {
         var registry = new PrivacyCanaries(); String secret = "capture-" + UUID.randomUUID() + "-á";
         registry.register(PrivacyCanaries.Kind.BODY, secret);
-        for (String value : List.of(secret, java.net.URLEncoder.encode(secret, StandardCharsets.UTF_8),
-                java.util.Base64.getEncoder().encodeToString(secret.getBytes(StandardCharsets.UTF_8)))) {
+        for (String value : List.of(secret, URLEncoder.encode(secret, StandardCharsets.UTF_8),
+                Base64.getEncoder().encodeToString(secret.getBytes(StandardCharsets.UTF_8)))) {
             open(registry); byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
             for (byte item : bytes) System.out.write(item & 0xff);
             System.err.print("benign"); scope.close();

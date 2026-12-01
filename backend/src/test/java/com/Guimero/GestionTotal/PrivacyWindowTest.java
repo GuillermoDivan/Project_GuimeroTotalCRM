@@ -1,5 +1,7 @@
 package com.Guimero.GestionTotal;
 
+import org.slf4j.Logger;
+
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 import static com.Guimero.GestionTotal.PrivacyCase.*;
@@ -17,7 +19,7 @@ class PrivacyWindowTest {
         String previous = firstWindow(); // X is registered in case1, which finishes CLEAN.
         try (var second = new PrivacyCase()) {
             require(!previous.equals(second.body)); // case2 has independent fixture values.
-            LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME).error(previous);
+            LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME).error(previous);
             opaque(expect(PrivacyCase.Rejection.class, second::close), PrivacyCase.Code.LOGBACK_LEAK);
         }
         try (var benign = new PrivacyCase()) { System.out.print("benign-after-logback-control"); }
