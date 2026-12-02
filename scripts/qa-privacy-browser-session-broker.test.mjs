@@ -298,7 +298,7 @@ test('SESSION contract source pins preserve Java registration frames writer pari
     'backend/src/test/java/com/Guimero/GestionTotal/PrivacyAdminAuthMailBridge.java', 'scripts/qa-privacy-browser-session.mjs',
     'backend/src/main/java/com/Guimero/GestionTotal/Security/JwtService.java', 'backend/src/main/resources/application.properties'].map(read));
   check(protocol.includes('enum PrivacyFlow { AUTH_MAIL, SESSION, CONTACT_LIMIT }') && protocol.includes('"op","caseId","phase","seq","kind","value"') && protocol.includes('registry.register(kind, value)'));
-  check(bridge.includes('without(com.fasterxml.jackson.core.json.JsonWriteFeature.WRITE_HEX_UPPER_CASE)') && core.includes('counts.assertions===4') && core.includes("await register('body',negativeBody)"));
+  check(bridge.includes('import com.fasterxml.jackson.core.json.JsonWriteFeature;') && bridge.includes('JSON.writer().without(JsonWriteFeature.WRITE_HEX_UPPER_CASE).writeValueAsString(login)') && core.includes('counts.assertions===4') && core.includes("await register('body',negativeBody)"));
   check(jwt.includes('now.plusMillis(expiration)') && props.includes('access-token-expiration=7200000') && props.includes('refresh-token-expiration=172800000'));
 });
 test('SESSION staging opens AUTH without any capture Remember or exposed credentials and returns only private PREPARED metadata', async () => {

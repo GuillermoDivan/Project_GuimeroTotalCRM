@@ -189,7 +189,7 @@ test('SESSION source contracts bind current login body public refresh exemption 
     'frontend/src/app/services/auth/auth.service.ts','frontend/src/app/interceptors/auth.interceptor.ts','frontend/src/app/pages/auth/login/login.html',
     'frontend/src/app/pages/user-dashboard/client/client-list-view/client-list-view.ts','frontend/src/app/pages/user-dashboard/client/client-list-view/client-list-view.html',
     'frontend/src/app/pages/user-dashboard/user-navbar/user-navbar.ts','backend/src/main/java/com/Guimero/GestionTotal/Security/JwtService.java','backend/src/main/resources/application.properties'].map(read));
-  check(auth.includes('{ email, password }')&&auth.includes('sessionGeneration')&&interceptor.includes("'/api/auth/refresh'")&&interceptor.includes('return next(req.clone({')&&interceptor.includes('response.access'));
+  check(auth.includes('{ email, password }')&&auth.includes('sessionGeneration')&&interceptor.includes("'/api/auth/refresh'")&&/return\s+next\s*\(\s*req\.clone\s*\(\s*\{/.test(interceptor)&&interceptor.includes('response.access'));
   check(login.includes('formControlName="password"')&&login.includes('Iniciar Sesión')&&clients.includes('this.loadCompanies()')&&clients.includes('timer(100)')&&html.includes('Buscar por cliente o responsable...'));
   check(navbar.includes('error.status !== 429')&&jwt.includes('now.plusMillis(expiration)')&&properties.includes('access-token-expiration=7200000')&&properties.includes('refresh-token-expiration=172800000'));
 });
