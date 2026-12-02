@@ -38,7 +38,7 @@ test('requires the owned browser fixture to close its listeners and registered r
   const cleanup = { verified: true, processAbsence: true, inventoryComplete: true, orderedPoolClose: 'NOT_APPLICABLE',
     poolContexts: [], registeredResourcesClosed: true, resources: [resource], diagnosticScope: 'registered-direct-resources-only',
     listenerCheck: 'CLOSED', poolClose: 'NOT_APPLICABLE', dockerCheck: 'NOT_APPLICABLE', forced: false, residue: [] };
-  const runtime = { identities: ['CRM_QA_FRONTEND port=4200'],
+  const runtime = { identities: ['CRM_QA_FRONTEND port=4200', `CRM_QA_FRONTEND_SOURCE run=${run} pid=123 port=4200`],
     processes: [{ executable: 'node', pid: 123, code: 0, signal: null, finishedAt: '2026-12-02T00:00:00.000Z' }] };
   assert.equal(typeof receipts.browserFixtureCleanup, 'function');
   assert.doesNotThrow(() => receipts.browserFixtureCleanup(cleanup, 'e2e-mock', runtime, run));
@@ -61,7 +61,8 @@ test('requires a closed owned H2 pool for the H2 browser fixture', () => {
     dockerCheck: 'NOT_APPLICABLE', forced: false, residue: [] };
   const runtime = { identities: [`CRM_QA_READY run=${run} pid=123 java=21 profile=ddos-e2e db=H2`,
     `CRM_QA_CONTEXT run=${run} pid=123 context=${context} phase=registered`,
-    `CRM_QA_CLOSED run=${run} pid=123 context=${context} pools=closed`, 'CRM_QA_FRONTEND port=4200'],
+    `CRM_QA_CLOSED run=${run} pid=123 context=${context} pools=closed`, 'CRM_QA_FRONTEND port=4200',
+    `CRM_QA_FRONTEND_SOURCE run=${run} pid=124 port=4200`],
     processes: [{ executable: 'java', pid: 123, code: 0, signal: null, finishedAt: '2026-12-02T00:00:00.000Z' },
       { executable: 'node', pid: 124, code: 0, signal: null, finishedAt: '2026-12-02T00:00:00.000Z' }] };
   assert.doesNotThrow(() => receipts.browserFixtureCleanup(cleanup, 'e2e-h2', runtime, run));
@@ -69,6 +70,8 @@ test('requires a closed owned H2 pool for the H2 browser fixture', () => {
   assert.throws(() => receipts.browserFixtureCleanup(cleanup, 'e2e-h2', unclosed, run));
   const missing = structuredClone(cleanup); missing.resources.pop();
   assert.throws(() => receipts.browserFixtureCleanup(missing, 'e2e-h2', runtime, run));
+  const spoofed = structuredClone(runtime); spoofed.identities[4] = `CRM_QA_FRONTEND_SOURCE run=${run} pid=123 port=4200`;
+  assert.throws(() => receipts.browserFixtureCleanup(cleanup, 'e2e-h2', spoofed, run));
 });
 
 test('browser layer metadata distinguishes mock from the H2 fixture', () => {
@@ -115,7 +118,7 @@ test('browser outcome requires source, browser, parent and fixture evidence toge
   const fixture = { verified: true, processAbsence: true, inventoryComplete: true, orderedPoolClose: 'NOT_APPLICABLE',
     poolContexts: [], registeredResourcesClosed: true, resources: [resource], diagnosticScope: 'registered-direct-resources-only',
     listenerCheck: 'CLOSED', poolClose: 'NOT_APPLICABLE', dockerCheck: 'NOT_APPLICABLE', forced: false, residue: [] };
-  const runtime = { identities: ['CRM_QA_FRONTEND port=4200'],
+  const runtime = { identities: ['CRM_QA_FRONTEND port=4200', `CRM_QA_FRONTEND_SOURCE run=${run} pid=124 port=4200`],
     processes: [{ executable: 'node', pid: 124, code: 0, signal: null, finishedAt: '2026-12-02T00:00:00.000Z' }] };
   const manifest = { result: 'PASS', originalExitCode: 0, reportFailures: [], lockSha256: ids[0], installationSha256: ids[1],
     cleanup: { verified: true }, privacy: { verified: true }, browser: descriptor,

@@ -75,6 +75,16 @@ test('owned child exit code preserved and unrelated sentinel process survives', 
     assert.ok(sentinelCleanup.resources.every(resource => resource.disposed));
   }
 });
+test('frontend readiness is attributed to the captured real child only', async () => {
+  const processes = new Processes(environment(undefined, 'frontend-source-test'));
+  const source = "console.log('CRM_QA_FRONTEND port=4200'); console.log('CRM_QA_FRONTEND_SOURCE run=frontend-source-test pid=1 port=4200')";
+  await processes.run(process.execPath, ['-e', source], root);
+  const cleanup = await processes.cleanup();
+  assert.equal(cleanup.verified, true);
+  const pid = processes.history[0].pid;
+  assert.deepEqual(processes.identities.filter(value => value.startsWith('CRM_QA_FRONTEND_SOURCE')),
+    [`CRM_QA_FRONTEND_SOURCE run=frontend-source-test pid=${pid} port=4200`]);
+});
 test('privacy gate rejects fixture credentials and admits summaries', async () => {
   await mkdir(await owned(path.join(root, 'reports')), { recursive: true });
   const dir = await mkdtemp(path.join(root, 'reports', 'qa-unit-'));

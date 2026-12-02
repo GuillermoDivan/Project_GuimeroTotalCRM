@@ -79,6 +79,8 @@ native frontend run. The producer checks the dependency installation before the 
 the adapter does not independently hash it again afterwards. Browser receipt checks
 bind cases, browser identity and fixture cleanup, but have only synthetic tests so far;
 they have not been validated against an admitted native browser run.
+The readiness marker is associated with the child stream that emitted it; it is not,
+by itself, proof that the child owns the listening port.
 A failed/incomplete resource cleanup stops
 subsequent native test layers; independent static results remain visible. Existing
 business commands use their own closed controls; CI adds no control bypass.
@@ -157,7 +159,9 @@ se validó con una ejecución nativa admitida. El productor comprueba la instala
 de dependencias antes de la ejecución; el adaptador no recalcula su hash al final.
 Las comprobaciones de recibos de browser vinculan casos, navegador y cierre del
 fixture, pero solo cuentan con pruebas sintéticas; falta validarlas con una ejecución
-nativa admitida. Un cambio de fase no admite manifests genéricos. Las capas
+nativa admitida. El aviso de disponibilidad se asocia al proceso del que se leyó;
+por sí solo no prueba que ese proceso sea dueño del puerto. Un cambio de fase no
+admite manifests genéricos. Las capas
 default conservan todos sus casos y thresholds81%; este archivo no corrige ni acepta
 fallas anteriores. Cierre nativo incompleto detiene capas con recursos dependientes,
 no oculta resultados estáticos independientes. No `continue-on-error`; matrix sin

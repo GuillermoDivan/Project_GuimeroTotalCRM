@@ -176,6 +176,8 @@ export function browserFixtureCleanup(value, layer, runtime, runId) {
     && new Set(value.resources.map(item => item.resourceId)).size === value.resources.length
     && pids.every(pid => runtime.processes.some(process => process.pid === pid))
     && events.some(event => event.type === 'CRM_QA_FRONTEND' && event.fields.port === '4200'));
+  const frontendEvents = events.filter(event => event.type === 'CRM_QA_FRONTEND_SOURCE' && event.fields.run === runId);
+  need(frontendEvents.length > 0 && frontendEvents.every(event => pids.includes(Number(event.fields.pid))));
   if (layer === 'e2e-mock') {
     need(value.orderedPoolClose === 'NOT_APPLICABLE' && value.poolClose === 'NOT_APPLICABLE'
       && value.poolContexts.length === 0);
@@ -185,7 +187,8 @@ export function browserFixtureCleanup(value, layer, runtime, runId) {
     && event.fields.profile === 'ddos-e2e' && event.fields.db === 'H2');
   need(ready.length === 1 && pids.length >= 2 && value.orderedPoolClose === true && value.poolClose === true);
   const pid = Number(ready[0].fields.pid);
-  need(value.resources.some(item => item.pid === pid) && runtime.processes.some(item => item.pid === pid)
+  need(frontendEvents.every(event => Number(event.fields.pid) !== pid)
+    && value.resources.some(item => item.pid === pid) && runtime.processes.some(item => item.pid === pid)
     && value.poolContexts.length > 0 && value.poolContexts.every(context => context.pid === pid && context.closed));
   for (const context of value.poolContexts) {
     const matching = (event, type) => event.type === type && event.fields.run === runId

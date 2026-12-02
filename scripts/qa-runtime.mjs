@@ -183,6 +183,7 @@ export function safeLine(line) {
   if (/Sharing is only supported|class data sharing/i.test(line)) return '[INCIDENCIA] JDK class-data-sharing warning; coverage/Mockito instrumentation is active, no test skipped.';
   if (/^\s*(?:\[WARNING\]|\[ERROR\]|WARNING:|Error:|npm warn)|\sWARN\s/.test(line)) return '[INCIDENCIA] Tool emitted warning/error; inspect the failing layer/prerequisite (raw payload withheld).';
   const event = parseIdentity(line);
+  if (event?.type === 'CRM_QA_FRONTEND_SOURCE') return null; // Only the controller may bind a captured child PID.
   if (event) return `${event.type} ${Object.entries(event.fields).map(([key, value]) => `${key}=${value}`).join(' ')}`;
   let match = line.match(/^\[INFO\] BUILD (SUCCESS|FAILURE)$/);
   if (match) return `[INFO] BUILD ${match[1]}`;
@@ -226,6 +227,7 @@ const identitySchemas = {
   CRM_QA_REPORT: { layer: /^(mysql-it|backend-default)$/, inventory: /^verified$/, skipped: /^0$/ },
   CRM_QA_PHASE: { layer: /^mysql-it$/ },
   CRM_QA_FRONTEND: { port: /^4200$/ },
+  CRM_QA_FRONTEND_SOURCE: { run: runPattern, pid: numberPattern, port: /^4200$/ },
   CRM_QA_CONTROL: { run: runPattern, resource: runPattern, controlHash: digestPattern, receiver: numberPattern, phase: /^(BOUND|CLOSED)$/ },
   CRM_QA_DUMMY: { java: /^21$/, cpChars: numberPattern, cpHash: digestPattern, optionHash: digestPattern },
   CRM_QA_DUMMY_WAIT: { phase: /^PARTIAL$/ },
@@ -235,6 +237,10 @@ const identitySchemas = {
   CRM_QA_DOCKER: { clientDefaultApi: /^[0-9.]+$/ },
   CRM_QA_DOCKER_FAILURE: { exception: /^[A-Za-z0-9_.]+$/ },
 };
+export function frontendBoundIdentity(line, run, pid) {
+  return line === 'CRM_QA_FRONTEND port=4200' && typeof run === 'string' && runPattern.test(run)
+    && Number.isSafeInteger(pid) && pid > 0 ? `CRM_QA_FRONTEND_SOURCE run=${run} pid=${pid} port=4200` : null;
+}
 export function parseIdentity(line) {
   const match = line.match(/^(CRM_QA_[A-Z_]+) ((?:[A-Za-z0-9]+=[A-Za-z0-9_.:-]+)(?: [A-Za-z0-9]+=[A-Za-z0-9_.:-]+)*)$/);
   if (!match) return null;
@@ -512,6 +518,8 @@ export class Processes {
         if (safe) {
           text += safe + '\n'; console.log(safe);
           if (safe.startsWith('CRM_QA_')) this.identities.push(safe);
+          const frontendSource = frontendBoundIdentity(safe, this.env.CRM_QA_RUN_ID, child.pid);
+          if (frontendSource) this.identities.push(frontendSource);
           this.observeIdentity(safe);
           this.observeDocker(safe);
           onLine(safe);
