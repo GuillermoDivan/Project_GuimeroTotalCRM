@@ -6,7 +6,7 @@ import { requireRunnerPhase, BROWSER_FIXTURES_PAUSED } from './qa-process-owners
 import { readReceiptOutcome } from './secret-audit-core.mjs';
 import { capture, childEnvironment } from './ci-process.mjs';
 import { prepare } from './ci-prepare.mjs';
-import { legacyManifest, testCounters, nativeOutcome, coverage as coverageSchema } from './ci-receipts.mjs';
+import { legacyManifest, testCounters, frontendOutcome, browserOutcome, nativeOutcome, coverage as coverageSchema } from './ci-receipts.mjs';
 import { layers, linuxOnly, platform, digest, keys, requireThat, integer, sha,
   readPrivate, readBytes, binding, validateSummary, assertExportDirectory } from './ci-contract.mjs';
 
@@ -46,7 +46,8 @@ async function legacyReport(layer, result, window, previous, source) {
     && manifest.exitCode === result.code);
   const cleanup = manifest.cleanup?.verified === true && (!linuxOnly.has(layer) || manifest.dockerCleanup?.verified === true);
   requireThat(typeof manifest.result === 'string');
-  const reportLayer = manifest.layers?.[layer]; requireThat(reportLayer && typeof reportLayer.result === 'string');
+  const reportLayer = manifest.layers?.[layer === 'frontend-unit' ? 'frontend' : layer];
+  requireThat(reportLayer && typeof reportLayer.result === 'string');
   const passed = result.code === 0 && manifest.result === 'PASS' && reportLayer.result === 'PASS'
     && cleanup && manifest.privacy?.verified === true;
   const observation = { tests: 0, failed: 0, skipped: 0, coverage: [], identitySha256: [], passed, cleanup };
@@ -73,6 +74,24 @@ async function legacyReport(layer, result, window, previous, source) {
         return Math.floor(c.ratio * 10000);
       });
     }
+  } else if (layer === 'frontend-unit') {
+    if (passed) {
+      const report = await readPrivate(`${base}/frontend/tests.json`, window); validateEvidence(report);
+      const coverage = await readPrivate(`${base}/frontend/coverage.json`, window); validateEvidence(coverage);
+      const lock = digest(await readBytes('frontend/package-lock.json'));
+      Object.assign(observation, frontendOutcome(manifest, report, coverage, run, lock));
+    }
+  } else if (layer === 'e2e-mock' || layer === 'e2e-h2') {
+    if (passed) {
+      const report = await readPrivate(`${base}/${layer}/tests.json`, window); validateEvidence(report);
+      const fixture = await readPrivate(`${base}/${layer}/cleanup.json`, window); validateEvidence(fixture);
+      const runtime = await readPrivate(`${base}/${layer}/runtime.json`, window); validateEvidence(runtime);
+      requireThat(!await present(path.join(root, base, 'transient-browser')));
+      const sourcePath = layer === 'e2e-h2' ? 'frontend/e2e-rate-limit/rate-limit.spec.ts' : 'frontend/e2e/application.spec.ts';
+      const testSource = new TextDecoder('utf-8', { fatal: true }).decode(await readBytes(sourcePath));
+      const lock = digest(await readBytes('frontend/package-lock.json'));
+      Object.assign(observation, browserOutcome(manifest, report, fixture, runtime, testSource, layer, run, lock));
+    }
   } else if (layer === 'privacy-backend') {
     if (passed) {
       requireThat(reportLayer.tests === 10 && Array.isArray(reportLayer.cases) && reportLayer.cases.length === 10);
@@ -83,8 +102,7 @@ async function legacyReport(layer, result, window, previous, source) {
         && reportLayer.privacy.verified && manifest.reportFailures.length === 0 && manifest.originalExitCode === 0);
     }
   } else {
-    // These branches are currently source-held. Future admission still needs an exact receipt adapter;
-    // refusing it is intentional, never silently treating an arbitrary manifest as a frontend/browser PASS.
+    // Unrecognized receipt variants never become PASS.
     requireThat(!passed);
   }
   if (passed) requireThat(observation.tests > 0 && observation.failed === 0 && observation.skipped === 0);

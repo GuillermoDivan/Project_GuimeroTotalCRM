@@ -565,18 +565,18 @@ export class Processes {
     // No process signal: cooperative receivers close only resources they created.
     const deadline = Date.now() + 15000;
     while (this.children.size && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 200));
-    const scoped = this.resources.summary();
-    const residue = scoped.resources.filter(resource => !resource.verified).map(resource => resource.resourceId);
-    const forced = false;
-    const processAbsence = scoped.registeredResourcesClosed; // Registered scope ONLY, never a global polling assertion.
-    const inventoryComplete = this.identityInventoryComplete;
-    const pools = this.poolEvidence();
     const disposeRequests = this.resources.capabilities().map(capability => Promise.resolve().then(() => this.resources.dispose(capability))
       .catch(() => { stopWriteFailed = true; })); // Eligible sibling disposal is independent of another resource's pending IO.
     let cleanupTimer;
     try { await Promise.race([Promise.all([...stopRequests, ...disposeRequests]), new Promise(resolve => {
       cleanupTimer = setTimeout(() => { stopWriteFailed = true; resolve(); }, Math.max(0, deadline - Date.now()));
     })]); } finally { clearTimeout(cleanupTimer); } // Observation only: retained operations/FDs remain UNKNOWN after expiry.
+    const scoped = this.resources.summary();
+    const residue = scoped.resources.filter(resource => !resource.verified).map(resource => resource.resourceId);
+    const forced = false;
+    const processAbsence = scoped.registeredResourcesClosed; // Registered scope ONLY, never a global polling assertion.
+    const inventoryComplete = this.identityInventoryComplete;
+    const pools = this.poolEvidence();
     let listenerCheck = 'NOT_APPLICABLE';
     if (this.listenerPorts?.length) {
       try { await (this.effects.listenerProbe ?? freePorts)(this.listenerPorts); listenerCheck = 'CLOSED'; } catch { listenerCheck = 'UNCONFIRMED'; }

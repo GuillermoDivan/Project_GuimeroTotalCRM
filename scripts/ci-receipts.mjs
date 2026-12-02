@@ -1,6 +1,7 @@
 // Versioned PRIVATE producer schemas, distinct from the public summary schema.
 // Unknown variants/keys at any described node are rejected, never projected best-effort.
 import { requireThat as need, integer, sha, digest } from './ci-contract.mjs';
+import { parseIdentity } from './qa-runtime.mjs';
 
 const text = v => need(typeof v === 'string' && v.length <= 16384);
 const bool = v => need(typeof v === 'boolean');
@@ -61,15 +62,17 @@ const privacyLayer = value => {
     privacy: obj({ verified: bool, counters: obj({ total: count }) }) });
 };
 export function legacyManifest(value) {
-  const allLayers = { 'backend-default': ordinaryLayer, 'mysql-it': ordinaryLayer, frontend: ordinaryLayer,
-    'e2e-mock': ordinaryLayer, 'e2e-h2': ordinaryLayer };
+  const allLayers = { 'backend-default': ordinaryLayer, 'mysql-it': ordinaryLayer, frontend: frontendLayerReceipt,
+    'e2e-mock': value => browserLayerReceipt(value, 'e2e-mock'),
+    'e2e-h2': value => browserLayerReceipt(value, 'e2e-h2') };
   object(value, { schema: literal(1), runId: text, startedAt: text, finishedAt: text, os: text, arch: literal('x64'), command: text,
     dockerApiOverride: nullable(text), layers: obj(allLayers, { 'privacy-backend': privacyLayer }), result: oneOf(['PASS', 'FAIL', 'INCOMPLETO', 'CANCELLED']),
     source, cleanup, privacy: obj({ checkedFiles: count, policy: literal('allowlisted-summary-no-raw-fixture-payload'), verified: bool }),
     incidents: array(obj({ at: text, type: text }, { cause: text, counters: obj({ total: count }) })),
     runtimeIdentities: array(text), processes: array(obj({ executable: text, pid: count, code: nullable(count), signal: nullable(text), finishedAt: text })),
     exitCode: count, originalExitCode: count, reportFailures: finalFailures }, {
-    phase: text, activeLayer: text, node: obj({ node: text, npm: text }), java: obj({ java: text, javac: text }),
+    phase: text, activeLayer: text, lockSha256: hash, installationSha256: hash, browser: browserDescriptorReceipt,
+    node: obj({ node: text, npm: text }), java: obj({ java: text, javac: text }),
     maven: obj({ version: literal('3.9.16'), cache: text, archive: obj({ format: text, url: text, sha256: hash, sha512: text, source: text }) }),
     docker: obj({ daemon: literal('linux'), mysqlImage: literal('mysql:8.0.36'), minimumApi: text, daemonId: hash,
       endpointKind: text, routeHost: text }, { sha256: hash }), dockerCleanup,
@@ -89,6 +92,142 @@ export function testCounters(report) {
   need(report.valid === (counts.PASS === report.tests));
   return { tests: report.tests, failed: counts.FAIL + counts.ERROR, skipped: counts.SKIPPED,
     identitySha256: [...identities].map(digest) };
+}
+// The producer hashes each test's full name. This detects duplicate identities,
+// but is not an independent inventory of all source test modules.
+export function frontendTestReceipt(report, runId) {
+  object(report, { layer: literal('frontend'), runId: text, reason: literal('passed'), errors: count,
+    cases: array(obj({ identity: hash, result: literal('passed'), durationMs: value =>
+      need(typeof value === 'number' && Number.isFinite(value) && value >= 0) })) });
+  need(report.runId === runId && report.errors === 0 && report.cases.length > 0);
+  const identities = report.cases.map(entry => entry.identity);
+  need(new Set(identities).size === identities.length);
+  return { tests: identities.length, failed: 0, skipped: 0, identitySha256: identities };
+}
+export function frontendCoverageReceipt(report) {
+  const percentage = value => need(typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100);
+  const metric = value => {
+    object(value, { total: count, covered: count, skipped: count, pct: percentage });
+    need(value.covered <= value.total && value.skipped === 0);
+    const expected = value.total === 0 ? 100 : Math.floor(10000 * value.covered / value.total) / 100;
+    need(value.pct === expected);
+  };
+  const optionalBranchMetric = value => {
+    if (value?.pct !== 'Unknown') return metric(value);
+    object(value, { total: literal(0), covered: literal(0), skipped: literal(0), pct: literal('Unknown') });
+  };
+  object(report, { scope: literal('frontend-only'), minimum: literal(81),
+    counters: obj({ statements: metric, branches: metric, functions: metric, lines: metric }, { branchesTrue: optionalBranchMetric }) });
+  return ['statements', 'branches', 'lines'].map(key => {
+    const item = report.counters[key]; need(item.total > 0 && item.pct >= 81);
+    return Math.round(item.pct * 100);
+  });
+}
+export function frontendLayerReceipt(value) {
+  if (value.result !== 'PASS') return ordinaryLayer(value);
+  object(value, { result: literal('PASS'), tests: count, buildExitCode: literal(0), coverage: counters =>
+    frontendCoverageReceipt({ scope: 'frontend-only', minimum: 81, counters }) });
+  need(value.tests > 0);
+}
+export function frontendOutcome(manifest, report, coverage, runId, expectedLock) {
+  const layer = manifest.layers.frontend;
+  frontendLayerReceipt(layer);
+  need(sha(expectedLock) && manifest.lockSha256 === expectedLock && sha(manifest.installationSha256)
+    && manifest.result === 'PASS' && manifest.originalExitCode === 0 && manifest.reportFailures.length === 0
+    && manifest.cleanup.verified === true && manifest.privacy.verified === true);
+  const result = frontendTestReceipt(report, runId), percentages = frontendCoverageReceipt(coverage);
+  need(layer.result === 'PASS' && layer.tests === result.tests
+    && JSON.stringify(layer.coverage) === JSON.stringify(coverage.counters));
+  return { ...result, coverage: percentages };
+}
+export function browserTestReceipt(report, layer, runId, expectedIds, expectedBrowser) {
+  need(['e2e-mock', 'e2e-h2'].includes(layer));
+  const browser = obj({ executableSha256: hash, executableId: hash });
+  const attempt = obj({ status: literal('passed'), retry: literal(0), durationMs: value =>
+    need(typeof value === 'number' && Number.isFinite(value) && value >= 0) });
+  object(report, { layer: literal(layer), runId: text, status: literal('passed'), errors: literal(0), browser,
+    cases: array(obj({ identity: hash, project: literal('chromium'), outcome: literal('expected'),
+      expected: literal('passed'), attempts: array(attempt) })) });
+  browser(expectedBrowser);
+  const expectedCount = layer === 'e2e-h2' ? 2 : 9;
+  need(report.runId === runId && Array.isArray(expectedIds) && expectedIds.length === expectedCount
+    && expectedIds.every(sha) && new Set(expectedIds).size === expectedCount
+    && report.cases.length === expectedCount && report.cases.every(entry => entry.attempts.length === 1)
+    && report.browser.executableSha256 === expectedBrowser.executableSha256
+    && report.browser.executableId === expectedBrowser.executableId);
+  const identities = report.cases.map(entry => entry.identity);
+  need(new Set(identities).size === expectedCount
+    && JSON.stringify([...identities].sort()) === JSON.stringify([...expectedIds].sort()));
+  return { tests: expectedCount, failed: 0, skipped: 0, identitySha256: identities };
+}
+export function browserFixtureCleanup(value, layer, runtime, runId) {
+  need(['e2e-mock', 'e2e-h2'].includes(layer));
+  cleanup(value);
+  need(value.verified && value.processAbsence && value.inventoryComplete && value.registeredResourcesClosed
+    && value.listenerCheck === 'CLOSED'
+    && value.dockerCheck === 'NOT_APPLICABLE' && !value.forced && value.residue.length === 0
+    && value.resources.length > 0 && value.resources.every(item => item.verified && item.exited
+      && item.streamClosed && item.disposed && !item.failed));
+  object(runtime, { identities: array(text), processes: array(obj({ executable: text, pid: count,
+    code: nullable(count), signal: nullable(text), finishedAt: text })) });
+  const events = runtime.identities.map(line => { const event = parseIdentity(line); need(event); return event; });
+  const pids = value.resources.map(item => item.pid);
+  need(pids.every(pid => Number.isSafeInteger(pid) && pid > 0) && new Set(pids).size === pids.length
+    && new Set(value.resources.map(item => item.resourceId)).size === value.resources.length
+    && pids.every(pid => runtime.processes.some(process => process.pid === pid))
+    && events.some(event => event.type === 'CRM_QA_FRONTEND' && event.fields.port === '4200'));
+  if (layer === 'e2e-mock') {
+    need(value.orderedPoolClose === 'NOT_APPLICABLE' && value.poolClose === 'NOT_APPLICABLE'
+      && value.poolContexts.length === 0);
+    return;
+  }
+  const ready = events.filter(event => event.type === 'CRM_QA_READY' && event.fields.run === runId
+    && event.fields.profile === 'ddos-e2e' && event.fields.db === 'H2');
+  need(ready.length === 1 && pids.length >= 2 && value.orderedPoolClose === true && value.poolClose === true);
+  const pid = Number(ready[0].fields.pid);
+  need(value.resources.some(item => item.pid === pid) && runtime.processes.some(item => item.pid === pid)
+    && value.poolContexts.length > 0 && value.poolContexts.every(context => context.pid === pid && context.closed));
+  for (const context of value.poolContexts) {
+    const matching = (event, type) => event.type === type && event.fields.run === runId
+      && Number(event.fields.pid) === pid && event.fields.context === context.context;
+    const opened = events.findIndex(event => matching(event, 'CRM_QA_CONTEXT'));
+    const closed = events.findIndex(event => matching(event, 'CRM_QA_CLOSED'));
+    need(opened >= 0 && closed > opened);
+  }
+}
+export function browserLayerReceipt(value, layer) {
+  need(['e2e-mock', 'e2e-h2'].includes(layer));
+  if (value.result !== 'PASS') return ordinaryLayer(value);
+  const h2 = layer === 'e2e-h2';
+  object(value, { result: literal('PASS'), tests: literal(h2 ? 2 : 9),
+    backend: literal(h2 ? 'runtime21-own-H2-noop-mail' : 'not-used-mock-API') });
+}
+export function browserDescriptorReceipt(value) {
+  object(value, { playwright: text, chromium: text, executable: text, executableSha256: hash, executableId: hash });
+  const parts = value.executable.split('/');
+  need(parts.length >= 2 && parts[0] === 'browsers'
+    && parts.every(part => part !== '' && part !== '.' && part !== '..' && !/[\\\x00-\x1f]/.test(part))
+    && value.executableId === digest(value.executable));
+  return { executableSha256: value.executableSha256, executableId: value.executableId };
+}
+export function browserSourceCases(sourceText, layer) {
+  need(typeof sourceText === 'string' && ['e2e-mock', 'e2e-h2'].includes(layer));
+  const identities = [...sourceText.matchAll(/test\(['"]([^'"\n]+)['"]/g)].map(match => digest(match[1])).sort();
+  const expectedCount = layer === 'e2e-h2' ? 2 : 9;
+  need(identities.length === expectedCount && new Set(identities).size === expectedCount);
+  return identities;
+}
+export function browserOutcome(manifest, report, fixture, runtime, sourceText, layer, runId, expectedLock) {
+  const layerReceipt = manifest.layers[layer];
+  browserLayerReceipt(layerReceipt, layer);
+  need(layerReceipt.result === 'PASS' && sha(expectedLock) && manifest.lockSha256 === expectedLock
+    && sha(manifest.installationSha256) && manifest.result === 'PASS' && manifest.originalExitCode === 0
+    && manifest.reportFailures.length === 0 && manifest.cleanup.verified && manifest.privacy.verified);
+  const browser = browserDescriptorReceipt(manifest.browser), ids = browserSourceCases(sourceText, layer);
+  const result = browserTestReceipt(report, layer, runId, ids, browser);
+  need(result.tests === layerReceipt.tests);
+  browserFixtureCleanup(fixture, layer, runtime, runId);
+  return result;
 }
 const businessDockerCleanup = obj({ verified: bool, forced: bool, remainingVolumes: count, remainingNetworks: count,
   observedResources: count, observedAuxiliaries: count });

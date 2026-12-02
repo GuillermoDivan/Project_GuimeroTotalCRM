@@ -73,8 +73,13 @@ node --check scripts/ci-validation.mjs
 
 Source-held layers are BLOCKED **before effects**; they remain required. In this
 source version frontend/browser/MySQL-IT legacy holds prevent a complete green
-matrix. Frontend/browser receipts additionally fail closed if the phase changes
-without an exact admitted consumer. A failed/incomplete resource cleanup stops
+matrix. The frontend unit receipt consumer checks run identity, unique passing cases,
+coverage, build, privacy and cleanup; it has not yet been validated with an admitted
+native frontend run. The producer checks the dependency installation before the run;
+the adapter does not independently hash it again afterwards. Browser receipt checks
+bind cases, browser identity and fixture cleanup, but have only synthetic tests so far;
+they have not been validated against an admitted native browser run.
+A failed/incomplete resource cleanup stops
 subsequent native test layers; independent static results remain visible. Existing
 business commands use their own closed controls; CI adds no control bypass.
 Zero tests, required skips, missing coverage or coverage below81% never become PASS.
@@ -146,8 +151,13 @@ La tabla anterior distingue requeridas y N/A por plataforma. DockerMySQL sóloLi
 no H2fallback ni skips exitosos enWindows. Se consumen los comandos actuales048/054/052
 y los testsNode completos, sin flags para levantar holds. Los holdsfrontend/browser/
 MySQL-IT legacy siguen **BLOCKED y requeridos**; scannerLinux también permanece
-BLOCKED por falta de productor052 portable aprobado. Un cambio futuro de fase exige
-consumidor exacto de sus recibos, no aceptación genérica de un manifest. Las capas
+BLOCKED por falta de productor052 portable aprobado. El consumidor unitario de frontend
+comprueba ejecución, casos únicos, cobertura, build, privacidad y cierre, pero aún no
+se validó con una ejecución nativa admitida. El productor comprueba la instalación
+de dependencias antes de la ejecución; el adaptador no recalcula su hash al final.
+Las comprobaciones de recibos de browser vinculan casos, navegador y cierre del
+fixture, pero solo cuentan con pruebas sintéticas; falta validarlas con una ejecución
+nativa admitida. Un cambio de fase no admite manifests genéricos. Las capas
 default conservan todos sus casos y thresholds81%; este archivo no corrige ni acepta
 fallas anteriores. Cierre nativo incompleto detiene capas con recursos dependientes,
 no oculta resultados estáticos independientes. No `continue-on-error`; matrix sin

@@ -69,7 +69,10 @@ test('owned child exit code preserved and unrelated sentinel process survives', 
     assert.equal(alive.child.exitCode, null);
   } finally {
     await sentinel.cooperativeStop(alive.capability); await alive.done;
-    assert.equal((await sentinel.cleanup()).verified, true);
+    const sentinelCleanup = await sentinel.cleanup();
+    assert.equal(sentinelCleanup.verified, true);
+    assert.ok(sentinelCleanup.resources.length > 0);
+    assert.ok(sentinelCleanup.resources.every(resource => resource.disposed));
   }
 });
 test('privacy gate rejects fixture credentials and admits summaries', async () => {
