@@ -35,7 +35,7 @@ jobs:
         uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
         with:
           distribution: temurin
-          java-version: 21.0.12+8
+          java-version: 21.0.12+8.0.LTS
           architecture: x64
           check-latest: false
       - name: Dependency bytes only (never reports or results)

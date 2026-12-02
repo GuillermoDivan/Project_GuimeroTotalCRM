@@ -19,7 +19,7 @@ node scripts/ci.mjs verify
 
 `run` is an **execution command**, not a configuration check: it explicitly prepares
 dependencies, then invokes existing producers, tests and builds. Select an existing
-full **Temurin21.0.12+8**, **Node24.14.1/npm11.11.0** in process JAVA_HOME/PATH first.
+full **Temurin21.0.12+8**, **Node24.14.1/npm11.11.0** in process JAVA_HOME/PATH first. The GitHub setup action selects this build with Adoptium’s exact metadata version `21.0.12+8.0.LTS`.
 No host-global tool installation or environment reset occurs. Missing/mismatched
 tools fail, not silently upgrade. Preparation downloads the existing Maven3.9.16
 wrapper archives with their current checksum contract, runs locked `npm ci`, and
@@ -130,7 +130,7 @@ ni protección de ramas. La UI de GitHub requiere el archivo en la rama default;
 tenerlo localmente no acredita corrida remota ni bloqueo de merge.
 
 Los dos comandos anteriores son compartidos local/CI. **`run` ejecuta** preparación,
-tests y builds; no usarlo como supuesto parser. Seleccionar Temurin21.0.12+8,
+tests y builds; no usarlo como supuesto parser. En GitHub la acción selecciona esa compilación con la versión exacta de metadatos `21.0.12+8.0.LTS`. Seleccionar Temurin21.0.12+8,
 Node24.14.1/npm11.11.0 existentes por proceso. Preparación explícita: Mavenwrapper
 3.9.16 verificado, `npm ci` del lock, imagenMySQL8.0.36 con digest existente sólo
 Linux y portableGitleaks8.30.1 verificado sóloWindows. No installs globales, cambios
