@@ -1,17 +1,25 @@
-# Demonstration / Demostración
-
-## English
-
-The [43-second silent video](demo.webm) shows the real local application: home, contact form, sign-in, users, contact inbox, creation of a company, client and task, task details, status update, search, hiding, dark mode and sign-out. The records and email addresses are fictional. The administrator account was prepared in an isolated test database; promotion to administrator is not shown as an application action. The video does not demonstrate every edit or delete operation.
-
-Screenshots: [home](inicio.png), [contact form](contacto.png), [users](usuarios.png), [contact inbox](bandeja.png), [company form](formulario-empresa.png), [companies](empresas.png), [client form](formulario-cliente.png), [clients](clientes.png), [task form](formulario-tarea.png), [tasks](tareas.png), [task details](detalle-tarea.png), [completed task](tarea-completada.png), [hide confirmation](ocultar-tarea.png).
-
-On 3 December 2026, a local contact request returned 201 and a local test mailbox captured one message with the expected fictional fields and recipient. This does not establish delivery through an external mail provider. A separate browser check observed the rate-limit message, a disabled button in samples during the server-provided wait, and a successful manual retry; mail was unavailable during that check. Its limited browser diagnostics do not establish complete privacy coverage.
+# Demostración / Demonstration
 
 ## Español
 
-El [video sin audio de 43 segundos](demo.webm) muestra la aplicación local real: inicio, formulario de contacto, ingreso, usuarios, bandeja de contactos, alta de una empresa, un cliente y una tarea, detalle y cambio de estado de la tarea, búsqueda, ocultación, modo oscuro y cierre de sesión. Los registros y correos son ficticios. La cuenta administradora se preparó en una base de prueba aislada; la asignación del rol no se presenta como una acción de la aplicación. El video no muestra todas las operaciones de edición o eliminación.
+El [video sin audio de 1 minuto y 44 segundos](demo.webm) muestra la aplicación local real. Se ralentizó la grabación para facilitar su lectura. Todos los nombres, correos y registros son ficticios.
 
-Capturas: [inicio](inicio.png), [contacto](contacto.png), [usuarios](usuarios.png), [bandeja](bandeja.png), [formulario de empresa](formulario-empresa.png), [empresas](empresas.png), [formulario de cliente](formulario-cliente.png), [clientes](clientes.png), [formulario de tarea](formulario-tarea.png), [tareas](tareas.png), [detalle de tarea](detalle-tarea.png), [tarea completada](tarea-completada.png), [confirmación de ocultación](ocultar-tarea.png).
+El recorrido incluye contacto y lectura del mensaje; registro, reenvío y confirmación del correo; inicio y cierre de sesión; y alta, consulta, edición, ocultación y eliminación de usuarios, empresas, clientes y tareas. También muestra la asignación de una empresa y un responsable al cliente, el cambio de rol de un usuario, el cambio de estado de cliente y tarea, la búsqueda y el tema oscuro. La edición del cliente recibió una respuesta exitosa; la grabación no comprueba el valor mediante una recarga posterior.
 
-El 3 de diciembre de 2026, una solicitud local de contacto devolvió 201 y un buzón de prueba local capturó un mensaje con los campos ficticios y el destinatario esperados. Esto no acredita la entrega mediante un proveedor externo. Una comprobación separada en navegador observó el aviso de límite, el botón deshabilitado en muestras tomadas durante la espera indicada por el servidor y un reintento manual exitoso; el correo no estaba disponible durante esa comprobación. Sus diagnósticos acotados del navegador no acreditan una revisión completa de privacidad.
+La eliminación permanente del usuario recién creado muestra un **conflicto real**: la aplicación responde 409. El esquema y una prueba existente identifican el token de confirmación asociado como causa de ese tipo de conflicto; en esta grabación no se capturó el error SQL. No se presenta como una eliminación exitosa. Las eliminaciones permanentes mostradas para empresa, cliente y tarea sí obtuvieron respuestas exitosas.
+
+La cuenta administradora se preparó directamente en una base de prueba aislada después del registro y la confirmación; el video lo indica. La automatización extrajo el enlace del buzón SMTP local de prueba y abrió la confirmación, sin mostrar un cliente de correo ni un clic sobre el enlace. Esto no acredita la entrega mediante un proveedor externo.
+
+Algunas capturas: [registro](registro.png), [reenvío](reenviar-confirmacion.png), [correo confirmado](correo-confirmado.png), [contacto enviado](contacto-enviado.png), [detalle del mensaje](detalle-contacto.png), [usuario](crear-usuario.png), [conflicto al eliminar usuario](eliminar-usuario-conflicto.png), [empresa](editar-empresa.png), [cliente](editar-cliente.png), [tarea](editar-tarea.png), [eliminación de tarea](eliminar-tarea.png) y [modo oscuro](modo-oscuro.png). El directorio contiene las demás capturas del recorrido.
+
+## English
+
+The [silent 1 minute 44 second video](demo.webm) shows the real local application. Playback was slowed down for readability. All names, email addresses and records are fictional.
+
+It covers contact submission and message details; registration, confirmation resend and email verification; sign-in and sign-out; and creation, viewing, editing, hiding and deletion of users, companies, clients and tasks. It also shows assigning a company and owner to a client, changing a user's role, updating client and task statuses, searching and switching to dark mode. The client update returned a successful response; the recording does not verify the value after reloading.
+
+The permanent deletion of the newly created user shows an **actual conflict**: the application returns 409. The schema and an existing test identify the associated confirmation token as a cause of this kind of conflict; this recording did not capture the SQL error. It is not presented as a successful deletion. The shown permanent deletions of a company, client and task returned successful responses.
+
+The administrator account was prepared directly in an isolated test database after registration and verification; the video identifies this preparation. Automation extracted the link from a local test SMTP mailbox and opened the confirmation page; the video does not show an email client or a click on the link. This does not prove delivery through an external provider.
+
+Selected screenshots: [registration](registro.png), [confirmation resend](reenviar-confirmacion.png), [verified email](correo-confirmado.png), [sent contact message](contacto-enviado.png), [message details](detalle-contacto.png), [user](crear-usuario.png), [user deletion conflict](eliminar-usuario-conflicto.png), [company](editar-empresa.png), [client](editar-cliente.png), [task](editar-tarea.png), [task deletion](eliminar-tarea.png), and [dark mode](modo-oscuro.png). The directory contains the other screenshots from the walkthrough.
