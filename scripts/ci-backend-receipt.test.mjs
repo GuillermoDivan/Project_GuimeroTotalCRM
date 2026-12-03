@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { testCounters, source, direct, nativeOutcome } from './ci-receipts.mjs';
+import { testCounters, source, direct, nativeOutcome, legacyManifest } from './ci-receipts.mjs';
 import { digest } from './ci-contract.mjs';
 
 const report = () => ({
@@ -85,5 +85,38 @@ test('native receipts bind selectors, cases and successful closure', () => {
   ]) {
     const changed = structuredClone(value); mutate(changed);
     assert.throws(() => nativeOutcome(changed, selector, ['BA01', 'BA02']));
+  }
+});
+
+test('legacy manifests reject extra fields in nested evidence', () => {
+  const files = [{ file: 'src/example', sha256: 'a'.repeat(64) }];
+  const child = { resourceId: 'test', phase: 'CLOSED', controlHash: null, exited: true,
+    streamClosed: true, pid: 123, exitCode: 0, signal: null, disposed: true,
+    bindings: 1, closures: 1, failed: false, verified: true };
+  const manifest = { schema: 1, runId: 'run', startedAt: 'start', finishedAt: 'end', os: 'linux', arch: 'x64',
+    command: 'backend', dockerApiOverride: null,
+    layers: Object.fromEntries(['backend-default', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2']
+      .map(layer => [layer, { result: 'NO SOLICITADO' }])), result: 'INCOMPLETO',
+    source: { head: 'a'.repeat(40), dirty: false, inventory: 'public-git-files-including-uncommitted',
+      sha256: digest(JSON.stringify(files)), files },
+    cleanup: { verified: true, processAbsence: true, inventoryComplete: true, orderedPoolClose: 'NOT_APPLICABLE',
+      poolContexts: [], registeredResourcesClosed: true, resources: [child], diagnosticScope: 'registered-direct-resources-only',
+      listenerCheck: 'NOT_APPLICABLE', poolClose: 'NOT_APPLICABLE', dockerCheck: 'NOT_APPLICABLE', forced: false, residue: [] },
+    privacy: { checkedFiles: 1, policy: 'allowlisted-summary-no-raw-fixture-payload', verified: true },
+    incidents: [], runtimeIdentities: [], processes: [], exitCode: 1, originalExitCode: 1, reportFailures: [] };
+  assert.doesNotThrow(() => legacyManifest(manifest));
+  const passingLayer = structuredClone(manifest);
+  passingLayer.layers['backend-default'] = { result: 'PASS', tests: 2, originalExitCode: 0 };
+  assert.doesNotThrow(() => legacyManifest(passingLayer));
+  passingLayer.layers['backend-default'].unexpected = 'private';
+  assert.throws(() => legacyManifest(passingLayer));
+  for (const mutate of [
+    value => { value.cleanup.unexpected = 'private'; },
+    value => { value.cleanup.resources[0].unexpected = 'private'; },
+    value => { value.privacy.unexpected = 'private'; },
+    value => { value.layers['backend-default'].unexpected = 'private'; },
+  ]) {
+    const changed = structuredClone(manifest); mutate(changed);
+    assert.throws(() => legacyManifest(changed));
   }
 });
