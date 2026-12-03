@@ -15,6 +15,11 @@ const qaCommands = { 'backend-default': 'backend', 'mysql-it': 'mysql-it', 'fron
   'e2e-mock': 'e2e-mock', 'e2e-h2': 'e2e-h2', 'privacy-backend': 'privacy-backend',
   'business-api': 'business-api', 'business-browser': 'business-browser' };
 const testLayers = new Set(['node-controls', ...Object.keys(qaCommands)]);
+export function nodeControlArguments(files, timeout = 600000) {
+  requireThat(Array.isArray(files) && files.length > 0 && files.every(file => typeof file === 'string'));
+  requireThat(Number.isSafeInteger(timeout) && timeout > 0);
+  return ['--test', '--test-concurrency=1', `--test-timeout=${timeout}`, '--test-reporter=tap', ...files];
+}
 async function currentSource() {
   const snapshot = await sourceSnapshot();
   requireThat(/^[a-f0-9]{40}$/.test(snapshot.head) && typeof snapshot.dirty === 'boolean'
@@ -208,7 +213,7 @@ async function executeLayer(layer, env, javaHome, source) {
     exe = wrapper().executable; args = mavenArgs(['validate', '-Pci-lint', '-Dmaven.test.skip=true', '-DskipTests']); cwd = path.join(root, 'backend');
   } else if (layer === 'node-controls') {
     const names = (await readdir(path.join(root, 'scripts'))).filter(n => /^[A-Za-z0-9-]+\.test\.mjs$/.test(n)).sort(); requireThat(names.length > 0);
-    args = ['--test', '--test-concurrency=1', '--test-reporter=tap', ...names.map(n => path.join(root, 'scripts', n))];
+    args = nodeControlArguments(names.map(n => path.join(root, 'scripts', n)));
   } else if (layer === 'secret-scan') args = [path.join(root, 'scripts/secret-audit.mjs'), 'worktree'];
   else {
     cwd = path.join(root, 'frontend');
