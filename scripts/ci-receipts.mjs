@@ -290,7 +290,8 @@ export function nativeOutcome(e, selector, ids, { technicalCancellation = false,
   }
   const transport = !e.exit.signal && e.exit.code === e.nativeOriginalExitCode && !e.unknownOutput && !e.stderrBytes
     && !e.timedOut && !e.nativeFailure && !e.cancelled && e.stable && !e.captureFailures.length && !e.reportFailures.length;
-  const closed = e.cleanup.verified && e.direct.registeredResourcesClosed && e.direct.resources.every(r => r.verified)
+  const closed = e.cleanup.verified && e.direct.registeredResourcesClosed && e.direct.resources.length > 0
+    && e.direct.resources.every(r => r.verified)
     && e.dockerCleanup.verified && !e.dockerCleanup.forced && e.privacy.verified;
   const candidate = detailPass && transport && closed && (technicalCancellation || technicalBrowser !== null || e.exit.code === 0);
   need(e.passed === (candidate && e.result === 'PASS' && e.exitCode === 0));

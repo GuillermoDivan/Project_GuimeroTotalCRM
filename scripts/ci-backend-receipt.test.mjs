@@ -67,7 +67,10 @@ test('native receipts bind selectors, cases and successful closure', () => {
     negativeDatabaseObservations: [], captureFailures: [], routes: [], browserCase: null, browser: null,
     dockerRoute: { endpointKind: 'local', routeHost: '127.0.0.1', socketOverride: null, runnerId: null },
     controls: null, admission: null,
-    direct: { registeredResourcesClosed: true, resources: [], diagnosticScope: 'registered-direct-resources-only' },
+    direct: { registeredResourcesClosed: true, resources: [{ resourceId: 'test', phase: 'CLOSED',
+      controlHash: 'c'.repeat(64), exited: true, streamClosed: true, pid: 123, exitCode: 0, signal: null,
+      disposed: true, bindings: 1, closures: 1, failed: false, verified: true }],
+      diagnosticScope: 'registered-direct-resources-only' },
     cleanup: { verified: true }, dockerCleanup: { verified: true, forced: false, remainingVolumes: 0,
       remainingNetworks: 0, observedResources: 0, observedAuxiliaries: 0 }, privacy: { verified: true },
     elapsedMs: 1, exitCode: 0, originalExitCode: 0, reportFailures: [], finishedAt: 'now' };
@@ -81,6 +84,7 @@ test('native receipts bind selectors, cases and successful closure', () => {
     v => { v.summary.failed = 1; },
     v => { v.summary.unexpected = 'private'; },
     v => { v.privacy.verified = false; },
+    v => { v.direct.resources = []; },
     v => { v.cleanup.unexpected = 'private'; },
   ]) {
     const changed = structuredClone(value); mutate(changed);
