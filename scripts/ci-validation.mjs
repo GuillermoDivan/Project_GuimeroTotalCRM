@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { root, owned, sourceSnapshot, validateEvidence, wrapper, mavenArgs } from './qa-runtime.mjs';
 import { requireRunnerPhase, BROWSER_FIXTURES_PAUSED } from './qa-process-ownership.mjs';
 import { readReceiptOutcome } from './secret-audit-core.mjs';
-import { capture, childEnvironment } from './ci-process.mjs';
+import { capture, childEnvironment, tapProgress } from './ci-process.mjs';
 import { prepare } from './ci-prepare.mjs';
 import { legacyManifest, testCounters, frontendOutcome, browserOutcome, nativeOutcome, coverage as coverageSchema } from './ci-receipts.mjs';
 import { layers, linuxOnly, platform, digest, keys, requireThat, integer, sha,
@@ -221,7 +221,8 @@ async function executeLayer(layer, env, javaHome, source) {
       : layer === 'frontend-format' ? [path.join(cwd, 'node_modules/prettier/bin/prettier.cjs'), '--check', 'src']
       : [path.join(cwd, 'node_modules/@angular/cli/bin/ng.js'), 'build'];
   }
-  const start = Date.now(), result = await capture(exe, args, env, cwd), end = Date.now();
+  const progress = layer === 'node-controls' ? tapProgress(n => console.log(`CI055 node-controls progress=${n} unverified=true`)) : undefined;
+  const start = Date.now(), result = await capture(exe, args, env, cwd, progress), end = Date.now();
   out.exitCode = integer(result.code) ? result.code : null;
   if (!result.verified) return { row: { ...out, status: 'INCOMPLETE', reason: 'CAPTURE_REJECTED' }, exportable: false, cleanup: !testLayers.has(layer) };
   out.status = result.code === 0 ? 'PASSED' : 'FAILED'; out.reason = result.code === 0 ? 'NONE' : 'PRODUCER_FAILED';
