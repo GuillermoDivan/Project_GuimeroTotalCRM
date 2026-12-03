@@ -1,4 +1,6 @@
-.max-width-lg { max-width: 900px; }
+.max-width-lg {
+  max-width: 900px;
+}
 
 .eyebrow {
   display: inline-flex;
@@ -28,8 +30,14 @@
   z-index: 0;
 }
 
-.shape-1 { top: 10%; left: 5%; }
-.shape-2 { bottom: 15%; right: 5%; }
+.shape-1 {
+  top: 10%;
+  left: 5%;
+}
+.shape-2 {
+  bottom: 15%;
+  right: 5%;
+}
 
 .icon-badge {
   width: 50px;
@@ -48,13 +56,24 @@
 }
 
 @keyframes bounce-hero {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-15px); }
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+  50% {
+    transform: translateY(-15px);
+  }
 }
 
-.bounce-0 { animation-delay: 0s; }
-.bounce-1 { animation-delay: 0.2s; }
-.bounce-2 { animation-delay: 0.4s; }
+.bounce-0 {
+  animation-delay: 0s;
+}
+.bounce-1 {
+  animation-delay: 0.2s;
+}
+.bounce-2 {
+  animation-delay: 0.4s;
+}
 
 .hero-section {
   padding-top: 120px !important;
@@ -75,6 +94,10 @@
 }
 
 @media (max-width: 575.98px) {
-  .hero-badges { display: none !important; }
-  .hero-section h1 { font-size: clamp(2.7rem, 14vw, 4rem); }
+  .hero-badges {
+    display: none !important;
+  }
+  .hero-section h1 {
+    font-size: clamp(2.7rem, 14vw, 4rem);
+  }
 }

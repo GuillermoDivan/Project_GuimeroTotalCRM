@@ -80,35 +80,43 @@ export class CompanyListView implements OnInit, OnDestroy {
     setTimeout(() => this.toastOpen.set(false), 5000);
   }
 
-  filteredCompanyList = computed(() => this.authService.isAdmin()
-    ? this.companyList()
-    : this.companyList().filter((company) => company.enabled));
+  filteredCompanyList = computed(() =>
+    this.authService.isAdmin()
+      ? this.companyList()
+      : this.companyList().filter((company) => company.enabled)
+  );
 
-  emptyMessage = computed(() => this.authService.isAdmin()
-    ? 'No se encontraron empresas.'
-    : 'No se encontraron empresas activas.');
+  emptyMessage = computed(() =>
+    this.authService.isAdmin()
+      ? 'No se encontraron empresas.'
+      : 'No se encontraron empresas activas.'
+  );
 
   ngOnInit(): void {
     this.searchSubject
       .pipe(
-        switchMap(({ term, page }) => timer(100).pipe(switchMap(() => {
-          this.loadingCompanies.set(true);
-          const request = term
-            ? this.companyService.searchCompanies(term, page - 1, this.pageSize)
-            : this.companyService.getCompanyList(page - 1, this.pageSize);
-          return request.pipe(
-            finalize(() => this.loadingCompanies.set(false)),
-            catchError((error) => {
-              if (error.status === 429) return EMPTY;
-              console.error('No se pudo cargar la lista de empresas.');
-              this.showToast(
-                'No se pudo cargar la lista de empresas. Comuníquese con administración si el error persiste.',
-                'error'
+        switchMap(({ term, page }) =>
+          timer(100).pipe(
+            switchMap(() => {
+              this.loadingCompanies.set(true);
+              const request = term
+                ? this.companyService.searchCompanies(term, page - 1, this.pageSize)
+                : this.companyService.getCompanyList(page - 1, this.pageSize);
+              return request.pipe(
+                finalize(() => this.loadingCompanies.set(false)),
+                catchError((error) => {
+                  if (error.status === 429) return EMPTY;
+                  console.error('No se pudo cargar la lista de empresas.');
+                  this.showToast(
+                    'No se pudo cargar la lista de empresas. Comuníquese con administración si el error persiste.',
+                    'error'
+                  );
+                  return EMPTY;
+                })
               );
-              return EMPTY;
             })
-          );
-        }))),
+          )
+        ),
         takeUntil(this.destroy$)
       )
       .subscribe((response) => {
@@ -203,8 +211,8 @@ export class CompanyListView implements OnInit, OnDestroy {
         error: (error) => {
           if (error.status === 429) return;
           this.showToast(
-            'No se pudo eliminar la empresa. Comuníquese con administración si el error persiste.'
-            + error.error?.message,
+            'No se pudo eliminar la empresa. Comuníquese con administración si el error persiste.' +
+              error.error?.message,
             'error'
           );
         },

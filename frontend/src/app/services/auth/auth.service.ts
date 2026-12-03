@@ -41,7 +41,7 @@ export class AuthService {
 
   login(email: string, password: string): Observable<LoginResponse> {
     return this.http.post<LoginResponse>(`${this.baseUrl}/login`, { email, password }).pipe(
-      tap(response => {
+      tap((response) => {
         this.setSession(response.access, response.refresh, response.role);
       })
     );
@@ -84,7 +84,7 @@ export class AuthService {
   refreshToken(refresh: string): Observable<RefreshResponse> {
     const generation = this.sessionGeneration;
     return this.http.post<RefreshResponse>(`${this.baseUrl}/refresh`, { refresh }).pipe(
-      tap(response => {
+      tap((response) => {
         // Preserve the HTTP response, but never restore a replaced or closed session.
         if (generation === this.sessionGeneration) {
           this.setSession(response.access, response.refresh, response.role);

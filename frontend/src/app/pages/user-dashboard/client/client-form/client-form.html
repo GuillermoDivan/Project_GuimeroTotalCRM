@@ -1,6 +1,5 @@
 <form [formGroup]="form" (ngSubmit)="submit()">
   <div class="row g-3">
-
     <div class="col-12">
       <label class="form-label small fw-bold text-muted">Nombre</label>
       <input
@@ -13,9 +12,15 @@
       />
       @if (form.controls.name.touched && form.controls.name.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.name.errors?.['required']) { El nombre es obligatorio. }
-           @if (form.controls.name.errors?.['maxlength']) { Máximo 20 caracteres. }
-          @if (form.controls.name.errors?.['pattern']) { Solo se permiten letras y espacios. }
+          @if (form.controls.name.errors?.['required']) {
+            El nombre es obligatorio.
+          }
+          @if (form.controls.name.errors?.['maxlength']) {
+            Máximo 20 caracteres.
+          }
+          @if (form.controls.name.errors?.['pattern']) {
+            Solo se permiten letras y espacios.
+          }
         </div>
       }
     </div>
@@ -32,8 +37,12 @@
       />
       @if (form.controls.lastname.touched && form.controls.lastname.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.lastname.errors?.['required']) { El apellido es obligatorio. }
-           @if (form.controls.lastname.errors?.['maxlength']) { Máximo 20 caracteres. }
+          @if (form.controls.lastname.errors?.['required']) {
+            El apellido es obligatorio.
+          }
+          @if (form.controls.lastname.errors?.['maxlength']) {
+            Máximo 20 caracteres.
+          }
         </div>
       }
     </div>
@@ -50,9 +59,15 @@
       />
       @if (form.controls.email.touched && form.controls.email.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.email.errors?.['required']) { El email es obligatorio. }
-           @if (form.controls.email.errors?.['email']) { Ingresá un email válido (ej: nombre@dominio.com). }
-           @if (form.controls.email.errors?.['maxlength']) { Máximo 50 caracteres. }
+          @if (form.controls.email.errors?.['required']) {
+            El email es obligatorio.
+          }
+          @if (form.controls.email.errors?.['email']) {
+            Ingresá un email válido (ej: nombre@dominio.com).
+          }
+          @if (form.controls.email.errors?.['maxlength']) {
+            Máximo 50 caracteres.
+          }
         </div>
       }
     </div>
@@ -69,8 +84,12 @@
       />
       @if (form.controls.dni.touched && form.controls.dni.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.dni.errors?.['required']) { El DNI es obligatorio. }
-          @if (form.controls.dni.errors?.['pattern']) { El DNI debe tener entre 7 y 8 dígitos numéricos. }
+          @if (form.controls.dni.errors?.['required']) {
+            El DNI es obligatorio.
+          }
+          @if (form.controls.dni.errors?.['pattern']) {
+            El DNI debe tener entre 7 y 8 dígitos numéricos.
+          }
         </div>
       }
     </div>
@@ -79,14 +98,16 @@
       <label class="form-label small fw-bold text-muted">Fecha de nacimiento</label>
       <input
         type="date"
-         formControlName="dateOfBirth"
+        formControlName="dateOfBirth"
         class="form-control"
-         [class.is-invalid]="form.controls.dateOfBirth.touched && form.controls.dateOfBirth.invalid"
-         [class.is-valid]="form.controls.dateOfBirth.touched && form.controls.dateOfBirth.valid"
+        [class.is-invalid]="form.controls.dateOfBirth.touched && form.controls.dateOfBirth.invalid"
+        [class.is-valid]="form.controls.dateOfBirth.touched && form.controls.dateOfBirth.valid"
       />
       @if (form.controls.dateOfBirth.touched && form.controls.dateOfBirth.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.dateOfBirth.errors?.['required']) { La fecha de nacimiento es obligatoria. }
+          @if (form.controls.dateOfBirth.errors?.['required']) {
+            La fecha de nacimiento es obligatoria.
+          }
         </div>
       }
     </div>
@@ -103,69 +124,94 @@
       />
       @if (form.controls.phone.touched && form.controls.phone.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.phone.errors?.['required']) { El teléfono es obligatorio. }
-          @if (form.controls.phone.errors?.['pattern']) { Solo se permiten dígitos numéricos. }
+          @if (form.controls.phone.errors?.['required']) {
+            El teléfono es obligatorio.
+          }
+          @if (form.controls.phone.errors?.['pattern']) {
+            Solo se permiten dígitos numéricos.
+          }
         </div>
       }
     </div>
 
     <div class="col-md-6">
       <label class="form-label small fw-bold text-muted">Empresa</label>
-       <select formControlName="companyId" class="form-select"
-         [class.is-invalid]="form.controls.companyId.value && !companyEligible()">
+      <select
+        formControlName="companyId"
+        class="form-select"
+        [class.is-invalid]="form.controls.companyId.value && !companyEligible()"
+      >
         <option [ngValue]="null">Sin empresa asignada</option>
         @if (form.controls.companyId.value && !hasCompanyOption(form.controls.companyId.value)) {
-          <option [value]="form.controls.companyId.value" disabled>Empresa actual sin verificar ({{ form.controls.companyId.value }})</option>
+          <option [value]="form.controls.companyId.value" disabled>
+            Empresa actual sin verificar ({{ form.controls.companyId.value }})
+          </option>
         }
         @for (company of companies(); track company.id) {
           @if (company.enabled || company.id === form.controls.companyId.value) {
-            <option [value]="company.id" [disabled]="!company.enabled">{{ company.name }}{{ company.enabled ? '' : ' (inhabilitada)' }}</option>
+            <option [value]="company.id" [disabled]="!company.enabled">
+              {{ company.name }}{{ company.enabled ? '' : ' (inhabilitada)' }}
+            </option>
           }
         }
       </select>
       @if (form.controls.companyId.value && !companyEligible()) {
-        <div class="invalid-feedback d-block">La empresa actual está inhabilitada o sin verificar. Elegí una habilitada o seleccioná «Sin empresa asignada» para quitarla.</div>
+        <div class="invalid-feedback d-block">
+          La empresa actual está inhabilitada o sin verificar. Elegí una habilitada o seleccioná
+          «Sin empresa asignada» para quitarla.
+        </div>
       }
     </div>
 
     <div class="col-md-6">
       <label class="form-label small fw-bold text-muted">Responsable</label>
-       <select formControlName="responsibleUserId" class="form-select"
-         [class.is-invalid]="form.controls.responsibleUserId.value && !responsibleUserEligible()">
-         <option [ngValue]="null">Seleccioná un responsable</option>
-        @if (form.controls.responsibleUserId.value && !hasUserOption(form.controls.responsibleUserId.value)) {
-          <option [value]="form.controls.responsibleUserId.value" disabled>Responsable actual sin verificar ({{ form.controls.responsibleUserId.value }})</option>
+      <select
+        formControlName="responsibleUserId"
+        class="form-select"
+        [class.is-invalid]="form.controls.responsibleUserId.value && !responsibleUserEligible()"
+      >
+        <option [ngValue]="null">Seleccioná un responsable</option>
+        @if (
+          form.controls.responsibleUserId.value &&
+          !hasUserOption(form.controls.responsibleUserId.value)
+        ) {
+          <option [value]="form.controls.responsibleUserId.value" disabled>
+            Responsable actual sin verificar ({{ form.controls.responsibleUserId.value }})
+          </option>
         }
         @for (user of users(); track user.id) {
           @if (user.enabled || user.id === form.controls.responsibleUserId.value) {
             <option [value]="user.id" [disabled]="!user.enabled">
-              {{ user.name || user.lastname ? user.name + ' ' + user.lastname : user.email }}{{ user.enabled ? '' : ' (inhabilitado)' }}
+              {{ user.name || user.lastname ? user.name + ' ' + user.lastname : user.email
+              }}{{ user.enabled ? '' : ' (inhabilitado)' }}
             </option>
           }
         }
       </select>
       @if (form.controls.responsibleUserId.value && !responsibleUserEligible()) {
-        <div class="invalid-feedback d-block">El responsable actual está inhabilitado o sin verificar. Elegí un usuario habilitado.</div>
+        <div class="invalid-feedback d-block">
+          El responsable actual está inhabilitado o sin verificar. Elegí un usuario habilitado.
+        </div>
       }
     </div>
 
     @if (isEditMode) {
-    <div class="col-12">
-      <label class="form-label small fw-bold text-muted">Estado</label>
-      <select
-        formControlName="status"
-        class="form-select"
-        [class.is-invalid]="form.controls.status.touched && form.controls.status.invalid"
-        [class.is-valid]="form.controls.status.touched && form.controls.status.valid"
-      >
-         <option value="LEAD">Lead</option>
-         <option value="ACTIVE">Activo</option>
-         <option value="CLOSED">Cerrado</option>
-      </select>
-      @if (form.controls.status.touched && form.controls.status.invalid) {
-        <div class="invalid-feedback d-block">Seleccioná un estado para el cliente.</div>
-      }
-    </div>
+      <div class="col-12">
+        <label class="form-label small fw-bold text-muted">Estado</label>
+        <select
+          formControlName="status"
+          class="form-select"
+          [class.is-invalid]="form.controls.status.touched && form.controls.status.invalid"
+          [class.is-valid]="form.controls.status.touched && form.controls.status.valid"
+        >
+          <option value="LEAD">Lead</option>
+          <option value="ACTIVE">Activo</option>
+          <option value="CLOSED">Cerrado</option>
+        </select>
+        @if (form.controls.status.touched && form.controls.status.invalid) {
+          <div class="invalid-feedback d-block">Seleccioná un estado para el cliente.</div>
+        }
+      </div>
     }
 
     @if (serverError()) {
@@ -178,11 +224,17 @@
     }
 
     <div class="col-12 mt-2 d-flex gap-2">
-      <button type="button" class="btn btn-light w-100" (click)="onCancel()">
-        Cancelar
-      </button>
+      <button type="button" class="btn btn-light w-100" (click)="onCancel()">Cancelar</button>
 
-      <button type="submit" class="btn btn-purple w-100" [disabled]="isCreating() || (isEditMode && (!companyEligible() || !responsibleUserEligible())) || limits.remainingOperation(isEditMode ? 'clients/update' : 'clients/create') > 0">
+      <button
+        type="submit"
+        class="btn btn-purple w-100"
+        [disabled]="
+          isCreating() ||
+          (isEditMode && (!companyEligible() || !responsibleUserEligible())) ||
+          limits.remainingOperation(isEditMode ? 'clients/update' : 'clients/create') > 0
+        "
+      >
         @if (isCreating()) {
           <span class="spinner-border spinner-border-sm me-1" role="status"></span>
           Guardando...
@@ -191,6 +243,5 @@
         }
       </button>
     </div>
-
   </div>
 </form>

@@ -16,7 +16,11 @@ describe('ClientForm', () => {
     fixture = TestBed.createComponent(ClientForm);
     component = fixture.componentInstance;
     fixture.detectChanges();
-    TestBed.inject(HttpTestingController).match(() => true).forEach(request => request.flush({ content: [], totalElements: 0, totalPages: 0, number: 0, size: 10 }));
+    TestBed.inject(HttpTestingController)
+      .match(() => true)
+      .forEach((request) =>
+        request.flush({ content: [], totalElements: 0, totalPages: 0, number: 0, size: 10 })
+      );
     await fixture.whenStable();
   });
 

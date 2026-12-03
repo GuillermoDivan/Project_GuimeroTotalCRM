@@ -2,7 +2,7 @@ import { Directive, effect, inject, input, TemplateRef, ViewContainerRef } from 
 import { AuthService } from '../../services/auth/auth.service';
 
 @Directive({
-  selector: '[appHasRole]'
+  selector: '[appHasRole]',
 })
 export class HasRoleDirective {
   readonly requiredRole = input.required<string>({ alias: 'appHasRole' });

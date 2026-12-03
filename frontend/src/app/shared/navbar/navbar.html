@@ -5,63 +5,53 @@
       <span>Gestión <small>Operativa</small></span>
     </a>
 
-    <button class="navbar-toggler border-0 shadow-none" type="button" (click)="toggleMenu()"
-      aria-label="Toggle navigation">
+    <button
+      class="navbar-toggler border-0 shadow-none"
+      type="button"
+      (click)="toggleMenu()"
+      aria-label="Toggle navigation"
+    >
       @if (isMenuOpen()) {
-      <span class="fs-2">&times;</span>
+        <span class="fs-2">&times;</span>
       } @else {
-      <span class="navbar-toggler-icon"></span>
+        <span class="navbar-toggler-icon"></span>
       }
     </button>
 
     <div class="collapse navbar-collapse justify-content-end d-none d-md-flex">
       <div class="navbar-nav gap-3">
+        <button routerLink="/" fragment="inicio" class="btn btn-link nav-link">Inicio</button>
 
-        <button routerLink="/" fragment="inicio" class="btn btn-link nav-link">
-          Inicio
-        </button>
+        <button routerLink="/" fragment="servicios" class="btn btn-link nav-link">Servicios</button>
 
-        <button routerLink="/" fragment="servicios" class="btn btn-link nav-link">
-          Servicios
-        </button>
-
-        <button routerLink="/" fragment="contacto" class="btn btn-link nav-link">
-          Contacto
-        </button>
+        <button routerLink="/" fragment="contacto" class="btn btn-link nav-link">Contacto</button>
 
         <app-theme-toggle></app-theme-toggle>
 
-        <button routerLink="/iniciar-sesion" class="btn btn-purple ">
-          Iniciar Sesión
-        </button>
-
-
+        <button routerLink="/iniciar-sesion" class="btn btn-purple">Iniciar Sesión</button>
       </div>
     </div>
 
     @if (isMenuOpen()) {
-    <div class="d-md-none w-100 mt-2 border-top pt-2">
-      <div class="d-flex flex-column gap-1">
+      <div class="d-md-none w-100 mt-2 border-top pt-2">
+        <div class="d-flex flex-column gap-1">
+          <button routerLink="/" fragment="inicio" class="btn btn-light text-start py-2">
+            Inicio
+          </button>
 
-        <button routerLink="/" fragment="inicio" class="btn btn-light text-start py-2">
-          Inicio
-        </button>
+          <button routerLink="/" fragment="servicios" class="btn btn-light text-start py-2">
+            Servicios
+          </button>
 
-        <button routerLink="/" fragment="servicios" class="btn btn-light text-start py-2">
-          Servicios
-        </button>
+          <button routerLink="/" fragment="contacto" class="btn btn-light text-start py-2">
+            Contacto
+          </button>
 
-        <button routerLink="/" fragment="contacto" class="btn btn-light text-start py-2">
-          Contacto
-        </button>
+          <app-theme-toggle></app-theme-toggle>
 
-        <app-theme-toggle></app-theme-toggle>
-
-        <button routerLink="/iniciar-sesion" class="btn btn-purple py-2">
-          Iniciar Sesión
-        </button>
+          <button routerLink="/iniciar-sesion" class="btn btn-purple py-2">Iniciar Sesión</button>
+        </div>
       </div>
-    </div>
     }
   </div>
 </nav>

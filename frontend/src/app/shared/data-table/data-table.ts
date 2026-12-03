@@ -17,7 +17,7 @@ import { TableTemplateDirective } from './table-template.directive';
   selector: 'app-data-table',
   imports: [CommonModule],
   templateUrl: './data-table.html',
-  styleUrls: ['./data-table.css']
+  styleUrls: ['./data-table.css'],
 })
 export class DataTable implements AfterContentInit {
   @Input()
@@ -65,9 +65,12 @@ export class DataTable implements AfterContentInit {
     return this._data().slice(start, start + this.pageSize);
   });
 
-  totalPages = computed(() => Math.max(1, Math.ceil(
-    (this.serverSide ? this._totalItems() : this._data().length) / this.pageSize
-  )));
+  totalPages = computed(() =>
+    Math.max(
+      1,
+      Math.ceil((this.serverSide ? this._totalItems() : this._data().length) / this.pageSize)
+    )
+  );
 
   pages = computed(() => {
     const total = this.totalPages();

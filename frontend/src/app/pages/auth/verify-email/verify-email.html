@@ -7,7 +7,11 @@
     <app-theme-toggle />
   </header>
 
-  <section class="verify-card" [class.verify-success]="state() === 'success'" [class.verify-error]="state() === 'error'">
+  <section
+    class="verify-card"
+    [class.verify-success]="state() === 'success'"
+    [class.verify-error]="state() === 'error'"
+  >
     <div class="verify-icon">
       @if (state() === 'loading') {
         <span class="spinner-border spinner-border-sm" role="status" aria-label="Cargando"></span>
@@ -20,7 +24,14 @@
     <h1>{{ state() === 'success' ? 'Email confirmado' : 'Confirmación de email' }}</h1>
     <p>{{ message() }}</p>
     @if (retryable() && state() === 'error') {
-      <button type="button" class="btn btn-purple" (click)="verify()" [disabled]="limits.remainingOperation('auth/verify-email') > 0">Volver a intentar confirmación</button>
+      <button
+        type="button"
+        class="btn btn-purple"
+        (click)="verify()"
+        [disabled]="limits.remainingOperation('auth/verify-email') > 0"
+      >
+        Volver a intentar confirmación
+      </button>
     }
     @if (state() === 'success') {
       <a routerLink="/iniciar-sesion" class="btn btn-purple">Iniciar sesión</a>

@@ -45,12 +45,16 @@ describe('domain HTTP services', () => {
     request.flush(client);
 
     clients.getClientList(2, 25).subscribe();
-    request = http.expectOne((r) => r.url === 'http://localhost:8080/api/clients' && r.params.get('page') === '2');
+    request = http.expectOne(
+      (r) => r.url === 'http://localhost:8080/api/clients' && r.params.get('page') === '2'
+    );
     expect(request.request.params.get('size')).toBe('25');
     request.flush({ content: [client] });
 
     clients.searchClients(' ana ', 1, 5).subscribe();
-    request = http.expectOne((r) => r.url.endsWith('/clients/search') && r.params.get('query') === ' ana ');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/clients/search') && r.params.get('query') === ' ana '
+    );
     expect(request.request.params.get('page')).toBe('1');
     request.flush({ content: [] });
 
@@ -64,7 +68,9 @@ describe('domain HTTP services', () => {
     request.flush(client);
 
     clients.deleteClient('c1', true).subscribe();
-    request = http.expectOne((r) => r.url.endsWith('/clients/c1') && r.params.get('hardDelete') === 'true');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/clients/c1') && r.params.get('hardDelete') === 'true'
+    );
     expect(request.request.method).toBe('DELETE');
     request.flush(null);
   });
@@ -72,13 +78,19 @@ describe('domain HTTP services', () => {
   it('sends company CRUD/search requests and maps options', () => {
     const company = { id: 'co1' } as any;
     companies.getCompanyList().subscribe();
-    let request = http.expectOne((r) => r.url.endsWith('/companies') && r.params.get('page') === '0');
+    let request = http.expectOne(
+      (r) => r.url.endsWith('/companies') && r.params.get('page') === '0'
+    );
     request.flush({ content: [company] });
     companies.getCompanyOptions().subscribe((result) => expect(result).toEqual([company]));
-    request = http.expectOne((r) => r.url.endsWith('/companies') && r.params.get('size') === '1000');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/companies') && r.params.get('size') === '1000'
+    );
     request.flush({ content: [company] });
     companies.searchCompanies('acme', 3, 4).subscribe();
-    request = http.expectOne((r) => r.url.endsWith('/companies/search') && r.params.get('query') === 'acme');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/companies/search') && r.params.get('query') === 'acme'
+    );
     request.flush({ content: [] });
     companies.getCompanyById('co1').subscribe();
     request = http.expectOne('http://localhost:8080/api/companies/co1');
@@ -94,7 +106,9 @@ describe('domain HTTP services', () => {
     expect(request.request.body).toEqual(update);
     request.flush(company);
     companies.deleteCompany('co1').subscribe();
-    request = http.expectOne((r) => r.url.endsWith('/companies/co1') && r.params.get('hardDelete') === 'false');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/companies/co1') && r.params.get('hardDelete') === 'false'
+    );
     request.flush(null);
   });
 
@@ -105,7 +119,9 @@ describe('domain HTTP services', () => {
     expect(request.request.params.get('size')).toBe('20');
     request.flush({ content: [task] });
     tasks.searchTasks('follow up').subscribe();
-    request = http.expectOne((r) => r.url.endsWith('/tasks/search') && r.params.get('query') === 'follow up');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/tasks/search') && r.params.get('query') === 'follow up'
+    );
     request.flush({ content: [] });
     tasks.getTaskById('t1').subscribe();
     request = http.expectOne('http://localhost:8080/api/tasks/t1');
@@ -117,7 +133,9 @@ describe('domain HTTP services', () => {
     request = http.expectOne('http://localhost:8080/api/tasks/t1');
     request.flush(task);
     tasks.deleteTask('t1', true).subscribe();
-    request = http.expectOne((r) => r.url.endsWith('/tasks/t1') && r.params.get('hardDelete') === 'true');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/tasks/t1') && r.params.get('hardDelete') === 'true'
+    );
     request.flush(null);
   });
 
@@ -127,7 +145,9 @@ describe('domain HTTP services', () => {
     let request = http.expectOne((r) => r.url.endsWith('/users') && r.params.get('page') === '0');
     request.flush({ content: [] });
     users.getUserList(' ana ', 2, 6).subscribe();
-    request = http.expectOne((r) => r.url.endsWith('/users/search') && r.params.get('query') === 'ana');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/users/search') && r.params.get('query') === 'ana'
+    );
     expect(request.request.params.get('size')).toBe('6');
     request.flush({ content: [user] });
     users.getUserOptions().subscribe((result) => expect(result).toEqual([user]));
@@ -146,7 +166,9 @@ describe('domain HTTP services', () => {
     request = http.expectOne('http://localhost:8080/api/users/u1');
     request.flush(null);
     users.hardDeleteUser('u1').subscribe();
-    request = http.expectOne((r) => r.url.endsWith('/users/u1') && r.params.get('hardDelete') === 'true');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/users/u1') && r.params.get('hardDelete') === 'true'
+    );
     request.flush(null);
   });
 
@@ -157,10 +179,14 @@ describe('domain HTTP services', () => {
     expect(request.request.method).toBe('POST');
     request.flush(contact);
     contacts.getContactList(2, 8).subscribe();
-    request = http.expectOne((r) => r.url.endsWith('/contact-message') && r.params.get('page') === '2');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/contact-message') && r.params.get('page') === '2'
+    );
     request.flush({ content: [contact] });
     contacts.searchContacts('subject', 1, 4).subscribe();
-    request = http.expectOne((r) => r.url.endsWith('/contact-message/search') && r.params.get('query') === 'subject');
+    request = http.expectOne(
+      (r) => r.url.endsWith('/contact-message/search') && r.params.get('query') === 'subject'
+    );
     expect(request.request.params.get('size')).toBe('4');
     request.flush({ content: [] });
   });

@@ -10,7 +10,8 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
   const limits = inject(RateLimitService);
   const api = new URL(environment.apiUrl);
   const target = new URL(req.url, api);
-  if (target.origin !== api.origin || !target.pathname.startsWith(api.pathname + '/')) return next(req);
+  if (target.origin !== api.origin || !target.pathname.startsWith(api.pathname + '/'))
+    return next(req);
   const token = localStorage.getItem('crm_access_token');
   const publicPaths = [
     '/api/auth/login',
@@ -40,7 +41,7 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
 
       const refresh = localStorage.getItem('crm_refresh_token');
       if (!refresh) {
-         authService.logoutAndRedirect();
+        authService.logoutAndRedirect();
         return throwError(() => error);
       }
 
@@ -53,13 +54,17 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
           else limits.notify('POST', refreshUrl, refreshError);
           return throwError(() => refreshError);
         }),
-        switchMap(response => {
-           return next(req.clone({
-            setHeaders: { Authorization: `Bearer ${response.access}` },
-          })).pipe(catchError((retryError: HttpErrorResponse) => {
-            if (retryError.status === 401) authService.logoutAndRedirect();
-            return throwError(() => retryError);
-          }));
+        switchMap((response) => {
+          return next(
+            req.clone({
+              setHeaders: { Authorization: `Bearer ${response.access}` },
+            })
+          ).pipe(
+            catchError((retryError: HttpErrorResponse) => {
+              if (retryError.status === 401) authService.logoutAndRedirect();
+              return throwError(() => retryError);
+            })
+          );
         })
       );
     })

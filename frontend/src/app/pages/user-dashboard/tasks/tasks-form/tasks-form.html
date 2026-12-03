@@ -1,6 +1,5 @@
 <form [formGroup]="form" (ngSubmit)="saveTask()">
   <div class="row g-3">
-
     <div class="col-12">
       <label class="form-label small fw-bold text-muted">Título</label>
       <input
@@ -13,8 +12,12 @@
       />
       @if (form.controls.title.touched && form.controls.title.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.title.errors?.['required']) { El título es obligatorio. }
-          @if (form.controls.title.errors?.['maxlength']) { Máximo 100 caracteres. }
+          @if (form.controls.title.errors?.['required']) {
+            El título es obligatorio.
+          }
+          @if (form.controls.title.errors?.['maxlength']) {
+            Máximo 100 caracteres.
+          }
         </div>
       }
     </div>
@@ -31,7 +34,9 @@
       ></textarea>
       @if (form.controls.description.touched && form.controls.description.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.description.errors?.['required']) { La descripción es obligatoria. }
+          @if (form.controls.description.errors?.['required']) {
+            La descripción es obligatoria.
+          }
         </div>
       }
     </div>
@@ -47,30 +52,34 @@
       />
       @if (form.controls.dueDate.touched && form.controls.dueDate.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.dueDate.errors?.['required']) { La fecha límite es obligatoria. }
-          @if (form.controls.dueDate.errors?.['minDate']) { La fecha no puede ser anterior a hoy. }
+          @if (form.controls.dueDate.errors?.['required']) {
+            La fecha límite es obligatoria.
+          }
+          @if (form.controls.dueDate.errors?.['minDate']) {
+            La fecha no puede ser anterior a hoy.
+          }
         </div>
       }
     </div>
 
     @if (taskIdInput()) {
-    <div class="col-md-6">
-      <label class="form-label small fw-bold text-muted">Estado</label>
-      <select
-        class="form-select"
-        formControlName="status"
-        [class.is-invalid]="form.controls.status.touched && form.controls.status.invalid"
-        [class.is-valid]="form.controls.status.touched && form.controls.status.valid"
-      >
-        <option value="PENDING">Pendiente</option>
-        <option value="IN_PROGRESS">En progreso</option>
-        <option value="DONE">Completada</option>
-        <option value="CANCELLED">Cancelada</option>
-      </select>
-      @if (form.controls.status.touched && form.controls.status.invalid) {
-        <div class="invalid-feedback d-block">Seleccioná un estado para la tarea.</div>
-      }
-    </div>
+      <div class="col-md-6">
+        <label class="form-label small fw-bold text-muted">Estado</label>
+        <select
+          class="form-select"
+          formControlName="status"
+          [class.is-invalid]="form.controls.status.touched && form.controls.status.invalid"
+          [class.is-valid]="form.controls.status.touched && form.controls.status.valid"
+        >
+          <option value="PENDING">Pendiente</option>
+          <option value="IN_PROGRESS">En progreso</option>
+          <option value="DONE">Completada</option>
+          <option value="CANCELLED">Cancelada</option>
+        </select>
+        @if (form.controls.status.touched && form.controls.status.invalid) {
+          <div class="invalid-feedback d-block">Seleccioná un estado para la tarea.</div>
+        }
+      </div>
     }
 
     <div class="col-md-6">
@@ -78,17 +87,29 @@
       <select
         class="form-select"
         formControlName="assignedUserId"
-        [class.is-invalid]="(form.controls.assignedUserId.touched && form.controls.assignedUserId.invalid) || (form.controls.assignedUserId.value && !assignedUserEligible())"
-        [class.is-valid]="form.controls.assignedUserId.touched && form.controls.assignedUserId.valid && assignedUserEligible()"
+        [class.is-invalid]="
+          (form.controls.assignedUserId.touched && form.controls.assignedUserId.invalid) ||
+          (form.controls.assignedUserId.value && !assignedUserEligible())
+        "
+        [class.is-valid]="
+          form.controls.assignedUserId.touched &&
+          form.controls.assignedUserId.valid &&
+          assignedUserEligible()
+        "
       >
         <option value="" disabled>— Seleccione un usuario —</option>
-        @if (form.controls.assignedUserId.value && !hasUserOption(form.controls.assignedUserId.value)) {
-          <option [value]="form.controls.assignedUserId.value" disabled>Usuario actual sin verificar ({{ form.controls.assignedUserId.value }})</option>
+        @if (
+          form.controls.assignedUserId.value && !hasUserOption(form.controls.assignedUserId.value)
+        ) {
+          <option [value]="form.controls.assignedUserId.value" disabled>
+            Usuario actual sin verificar ({{ form.controls.assignedUserId.value }})
+          </option>
         }
         @for (user of users(); track user.id) {
           @if (user.enabled || user.id === form.controls.assignedUserId.value) {
             <option [value]="user.id" [disabled]="!user.enabled">
-              {{ user.name || user.lastname ? user.name + ' ' + user.lastname : user.email }}{{ user.enabled ? '' : ' (inhabilitado)' }}
+              {{ user.name || user.lastname ? user.name + ' ' + user.lastname : user.email
+              }}{{ user.enabled ? '' : ' (inhabilitado)' }}
             </option>
           }
         }
@@ -97,7 +118,9 @@
         <div class="invalid-feedback d-block">Seleccioná el usuario responsable de la tarea.</div>
       }
       @if (form.controls.assignedUserId.value && !assignedUserEligible()) {
-        <div class="invalid-feedback d-block">El usuario actual está inhabilitado o sin verificar. Elegí un usuario habilitado.</div>
+        <div class="invalid-feedback d-block">
+          El usuario actual está inhabilitado o sin verificar. Elegí un usuario habilitado.
+        </div>
       }
     </div>
 
@@ -106,16 +129,25 @@
       <select
         class="form-select"
         formControlName="clientId"
-        [class.is-invalid]="(form.controls.clientId.touched && form.controls.clientId.invalid) || (form.controls.clientId.value && !clientEligible())"
-        [class.is-valid]="form.controls.clientId.touched && form.controls.clientId.valid && clientEligible()"
+        [class.is-invalid]="
+          (form.controls.clientId.touched && form.controls.clientId.invalid) ||
+          (form.controls.clientId.value && !clientEligible())
+        "
+        [class.is-valid]="
+          form.controls.clientId.touched && form.controls.clientId.valid && clientEligible()
+        "
       >
         <option value="" disabled>— Seleccione un cliente —</option>
         @if (form.controls.clientId.value && !hasClientOption(form.controls.clientId.value)) {
-          <option [value]="form.controls.clientId.value" disabled>Cliente actual sin verificar ({{ form.controls.clientId.value }})</option>
+          <option [value]="form.controls.clientId.value" disabled>
+            Cliente actual sin verificar ({{ form.controls.clientId.value }})
+          </option>
         }
         @for (client of clients(); track client.id) {
           @if (client.enabled || client.id === form.controls.clientId.value) {
-            <option [value]="client.id" [disabled]="!client.enabled">{{ client.name }} {{ client.lastname }}{{ client.enabled ? '' : ' (inhabilitado)' }}</option>
+            <option [value]="client.id" [disabled]="!client.enabled">
+              {{ client.name }} {{ client.lastname }}{{ client.enabled ? '' : ' (inhabilitado)' }}
+            </option>
           }
         }
       </select>
@@ -123,7 +155,9 @@
         <div class="invalid-feedback d-block">Seleccioná el cliente asociado a la tarea.</div>
       }
       @if (form.controls.clientId.value && !clientEligible()) {
-        <div class="invalid-feedback d-block">El cliente actual está inhabilitado o sin verificar. Elegí un cliente habilitado.</div>
+        <div class="invalid-feedback d-block">
+          El cliente actual está inhabilitado o sin verificar. Elegí un cliente habilitado.
+        </div>
       }
     </div>
 
@@ -137,18 +171,16 @@
     }
 
     <div class="col-12 mt-4 d-flex gap-2">
-      <button
-        type="button"
-        class="btn btn-light w-100"
-        (click)="onCancel()"
-      >
-        Cancelar
-      </button>
+      <button type="button" class="btn btn-light w-100" (click)="onCancel()">Cancelar</button>
 
       <button
         type="submit"
         class="btn btn-purple w-100"
-        [disabled]="isCreating() || (taskIdInput() !== null && (!assignedUserEligible() || !clientEligible())) || limits.remainingOperation(taskIdInput() ? 'tasks/update' : 'tasks/create') > 0"
+        [disabled]="
+          isCreating() ||
+          (taskIdInput() !== null && (!assignedUserEligible() || !clientEligible())) ||
+          limits.remainingOperation(taskIdInput() ? 'tasks/update' : 'tasks/create') > 0
+        "
       >
         @if (isCreating()) {
           <span class="spinner-border spinner-border-sm me-1" role="status"></span>
@@ -158,6 +190,5 @@
         }
       </button>
     </div>
-
   </div>
 </form>

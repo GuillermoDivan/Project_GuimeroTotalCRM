@@ -1,6 +1,5 @@
 <form [formGroup]="form" (ngSubmit)="saveUser()">
   <div class="row g-3">
-
     <div class="col-12">
       <label class="form-label small fw-bold text-muted">Nombre de usuario</label>
       <input
@@ -13,9 +12,15 @@
       />
       @if (form.controls.username.touched && form.controls.username.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.username.errors?.['required']) { El nombre de usuario es obligatorio. }
-          @if (form.controls.username.errors?.['minlength']) { Mínimo 3 caracteres. }
-          @if (form.controls.username.errors?.['maxlength']) { Máximo 20 caracteres. }
+          @if (form.controls.username.errors?.['required']) {
+            El nombre de usuario es obligatorio.
+          }
+          @if (form.controls.username.errors?.['minlength']) {
+            Mínimo 3 caracteres.
+          }
+          @if (form.controls.username.errors?.['maxlength']) {
+            Máximo 20 caracteres.
+          }
         </div>
       }
     </div>
@@ -26,7 +31,7 @@
         <input
           [type]="showPassword() ? 'text' : 'password'"
           formControlName="password"
-            placeholder="Mínimo 6 caracteres"
+          placeholder="Mínimo 6 caracteres"
           class="form-control"
           [class.is-invalid]="form.controls.password.touched && form.controls.password.invalid"
           [class.is-valid]="form.controls.password.touched && form.controls.password.valid"
@@ -37,9 +42,15 @@
       </div>
       @if (form.controls.password.touched && form.controls.password.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.password.errors?.['required']) { La contraseña es obligatoria. }
-           @if (form.controls.password.errors?.['minlength']) { Mínimo 6 caracteres. }
-           @if (form.controls.password.errors?.['maxlength']) { Máximo 50 caracteres. }
+          @if (form.controls.password.errors?.['required']) {
+            La contraseña es obligatoria.
+          }
+          @if (form.controls.password.errors?.['minlength']) {
+            Mínimo 6 caracteres.
+          }
+          @if (form.controls.password.errors?.['maxlength']) {
+            Máximo 50 caracteres.
+          }
         </div>
       }
       @if (userIdInput()) {
@@ -53,17 +64,23 @@
       <label class="form-label small fw-bold text-muted">Nombre</label>
       <input
         type="text"
-         formControlName="name"
+        formControlName="name"
         placeholder="Sebastián"
         class="form-control"
-         [class.is-invalid]="form.controls.name.touched && form.controls.name.invalid"
-         [class.is-valid]="form.controls.name.touched && form.controls.name.valid"
+        [class.is-invalid]="form.controls.name.touched && form.controls.name.invalid"
+        [class.is-valid]="form.controls.name.touched && form.controls.name.valid"
       />
       @if (form.controls.name.touched && form.controls.name.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.name.errors?.['required']) { El nombre es obligatorio. }
-           @if (form.controls.name.errors?.['minlength']) { Mínimo 3 caracteres. }
-           @if (form.controls.name.errors?.['maxlength']) { Máximo 20 caracteres. }
+          @if (form.controls.name.errors?.['required']) {
+            El nombre es obligatorio.
+          }
+          @if (form.controls.name.errors?.['minlength']) {
+            Mínimo 3 caracteres.
+          }
+          @if (form.controls.name.errors?.['maxlength']) {
+            Máximo 20 caracteres.
+          }
         </div>
       }
     </div>
@@ -72,17 +89,23 @@
       <label class="form-label small fw-bold text-muted">Apellido</label>
       <input
         type="text"
-         formControlName="lastname"
+        formControlName="lastname"
         placeholder="García"
         class="form-control"
-         [class.is-invalid]="form.controls.lastname.touched && form.controls.lastname.invalid"
-         [class.is-valid]="form.controls.lastname.touched && form.controls.lastname.valid"
+        [class.is-invalid]="form.controls.lastname.touched && form.controls.lastname.invalid"
+        [class.is-valid]="form.controls.lastname.touched && form.controls.lastname.valid"
       />
       @if (form.controls.lastname.touched && form.controls.lastname.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.lastname.errors?.['required']) { El apellido es obligatorio. }
-           @if (form.controls.lastname.errors?.['minlength']) { Mínimo 3 caracteres. }
-           @if (form.controls.lastname.errors?.['maxlength']) { Máximo 20 caracteres. }
+          @if (form.controls.lastname.errors?.['required']) {
+            El apellido es obligatorio.
+          }
+          @if (form.controls.lastname.errors?.['minlength']) {
+            Mínimo 3 caracteres.
+          }
+          @if (form.controls.lastname.errors?.['maxlength']) {
+            Máximo 20 caracteres.
+          }
         </div>
       }
     </div>
@@ -99,9 +122,15 @@
       />
       @if (form.controls.email.touched && form.controls.email.invalid) {
         <div class="invalid-feedback d-block">
-          @if (form.controls.email.errors?.['required']) { El email es obligatorio. }
-           @if (form.controls.email.errors?.['email']) { Ingresá un email válido (ej: nombre@dominio.com). }
-           @if (form.controls.email.errors?.['maxlength']) { Máximo 50 caracteres. }
+          @if (form.controls.email.errors?.['required']) {
+            El email es obligatorio.
+          }
+          @if (form.controls.email.errors?.['email']) {
+            Ingresá un email válido (ej: nombre@dominio.com).
+          }
+          @if (form.controls.email.errors?.['maxlength']) {
+            Máximo 50 caracteres.
+          }
         </div>
       }
     </div>
@@ -115,8 +144,8 @@
           [class.is-invalid]="form.controls.role.touched && form.controls.role.invalid"
           [class.is-valid]="form.controls.role.touched && form.controls.role.valid"
         >
-           <option value="ADMIN">Administrador</option>
-           <option value="USER">Usuario</option>
+          <option value="ADMIN">Administrador</option>
+          <option value="USER">Usuario</option>
         </select>
         @if (form.controls.role.touched && form.controls.role.invalid) {
           <div class="invalid-feedback d-block">Seleccioná un rol para el usuario.</div>
@@ -134,11 +163,16 @@
     }
 
     <div class="col-12 mt-2 d-flex gap-2">
-      <button type="button" class="btn btn-light w-100" (click)="onCancel()">
-        Cancelar
-      </button>
+      <button type="button" class="btn btn-light w-100" (click)="onCancel()">Cancelar</button>
 
-      <button type="submit" class="btn btn-purple w-100" [disabled]="isCreating() || limits.remainingOperation(userIdInput() ? 'users/update' : 'admin-user-create') > 0">
+      <button
+        type="submit"
+        class="btn btn-purple w-100"
+        [disabled]="
+          isCreating() ||
+          limits.remainingOperation(userIdInput() ? 'users/update' : 'admin-user-create') > 0
+        "
+      >
         @if (isCreating()) {
           <span class="spinner-border spinner-border-sm me-1" role="status"></span>
           Guardando...
@@ -147,6 +181,5 @@
         }
       </button>
     </div>
-
   </div>
 </form>

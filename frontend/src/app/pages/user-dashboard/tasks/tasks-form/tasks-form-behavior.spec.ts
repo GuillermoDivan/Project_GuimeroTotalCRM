@@ -40,8 +40,12 @@ describe('TasksForm', () => {
     expect(userService.getUserOptions).toHaveBeenCalled();
     expect(clientService.getClientOptions).toHaveBeenCalled();
     component.form.patchValue({
-      title: 'Follow up', description: 'Call client', dueDate: '2000-01-01',
-      status: 'PENDING', assignedUserId: 'u1', clientId: 'c1',
+      title: 'Follow up',
+      description: 'Call client',
+      dueDate: '2000-01-01',
+      status: 'PENDING',
+      assignedUserId: 'u1',
+      clientId: 'c1',
     });
     expect(component.form.controls.dueDate.hasError('minDate')).toBe(true);
     component.form.controls.status.setValue('DONE');
@@ -54,13 +58,20 @@ describe('TasksForm', () => {
     const saved = vi.fn();
     component.saved.subscribe(saved);
     component.form.setValue({
-      title: 'Follow up', description: 'Call client', dueDate: futureDate(),
-      status: 'PENDING', assignedUserId: 'u1', clientId: 'c1',
+      title: 'Follow up',
+      description: 'Call client',
+      dueDate: futureDate(),
+      status: 'PENDING',
+      assignedUserId: 'u1',
+      clientId: 'c1',
     });
     component.saveTask();
     expect(taskService.createTask).toHaveBeenCalledWith({
-      title: 'Follow up', description: 'Call client', dueDate: futureDate(),
-      assignedUserId: 'u1', clientId: 'c1',
+      title: 'Follow up',
+      description: 'Call client',
+      dueDate: futureDate(),
+      assignedUserId: 'u1',
+      clientId: 'c1',
     });
     expect(saved).toHaveBeenCalled();
     expect(component.form.controls.title.value).toBe('');
@@ -68,10 +79,18 @@ describe('TasksForm', () => {
   });
 
   it('loads and updates an existing task, including the enabled flag', () => {
-    taskService.getTaskById.mockReturnValue(of({
-      id: 't1', title: 'Old', description: 'Description', dueDate: futureDate(),
-      status: 'IN_PROGRESS', assignedUserId: 'u1', clientId: 'c1', enabled: false,
-    }));
+    taskService.getTaskById.mockReturnValue(
+      of({
+        id: 't1',
+        title: 'Old',
+        description: 'Description',
+        dueDate: futureDate(),
+        status: 'IN_PROGRESS',
+        assignedUserId: 'u1',
+        clientId: 'c1',
+        enabled: false,
+      })
+    );
     fixture.componentRef.setInput('taskIdInput', 't1');
     fixture.detectChanges();
     expect(component.form.controls.title.value).toBe('Old');
@@ -82,9 +101,14 @@ describe('TasksForm', () => {
     component.saved.subscribe(saved);
     component.form.controls.title.setValue('Updated');
     component.saveTask();
-    expect(taskService.updateTask).toHaveBeenCalledWith('t1', expect.objectContaining({
-      title: 'Updated', status: 'IN_PROGRESS', enabled: false,
-    }));
+    expect(taskService.updateTask).toHaveBeenCalledWith(
+      't1',
+      expect.objectContaining({
+        title: 'Updated',
+        status: 'IN_PROGRESS',
+        enabled: false,
+      })
+    );
     expect(saved).toHaveBeenCalled();
   });
 
@@ -96,10 +120,15 @@ describe('TasksForm', () => {
     // Failed option loads cannot authorize a write. Explicitly reload successful enabled options.
     userService.getUserOptions.mockReturnValue(of([{ id: 'u1', enabled: true }]));
     clientService.getClientOptions.mockReturnValue(of([{ id: 'c1', enabled: true }]));
-    component.loadUsers(); component.loadClients();
+    component.loadUsers();
+    component.loadClients();
     component.form.setValue({
-      title: 'Follow up', description: 'Call client', dueDate: futureDate(),
-      status: 'PENDING', assignedUserId: 'u1', clientId: 'c1',
+      title: 'Follow up',
+      description: 'Call client',
+      dueDate: futureDate(),
+      status: 'PENDING',
+      assignedUserId: 'u1',
+      clientId: 'c1',
     });
     taskService.createTask.mockReturnValue(throwError(() => new Error('save')));
     component.saveTask();

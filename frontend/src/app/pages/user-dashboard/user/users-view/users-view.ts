@@ -14,10 +14,18 @@ import { HasRoleDirective } from '../../../../shared/directives/has-role.directi
 import { AuthService } from '../../../../services/auth/auth.service';
 import { RateLimitService } from '../../../../services/rate-limit.service';
 
-
 @Component({
   selector: 'app-users-view',
-  imports: [CommonModule, Modal, FormsModule, Toast, UserForm, DataTable, TableTemplateDirective, HasRoleDirective],
+  imports: [
+    CommonModule,
+    Modal,
+    FormsModule,
+    Toast,
+    UserForm,
+    DataTable,
+    TableTemplateDirective,
+    HasRoleDirective,
+  ],
   templateUrl: './users-view.html',
 })
 export class UsersView implements OnInit, OnDestroy {
@@ -60,32 +68,38 @@ export class UsersView implements OnInit, OnDestroy {
   toastType = signal<'success' | 'error'>('success');
   toastOpen = signal(false);
 
-  visibleUsers = computed(() => this.authService.isAdmin()
-    ? this.users()
-    : this.users().filter((user) => user.enabled));
+  visibleUsers = computed(() =>
+    this.authService.isAdmin() ? this.users() : this.users().filter((user) => user.enabled)
+  );
 
-  emptyMessage = computed(() => this.authService.isAdmin()
-    ? 'No se encontraron usuarios.'
-    : 'No se encontraron usuarios activos.');
+  emptyMessage = computed(() =>
+    this.authService.isAdmin()
+      ? 'No se encontraron usuarios.'
+      : 'No se encontraron usuarios activos.'
+  );
 
   ngOnInit(): void {
     this.searchSubject
       .pipe(
-        switchMap(({ term, page }) => timer(100).pipe(switchMap(() => {
-          this.loadingUsers.set(true);
-          return this.UserService.getUserList(term || undefined, page - 1, this.pageSize).pipe(
-            finalize(() => this.loadingUsers.set(false)),
-            catchError((error) => {
-              if (error.status === 429) return EMPTY;
-              console.error('No se pudo cargar la lista de usuarios.');
-              this.showToast(
-                'No se pudo cargar la lista de usuarios. Comuníquese con administración si el error persiste.',
-                'error'
+        switchMap(({ term, page }) =>
+          timer(100).pipe(
+            switchMap(() => {
+              this.loadingUsers.set(true);
+              return this.UserService.getUserList(term || undefined, page - 1, this.pageSize).pipe(
+                finalize(() => this.loadingUsers.set(false)),
+                catchError((error) => {
+                  if (error.status === 429) return EMPTY;
+                  console.error('No se pudo cargar la lista de usuarios.');
+                  this.showToast(
+                    'No se pudo cargar la lista de usuarios. Comuníquese con administración si el error persiste.',
+                    'error'
+                  );
+                  return EMPTY;
+                })
               );
-              return EMPTY;
             })
-          );
-        }))),
+          )
+        ),
         takeUntil(this.destroy$)
       )
       .subscribe((response) => {
@@ -156,38 +170,37 @@ export class UsersView implements OnInit, OnDestroy {
     if (this.limits.remainingOperation('users/delete')) return;
     const id = this.userToDeleteId();
     if (id === null) return;
-    if (this.isHardDelete()){
+    if (this.isHardDelete()) {
       this.UserService.hardDeleteUser(id)
-      .pipe(takeUntil(this.destroy$)).subscribe({
-        next: () => {
-          this.showToast('Usuario eliminado exitosamente', 'success');
-          this.closeDeleteModal();
-          this.loadUsers();
-        },
-        error: (error) => {
-          if (error.status === 429) return;
-          console.error('No se pudo eliminar el usuario.');
-          this.showToast(
-            'Error al eliminar usuario',
-            'error'
-          );
-        },
-      });
+        .pipe(takeUntil(this.destroy$))
+        .subscribe({
+          next: () => {
+            this.showToast('Usuario eliminado exitosamente', 'success');
+            this.closeDeleteModal();
+            this.loadUsers();
+          },
+          error: (error) => {
+            if (error.status === 429) return;
+            console.error('No se pudo eliminar el usuario.');
+            this.showToast('Error al eliminar usuario', 'error');
+          },
+        });
     } else {
-    this.UserService.softDeleteUser(id)
-    .pipe(takeUntil(this.destroy$)).subscribe({
-      next: () => {
-          this.showToast('Usuario ocultado exitosamente', 'success');
-          this.closeDeleteModal();
-          this.loadUsers();
-      },
-      error: (error) => {
-        if (error.status === 429) return;
-        console.error('No se pudo ocultar el usuario.');
-        this.showToast('Error al ocultar usuario', 'error');
-      },
-    });
-  }
+      this.UserService.softDeleteUser(id)
+        .pipe(takeUntil(this.destroy$))
+        .subscribe({
+          next: () => {
+            this.showToast('Usuario ocultado exitosamente', 'success');
+            this.closeDeleteModal();
+            this.loadUsers();
+          },
+          error: (error) => {
+            if (error.status === 429) return;
+            console.error('No se pudo ocultar el usuario.');
+            this.showToast('Error al ocultar usuario', 'error');
+          },
+        });
+    }
   }
 
   closeDeleteModal() {

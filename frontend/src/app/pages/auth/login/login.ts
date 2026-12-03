@@ -12,7 +12,7 @@ import { RateLimitService } from '../../../services/rate-limit.service';
   selector: 'app-login',
   imports: [CommonModule, ReactiveFormsModule, RouterLink, ThemeToggle],
   templateUrl: './login.html',
-  styleUrl: './login.css'
+  styleUrl: './login.css',
 })
 export class Login {
   readonly limits = inject(RateLimitService);
@@ -27,8 +27,11 @@ export class Login {
   emailNotVerified = signal(false);
 
   loginForm = this.fb.nonNullable.group({
-    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(150)]],
-    password: ['', [Validators.required, notBlankValidator, Validators.maxLength(50)]]
+    email: [
+      '',
+      [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(150)],
+    ],
+    password: ['', [Validators.required, notBlankValidator, Validators.maxLength(50)]],
   });
 
   onSubmit() {
@@ -53,8 +56,10 @@ export class Login {
         this.isLoading.set(false);
         if (error.status === 429) return; // Shared Toast owns the notification.
         this.emailNotVerified.set(error.error?.code === 'EMAIL_NOT_VERIFIED');
-        this.errorMessage.set(error.error?.message ?? 'Credenciales inválidas. Verificá tu usuario y contraseña.');
-      }
+        this.errorMessage.set(
+          error.error?.message ?? 'Credenciales inválidas. Verificá tu usuario y contraseña.'
+        );
+      },
     });
   }
 

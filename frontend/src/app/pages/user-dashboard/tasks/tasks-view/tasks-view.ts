@@ -71,35 +71,39 @@ export class TasksView implements OnInit, OnDestroy {
   toastType = signal<'success' | 'error'>('success');
   toastOpen = signal(false);
 
-  visibleTasks = computed(() => this.authService.isAdmin()
-    ? this.tasks()
-    : this.tasks().filter((task) => task.enabled));
+  visibleTasks = computed(() =>
+    this.authService.isAdmin() ? this.tasks() : this.tasks().filter((task) => task.enabled)
+  );
 
-  emptyMessage = computed(() => this.authService.isAdmin()
-    ? 'No se encontraron tareas.'
-    : 'No se encontraron tareas activas.');
+  emptyMessage = computed(() =>
+    this.authService.isAdmin() ? 'No se encontraron tareas.' : 'No se encontraron tareas activas.'
+  );
 
   ngOnInit(): void {
     this.searchSubject
       .pipe(
-        switchMap(({ term, page }) => timer(100).pipe(switchMap(() => {
-          this.loadingTasks.set(true);
-          const request = term
-            ? this.taskService.searchTasks(term, page - 1, this.pageSize)
-            : this.taskService.getTasks(page - 1, this.pageSize);
-          return request.pipe(
-            finalize(() => this.loadingTasks.set(false)),
-            catchError((error) => {
-              if (error.status === 429) return EMPTY;
-              console.error('No se pudo cargar la lista de tareas.');
-              this.showToast(
-                'No se pudo cargar la lista de tareas. Comuníquese con administración si el error persiste.',
-                'error'
+        switchMap(({ term, page }) =>
+          timer(100).pipe(
+            switchMap(() => {
+              this.loadingTasks.set(true);
+              const request = term
+                ? this.taskService.searchTasks(term, page - 1, this.pageSize)
+                : this.taskService.getTasks(page - 1, this.pageSize);
+              return request.pipe(
+                finalize(() => this.loadingTasks.set(false)),
+                catchError((error) => {
+                  if (error.status === 429) return EMPTY;
+                  console.error('No se pudo cargar la lista de tareas.');
+                  this.showToast(
+                    'No se pudo cargar la lista de tareas. Comuníquese con administración si el error persiste.',
+                    'error'
+                  );
+                  return EMPTY;
+                })
               );
-              return EMPTY;
             })
-          );
-        }))),
+          )
+        ),
         takeUntil(this.destroy$)
       )
       .subscribe((response) => {
@@ -175,20 +179,21 @@ export class TasksView implements OnInit, OnDestroy {
 
     if (id === null) return;
 
-    this.taskService.deleteTask(id, this.isHardDelete())
+    this.taskService
+      .deleteTask(id, this.isHardDelete())
       .pipe(takeUntil(this.destroy$))
       .subscribe({
-      next: () => {
-        this.showToast('Tarea eliminada exitosamente', 'success');
+        next: () => {
+          this.showToast('Tarea eliminada exitosamente', 'success');
 
-        this.closeDeleteModal();
-        this.loadTasks();
-      },
-       error: (error) => {
-         if (error.status === 429) return;
-         this.showToast(`Error al eliminar tarea ${error.error?.message ?? ''}`, 'error');
-      },
-    });
+          this.closeDeleteModal();
+          this.loadTasks();
+        },
+        error: (error) => {
+          if (error.status === 429) return;
+          this.showToast(`Error al eliminar tarea ${error.error?.message ?? ''}`, 'error');
+        },
+      });
   }
 
   closeDeleteModal(): void {

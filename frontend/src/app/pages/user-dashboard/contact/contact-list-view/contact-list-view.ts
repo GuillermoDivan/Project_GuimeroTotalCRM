@@ -8,26 +8,11 @@ import { Toast } from '../../../../shared/toast/toast';
 import { DataTable } from '../../../../shared/data-table/data-table';
 import { TableColumn } from '../../../../model/table-column.model';
 import { TableTemplateDirective } from '../../../../shared/data-table/table-template.directive';
-import {
-  catchError,
-  EMPTY,
-  finalize,
-  Subject,
-  switchMap,
-  takeUntil,
-  timer,
-} from 'rxjs';
+import { catchError, EMPTY, finalize, Subject, switchMap, takeUntil, timer } from 'rxjs';
 
 @Component({
   selector: 'app-contact-list-view',
-  imports: [
-    CommonModule,
-    DatePipe,
-    Modal,
-    Toast,
-    DataTable,
-    TableTemplateDirective,
-  ],
+  imports: [CommonModule, DatePipe, Modal, Toast, DataTable, TableTemplateDirective],
   templateUrl: './contact-list-view.html',
   styleUrl: './contact-list-view.css',
 })
@@ -64,25 +49,26 @@ export class ContactListView implements OnInit, OnDestroy {
   ngOnInit(): void {
     this.searchSubject
       .pipe(
-        switchMap(({ term, page }) => timer(250).pipe(switchMap(() => {
-          this.loadingContacts.set(true);
-          const request = term
-            ? this.contactService.searchContacts(term, page - 1, this.pageSize)
-            : this.contactService.getContactList(page - 1, this.pageSize);
+        switchMap(({ term, page }) =>
+          timer(250).pipe(
+            switchMap(() => {
+              this.loadingContacts.set(true);
+              const request = term
+                ? this.contactService.searchContacts(term, page - 1, this.pageSize)
+                : this.contactService.getContactList(page - 1, this.pageSize);
 
-          return request.pipe(
-            finalize(() => this.loadingContacts.set(false)),
-            catchError((error) => {
-              if (error.status === 429) return EMPTY;
-              console.error('No se pudieron cargar los mensajes de contacto.');
-              this.showToast(
-                'No se pudieron cargar los mensajes de contacto.',
-                'error'
+              return request.pipe(
+                finalize(() => this.loadingContacts.set(false)),
+                catchError((error) => {
+                  if (error.status === 429) return EMPTY;
+                  console.error('No se pudieron cargar los mensajes de contacto.');
+                  this.showToast('No se pudieron cargar los mensajes de contacto.', 'error');
+                  return EMPTY;
+                })
               );
-              return EMPTY;
             })
-          );
-        }))),
+          )
+        ),
         takeUntil(this.destroy$)
       )
       .subscribe((response) => {
@@ -125,10 +111,7 @@ export class ContactListView implements OnInit, OnDestroy {
     this.selectedContact.set(null);
   }
 
-  showToast(
-    message: string,
-    type: 'success' | 'error' | 'info'
-  ): void {
+  showToast(message: string, type: 'success' | 'error' | 'info'): void {
     this.toastMessage.set(message);
     this.toastType.set(type);
     this.toastOpen.set(true);

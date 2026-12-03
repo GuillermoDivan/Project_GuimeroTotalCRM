@@ -6,7 +6,12 @@ import { Router } from '@angular/router';
 import { ClientService } from '../../../../services/client/client-service';
 import { CompanyService } from '../../../../services/company/company-service';
 import { UserService } from '../../../../services/users/user-service';
-import { Client, ClientStatus, CreateClientRequest, UpdateClientRequest } from '../../../../model/client.model';
+import {
+  Client,
+  ClientStatus,
+  CreateClientRequest,
+  UpdateClientRequest,
+} from '../../../../model/client.model';
 import { Company } from '../../../../model/company.model';
 import { User } from '../../../../model/user.model';
 import { notBlankValidator } from '../../../../validators/not-blank.validator';
@@ -51,37 +56,54 @@ export class ClientForm implements OnInit {
       ],
     ],
     lastname: ['', [Validators.required, notBlankValidator, Validators.maxLength(20)]],
-    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(50)]],
+    email: [
+      '',
+      [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(50)],
+    ],
     dni: ['', [Validators.required, notBlankValidator, Validators.pattern(/^\d{7,8}$/)]],
     dateOfBirth: ['', [Validators.required]],
-    phone: ['', [Validators.required, notBlankValidator, Validators.minLength(10), Validators.pattern(/^\d+$/)]],
+    phone: [
+      '',
+      [
+        Validators.required,
+        notBlankValidator,
+        Validators.minLength(10),
+        Validators.pattern(/^\d+$/),
+      ],
+    ],
     companyId: [null as string | null],
     responsibleUserId: [null as string | null, [Validators.required]],
     status: ['LEAD' as ClientStatus, [Validators.required]],
   });
 
   ngOnInit(): void {
-    this.companyService.getCompanyOptions().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (companies) => {
-        this.companies.set(companies);
-        this.companiesLoaded = true;
-        this.loadCurrentCompanyOption();
-      },
-      error: () => {
-        console.error('Error fetching companies');
-      }
-    });
+    this.companyService
+      .getCompanyOptions()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (companies) => {
+          this.companies.set(companies);
+          this.companiesLoaded = true;
+          this.loadCurrentCompanyOption();
+        },
+        error: () => {
+          console.error('Error fetching companies');
+        },
+      });
 
-    this.userService.getUserOptions().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (users) => {
-        this.users.set(users);
-        this.usersLoaded = true;
-        this.loadCurrentUserOption();
-      },
-      error: () => {
-        console.error('Error fetching users');
-      }
-    });
+    this.userService
+      .getUserOptions()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (users) => {
+          this.users.set(users);
+          this.usersLoaded = true;
+          this.loadCurrentUserOption();
+        },
+        error: () => {
+          console.error('Error fetching users');
+        },
+      });
 
     const id = this.clientIdInput();
 
@@ -90,30 +112,33 @@ export class ClientForm implements OnInit {
     }
     this.isEditMode = true;
 
-    this.clientService.getClientById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (client: Client) => {
-        this.form.patchValue({
-          name: client.name,
-          lastname: client.lastname,
-          email: client.email,
-          dni: client.dni,
-          // The API returns a Date timestamp; the date input needs its calendar part.
-          dateOfBirth: client.dateOfBirth.slice(0, 10),
-          phone: client.phone ?? '',
-          companyId: client.companyId,
-          responsibleUserId: client.responsibleUserId,
-          status: client.status,
-        });
-        this.editingEnabled.set(client.enabled);
-        this.relationsLoaded.set(true);
-        this.loadCurrentCompanyOption();
-        this.loadCurrentUserOption();
-      },
-      error: (error) => {
-        if (error.status === 429) return;
-        this.serverError.set('No se pudo cargar el cliente. Intentá de nuevo.');
-      }
-    });
+    this.clientService
+      .getClientById(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (client: Client) => {
+          this.form.patchValue({
+            name: client.name,
+            lastname: client.lastname,
+            email: client.email,
+            dni: client.dni,
+            // The API returns a Date timestamp; the date input needs its calendar part.
+            dateOfBirth: client.dateOfBirth.slice(0, 10),
+            phone: client.phone ?? '',
+            companyId: client.companyId,
+            responsibleUserId: client.responsibleUserId,
+            status: client.status,
+          });
+          this.editingEnabled.set(client.enabled);
+          this.relationsLoaded.set(true);
+          this.loadCurrentCompanyOption();
+          this.loadCurrentUserOption();
+        },
+        error: (error) => {
+          if (error.status === 429) return;
+          this.serverError.set('No se pudo cargar el cliente. Intentá de nuevo.');
+        },
+      });
   }
 
   hasCompanyOption(id: string | null): boolean {
@@ -139,34 +164,49 @@ export class ClientForm implements OnInit {
   private loadCurrentCompanyOption(): void {
     const id = this.form.controls.companyId.value;
     if (!this.companiesLoaded || !id || this.hasCompanyOption(id)) return;
-    this.companyService.getCompanyById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (company) => this.companies.update((options) =>
-        options.some((option) => option.id === company.id) ? options : [...options, company]),
-      // Absence/denial is not evidence of enabled=false. Keep the visible, unverified ID.
-      error: (error) => {
-        if (error.status !== 429 && this.form.controls.companyId.value === id) {
-          this.serverError.set('No se pudo verificar la empresa actual. Elegí una habilitada o quitá explícitamente la empresa.');
-        }
-      },
-    });
+    this.companyService
+      .getCompanyById(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (company) =>
+          this.companies.update((options) =>
+            options.some((option) => option.id === company.id) ? options : [...options, company]
+          ),
+        // Absence/denial is not evidence of enabled=false. Keep the visible, unverified ID.
+        error: (error) => {
+          if (error.status !== 429 && this.form.controls.companyId.value === id) {
+            this.serverError.set(
+              'No se pudo verificar la empresa actual. Elegí una habilitada o quitá explícitamente la empresa.'
+            );
+          }
+        },
+      });
   }
 
   private loadCurrentUserOption(): void {
     const id = this.form.controls.responsibleUserId.value;
     if (!this.usersLoaded || !id || this.hasUserOption(id)) return;
-    this.userService.getUserById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (user) => this.users.update((options) =>
-        options.some((option) => option.id === user.id) ? options : [...options, user]),
-      error: (error) => {
-        if (error.status !== 429 && this.form.controls.responsibleUserId.value === id) {
-          this.serverError.set('No se pudo verificar el responsable actual. Elegí un usuario habilitado.');
-        }
-      },
-    });
+    this.userService
+      .getUserById(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (user) =>
+          this.users.update((options) =>
+            options.some((option) => option.id === user.id) ? options : [...options, user]
+          ),
+        error: (error) => {
+          if (error.status !== 429 && this.form.controls.responsibleUserId.value === id) {
+            this.serverError.set(
+              'No se pudo verificar el responsable actual. Elegí un usuario habilitado.'
+            );
+          }
+        },
+      });
   }
 
   submit() {
-    if (this.limits.remainingOperation(this.isEditMode ? 'clients/update' : 'clients/create')) return;
+    if (this.limits.remainingOperation(this.isEditMode ? 'clients/update' : 'clients/create'))
+      return;
     this.serverError.set('');
 
     if (this.form.invalid) {
@@ -175,7 +215,9 @@ export class ClientForm implements OnInit {
     }
 
     if (!this.companyEligible() || !this.responsibleUserEligible()) {
-      this.serverError.set('Revisá las relaciones no disponibles: elegí opciones habilitadas o quitá explícitamente la empresa.');
+      this.serverError.set(
+        'Revisá las relaciones no disponibles: elegí opciones habilitadas o quitá explícitamente la empresa.'
+      );
       return;
     }
 
@@ -195,18 +237,21 @@ export class ClientForm implements OnInit {
         status: data.status,
         enabled: this.editingEnabled(),
       };
-      this.clientService.updateClient(this.clientIdInput()!, clientData).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-        next: () => {
-          this.saved.emit();
-          this.router.navigate(['/dashboard/clientes']);
-          this.isCreating.set(false);
-        },
-        error: (err) => {
-          this.isCreating.set(false);
-          if (err.status === 429) return;
-          this.serverError.set(this.parseServerError(err));
-        },
-      });
+      this.clientService
+        .updateClient(this.clientIdInput()!, clientData)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: () => {
+            this.saved.emit();
+            this.router.navigate(['/dashboard/clientes']);
+            this.isCreating.set(false);
+          },
+          error: (err) => {
+            this.isCreating.set(false);
+            if (err.status === 429) return;
+            this.serverError.set(this.parseServerError(err));
+          },
+        });
 
       return;
     }
@@ -221,18 +266,21 @@ export class ClientForm implements OnInit {
       companyId: data.companyId,
       responsibleUserId: data.responsibleUserId!,
     };
-    this.clientService.createClient(clientData).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => {
-        this.saved.emit();
-        this.form.reset();
-        this.isCreating.set(false);
-      },
-      error: (err) => {
-        this.isCreating.set(false);
-        if (err.status === 429) return;
-        this.serverError.set(this.parseServerError(err));
-      }
-    });
+    this.clientService
+      .createClient(clientData)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.saved.emit();
+          this.form.reset();
+          this.isCreating.set(false);
+        },
+        error: (err) => {
+          this.isCreating.set(false);
+          if (err.status === 429) return;
+          this.serverError.set(this.parseServerError(err));
+        },
+      });
   }
 
   private parseServerError(err: any): string {

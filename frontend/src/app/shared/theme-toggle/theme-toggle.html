@@ -6,6 +6,10 @@
   [title]="theme.isDark() ? 'Modo claro' : 'Modo oscuro'"
   (click)="theme.toggle()"
 >
-  <i class="bi" [class.bi-sun-fill]="theme.isDark()" [class.bi-moon-stars-fill]="!theme.isDark()"></i>
+  <i
+    class="bi"
+    [class.bi-sun-fill]="theme.isDark()"
+    [class.bi-moon-stars-fill]="!theme.isDark()"
+  ></i>
   <span>{{ theme.isDark() ? 'Claro' : 'Oscuro' }}</span>
 </button>

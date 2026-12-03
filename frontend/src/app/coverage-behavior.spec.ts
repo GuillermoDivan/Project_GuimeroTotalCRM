@@ -33,27 +33,63 @@ const response = <T>(content: T[], totalElements = content.length) => ({
 });
 
 const client = {
-  id: 'c1', name: 'Ana', lastname: 'Lopez', email: 'ana@test.local', dni: '12345678',
-  dateOfBirth: '1990-01-01', phone: '3513513513', companyId: 'co1', responsibleUserId: 'u1',
-  responsibleUsername: 'ana', responsibleName: 'Ana', responsibleLastname: 'Lopez',
-  status: 'ACTIVE', enabled: true, createdAt: '2026-01-01', updatedAt: '2026-01-02',
+  id: 'c1',
+  name: 'Ana',
+  lastname: 'Lopez',
+  email: 'ana@test.local',
+  dni: '12345678',
+  dateOfBirth: '1990-01-01',
+  phone: '3513513513',
+  companyId: 'co1',
+  responsibleUserId: 'u1',
+  responsibleUsername: 'ana',
+  responsibleName: 'Ana',
+  responsibleLastname: 'Lopez',
+  status: 'ACTIVE',
+  enabled: true,
+  createdAt: '2026-01-01',
+  updatedAt: '2026-01-02',
 } as any;
 const company = {
-  id: 'co1', name: 'Acme', cuit: '30-12345678-9', email: 'acme@test.local', phone: '3511234567',
-  enabled: true, createdAt: '2026-01-01', updatedAt: '2026-01-02',
+  id: 'co1',
+  name: 'Acme',
+  cuit: '30-12345678-9',
+  email: 'acme@test.local',
+  phone: '3511234567',
+  enabled: true,
+  createdAt: '2026-01-01',
+  updatedAt: '2026-01-02',
 } as any;
 const user = {
-  id: 'u1', username: 'ana', name: 'Ana', lastname: 'Lopez', email: 'ana@test.local',
-  role: 'ADMIN', enabled: true,
+  id: 'u1',
+  username: 'ana',
+  name: 'Ana',
+  lastname: 'Lopez',
+  email: 'ana@test.local',
+  role: 'ADMIN',
+  enabled: true,
 } as any;
 const task = {
-  id: 't1', title: 'Seguimiento', description: 'Llamar al cliente', dueDate: '2099-01-01',
-  status: 'PENDING', assignedUserId: 'u1', clientId: 'c1', assignedUserName: 'Ana Lopez',
-  clientName: 'Ana Lopez', companyName: 'Acme', enabled: true,
+  id: 't1',
+  title: 'Seguimiento',
+  description: 'Llamar al cliente',
+  dueDate: '2099-01-01',
+  status: 'PENDING',
+  assignedUserId: 'u1',
+  clientId: 'c1',
+  assignedUserName: 'Ana Lopez',
+  clientName: 'Ana Lopez',
+  companyName: 'Acme',
+  enabled: true,
 } as any;
 const contact = {
-  id: 'm1', name: 'Ana', email: 'ana@test.local', company: null, subject: 'Consulta',
-  message: 'Necesito información', createdAt: '2026-01-01T10:00:00',
+  id: 'm1',
+  name: 'Ana',
+  email: 'ana@test.local',
+  company: null,
+  subject: 'Consulta',
+  message: 'Necesito información',
+  createdAt: '2026-01-01T10:00:00',
 } as any;
 
 describe('coverage behavior for tables and modals', () => {
@@ -61,7 +97,8 @@ describe('coverage behavior for tables and modals', () => {
     const fixture = createFixture(TableHost, []);
     const host = fixture.componentInstance;
     fixture.detectChanges();
-    const table = fixture.debugElement.query(By.directive(DataTable)).componentInstance as DataTable;
+    const table = fixture.debugElement.query(By.directive(DataTable))
+      .componentInstance as DataTable;
 
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Item 0');
@@ -124,7 +161,9 @@ describe('coverage behavior for tables and modals', () => {
     fixture.componentRef.setInput('isOpen', true);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.modal-lg')).toBeTruthy();
-    fixture.nativeElement.querySelector('.modal-content').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    fixture.nativeElement
+      .querySelector('.modal-content')
+      .dispatchEvent(new MouseEvent('click', { bubbles: true }));
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     expect(close).toHaveBeenCalledTimes(1);
     fixture.componentRef.setInput('isOpen', false);
@@ -184,7 +223,9 @@ describe('list view behavior', () => {
     expect(fixture.nativeElement.textContent).toContain('Lead');
     expect(fixture.nativeElement.textContent).toContain('Cerrado');
     expect(view.companyDisplayName(view.clientList()[2])).toBe('Empresa no disponible');
-    expect(view.responsibleDisplayName({ ...client, responsibleName: '', responsibleLastname: '' })).toBe('ana');
+    expect(
+      view.responsibleDisplayName({ ...client, responsibleName: '', responsibleLastname: '' })
+    ).toBe('ana');
     expect(view.clientColumns().some((column) => column.key === 'enabled')).toBe(true);
 
     const search = fixture.nativeElement.querySelector('input') as HTMLInputElement;
@@ -205,7 +246,9 @@ describe('list view behavior', () => {
     view.confirmDeleteClient('c1', true);
     view.deleteClient();
     expect(clientService.deleteClient).toHaveBeenCalledWith('c1', true);
-    clientService.deleteClient.mockReturnValue(throwError(() => ({ error: { message: 'locked' } })));
+    clientService.deleteClient.mockReturnValue(
+      throwError(() => ({ error: { message: 'locked' } }))
+    );
     view.confirmDeleteClient('c1', false);
     view.deleteClient();
     expect(view.toastType()).toBe('error');
@@ -241,7 +284,9 @@ describe('list view behavior', () => {
     view.confirmDeleteCompany('co1', false);
     view.deleteCompany();
     expect(companyService.deleteCompany).toHaveBeenCalledWith('co1', false);
-    companyService.deleteCompany.mockReturnValue(throwError(() => ({ error: { message: 'denegado' } })));
+    companyService.deleteCompany.mockReturnValue(
+      throwError(() => ({ error: { message: 'denegado' } }))
+    );
     view.confirmDeleteCompany('co1', false);
     view.deleteCompany();
     expect(view.toastType()).toBe('error');
@@ -295,7 +340,11 @@ describe('list view behavior', () => {
 
   it('loads users, renders role/status branches and executes both deletion paths', async () => {
     const userService = {
-      getUserList: vi.fn().mockReturnValue(of(response([user, { ...user, id: 'u2', role: 'USER', enabled: false }], 11))),
+      getUserList: vi
+        .fn()
+        .mockReturnValue(
+          of(response([user, { ...user, id: 'u2', role: 'USER', enabled: false }], 11))
+        ),
       softDeleteUser: vi.fn().mockReturnValue(of(undefined)),
       hardDeleteUser: vi.fn().mockReturnValue(of(undefined)),
     };
@@ -325,7 +374,9 @@ describe('list view behavior', () => {
     view.deleteUser();
     expect(userService.softDeleteUser).toHaveBeenCalledWith('u1');
     expect(userService.hardDeleteUser).toHaveBeenCalledWith('u1');
-    userService.softDeleteUser.mockReturnValue(throwError(() => ({ error: { message: 'blocked' } })));
+    userService.softDeleteUser.mockReturnValue(
+      throwError(() => ({ error: { message: 'blocked' } }))
+    );
     view.confirmDeleteUser('u1', false);
     view.deleteUser();
     expect(view.toastType()).toBe('error');
@@ -337,7 +388,9 @@ describe('list view behavior', () => {
       getContactList: vi.fn().mockReturnValue(of(response([contact], 11))),
       searchContacts: vi.fn().mockReturnValue(of(response([contact]))),
     };
-    const fixture = createFixture(ContactListView, [{ provide: ContactService, useValue: service }]);
+    const fixture = createFixture(ContactListView, [
+      { provide: ContactService, useValue: service },
+    ]);
     fixture.detectChanges();
     await wait(270);
     const view = fixture.componentInstance;
@@ -370,7 +423,10 @@ describe('form behavior and templates', () => {
     };
     const fixture = createFixture(ClientForm, [
       { provide: ClientService, useValue: clientService },
-      { provide: CompanyService, useValue: { getCompanyOptions: vi.fn().mockReturnValue(of([company])) } },
+      {
+        provide: CompanyService,
+        useValue: { getCompanyOptions: vi.fn().mockReturnValue(of([company])) },
+      },
       { provide: UserService, useValue: { getUserOptions: vi.fn().mockReturnValue(of([user])) } },
       provideRouter([]),
     ]);
@@ -380,20 +436,55 @@ describe('form behavior and templates', () => {
     form.submit();
     fixture.detectChanges();
     expect(form.form.controls.name.touched).toBe(true);
-    form.form.setValue({ name: '123', lastname: '', email: 'invalid', dni: 'x', dateOfBirth: '', phone: 'x', companyId: null, responsibleUserId: null, status: 'LEAD' });
+    form.form.setValue({
+      name: '123',
+      lastname: '',
+      email: 'invalid',
+      dni: 'x',
+      dateOfBirth: '',
+      phone: 'x',
+      companyId: null,
+      responsibleUserId: null,
+      status: 'LEAD',
+    });
     form.submit();
     fixture.detectChanges();
-    form.form.setValue({ name: 'Ana', lastname: 'Lopez', email: 'ana@test.local', dni: '12345678', dateOfBirth: '1990-01-01', phone: '3513513513', companyId: 'co1', responsibleUserId: 'u1', status: 'LEAD' });
+    form.form.setValue({
+      name: 'Ana',
+      lastname: 'Lopez',
+      email: 'ana@test.local',
+      dni: '12345678',
+      dateOfBirth: '1990-01-01',
+      phone: '3513513513',
+      companyId: 'co1',
+      responsibleUserId: 'u1',
+      status: 'LEAD',
+    });
     form.submit();
     expect(clientService.createClient).toHaveBeenCalled();
     fixture.componentRef.setInput('clientIdInput', 'c1');
     form.isEditMode = true;
     form.ngOnInit(); // Load the edit entity; setting a flag is not relationship verification.
     fixture.detectChanges();
-    form.form.setValue({ name: 'Ana', lastname: 'Lopez', email: 'ana@test.local', dni: '12345678', dateOfBirth: '1990-01-01', phone: '3513513513', companyId: 'co1', responsibleUserId: 'u1', status: 'ACTIVE' });
+    form.form.setValue({
+      name: 'Ana',
+      lastname: 'Lopez',
+      email: 'ana@test.local',
+      dni: '12345678',
+      dateOfBirth: '1990-01-01',
+      phone: '3513513513',
+      companyId: 'co1',
+      responsibleUserId: 'u1',
+      status: 'ACTIVE',
+    });
     form.submit();
-    expect(clientService.updateClient).toHaveBeenCalledWith('c1', expect.objectContaining({ enabled: true }));
-    clientService.updateClient.mockReturnValue(throwError(() => ({ error: { errors: { dni: ['duplicate'] } } })));
+    expect(clientService.updateClient).toHaveBeenCalledWith(
+      'c1',
+      expect.objectContaining({ enabled: true })
+    );
+    clientService.updateClient.mockReturnValue(
+      throwError(() => ({ error: { errors: { dni: ['duplicate'] } } }))
+    );
     form.submit();
     fixture.detectChanges();
     expect(form.serverError()).toContain('DNI');
@@ -417,13 +508,23 @@ describe('form behavior and templates', () => {
     form.form.setValue({ name: '', cuit: 'bad', email: 'bad', phone: 'abc' });
     form.submit();
     fixture.detectChanges();
-    form.form.setValue({ name: 'Acme', cuit: '30-12345678-9', email: 'acme@test.local', phone: '3511234567' });
+    form.form.setValue({
+      name: 'Acme',
+      cuit: '30-12345678-9',
+      email: 'acme@test.local',
+      phone: '3511234567',
+    });
     form.submit();
     expect(service.createCompany).toHaveBeenCalled();
     fixture.componentRef.setInput('companyIdInput', 'co1');
     form.isEditMode = true;
     fixture.detectChanges();
-    form.form.setValue({ name: 'Acme', cuit: '30-12345678-9', email: 'acme@test.local', phone: '3511234567' });
+    form.form.setValue({
+      name: 'Acme',
+      cuit: '30-12345678-9',
+      email: 'acme@test.local',
+      phone: '3511234567',
+    });
     form.submit();
     expect(service.updateCompany).toHaveBeenCalled();
     service.updateCompany.mockReturnValue(throwError(() => new Error('offline')));
@@ -447,13 +548,23 @@ describe('form behavior and templates', () => {
     const fixture = createFixture(TasksForm, [
       { provide: TaskService, useValue: taskService },
       { provide: UserService, useValue: { getUserOptions: vi.fn().mockReturnValue(of([user])) } },
-      { provide: ClientService, useValue: { getClientOptions: vi.fn().mockReturnValue(of([client])) } },
+      {
+        provide: ClientService,
+        useValue: { getClientOptions: vi.fn().mockReturnValue(of([client])) },
+      },
     ]);
     fixture.detectChanges();
     const form = fixture.componentInstance;
     form.saveTask();
     fixture.detectChanges();
-    form.form.patchValue({ title: 'Seguimiento', description: 'Llamar', dueDate: '2000-01-01', status: 'PENDING', assignedUserId: 'u1', clientId: 'c1' });
+    form.form.patchValue({
+      title: 'Seguimiento',
+      description: 'Llamar',
+      dueDate: '2000-01-01',
+      status: 'PENDING',
+      assignedUserId: 'u1',
+      clientId: 'c1',
+    });
     expect(form.form.controls.dueDate.hasError('minDate')).toBe(true);
     form.form.controls.status.setValue('DONE');
     expect(form.form.controls.dueDate.hasError('minDate')).toBe(true); // Creation remains PENDING.
@@ -463,7 +574,14 @@ describe('form behavior and templates', () => {
     fixture.componentRef.setInput('taskIdInput', 't1');
     form.loadTask('t1');
     fixture.detectChanges();
-    form.form.setValue({ title: 'Actualizada', description: 'Llamar', dueDate: '2099-01-01', status: 'DONE', assignedUserId: 'u1', clientId: 'c1' });
+    form.form.setValue({
+      title: 'Actualizada',
+      description: 'Llamar',
+      dueDate: '2099-01-01',
+      status: 'DONE',
+      assignedUserId: 'u1',
+      clientId: 'c1',
+    });
     form.saveTask();
     expect(taskService.updateTask).toHaveBeenCalled();
     taskService.updateTask.mockReturnValue(throwError(() => new Error('offline')));
@@ -487,20 +605,46 @@ describe('form behavior and templates', () => {
     const form = fixture.componentInstance;
     form.saveUser();
     fixture.detectChanges();
-    form.form.setValue({ username: '', password: 'x', name: '', lastname: '', email: 'bad', role: 'USER' });
+    form.form.setValue({
+      username: '',
+      password: 'x',
+      name: '',
+      lastname: '',
+      email: 'bad',
+      role: 'USER',
+    });
     form.saveUser();
-    form.form.setValue({ username: 'ana', password: 'secret', name: 'Ana', lastname: 'Lopez', email: 'ana@test.local', role: 'USER' });
+    form.form.setValue({
+      username: 'ana',
+      password: 'secret',
+      name: 'Ana',
+      lastname: 'Lopez',
+      email: 'ana@test.local',
+      role: 'USER',
+    });
     form.saveUser();
     expect(service.createUser).toHaveBeenCalled();
     fixture.componentRef.setInput('userIdInput', 'u1');
     fixture.detectChanges();
     form.ngOnInit();
-    form.form.patchValue({ username: 'ana', password: '', name: 'Ana', lastname: 'Lopez', email: 'ana@test.local', role: 'ADMIN' });
+    form.form.patchValue({
+      username: 'ana',
+      password: '',
+      name: 'Ana',
+      lastname: 'Lopez',
+      email: 'ana@test.local',
+      role: 'ADMIN',
+    });
     form.saveUser();
-    expect(service.updateUser).toHaveBeenCalledWith('u1', expect.not.objectContaining({ password: expect.anything() }));
+    expect(service.updateUser).toHaveBeenCalledWith(
+      'u1',
+      expect.not.objectContaining({ password: expect.anything() })
+    );
     form.togglePassword();
     expect(form.showPassword()).toBe(true);
-    service.updateUser.mockReturnValue(throwError(() => ({ error: { errors: { username: ['duplicate'] } } })));
+    service.updateUser.mockReturnValue(
+      throwError(() => ({ error: { errors: { username: ['duplicate'] } } }))
+    );
     form.saveUser();
     fixture.detectChanges();
     expect(form.serverError()).toContain('nombre de usuario');
@@ -560,7 +704,12 @@ describe('navigation components', () => {
 @Component({
   imports: [DataTable, TableTemplateDirective],
   template: `
-    <app-data-table [data]="data" [columns]="columns" [pageSize]="2" emptyMessage="No hay registros">
+    <app-data-table
+      [data]="data"
+      [columns]="columns"
+      [pageSize]="2"
+      emptyMessage="No hay registros"
+    >
       <ng-template [appTableTemplate]="'name'" let-item>custom {{ item.name }}</ng-template>
     </app-data-table>
   `,

@@ -31,11 +31,26 @@ export class UserForm implements OnInit {
   editingEnabled = signal(true);
 
   form = this.fb.nonNullable.group({
-    username: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
-    password: ['', [Validators.required, notBlankValidator, Validators.minLength(6), Validators.maxLength(50)]],
-    name: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
-    lastname: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
-    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(50)]],
+    username: [
+      '',
+      [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)],
+    ],
+    password: [
+      '',
+      [Validators.required, notBlankValidator, Validators.minLength(6), Validators.maxLength(50)],
+    ],
+    name: [
+      '',
+      [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)],
+    ],
+    lastname: [
+      '',
+      [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)],
+    ],
+    email: [
+      '',
+      [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(50)],
+    ],
     role: ['USER' as UserRole, Validators.required],
   });
 
@@ -47,14 +62,15 @@ export class UserForm implements OnInit {
     const userId = this.userIdInput();
     if (userId) {
       this.form.get('password')?.clearValidators();
-       this.form.get('password')?.setValidators([Validators.minLength(6), Validators.maxLength(50)]);
+      this.form.get('password')?.setValidators([Validators.minLength(6), Validators.maxLength(50)]);
       this.form.get('password')?.updateValueAndValidity();
       this.loadUser(userId);
     }
   }
 
   saveUser() {
-    if (this.limits.remainingOperation(this.userIdInput() ? 'users/update' : 'admin-user-create')) return;
+    if (this.limits.remainingOperation(this.userIdInput() ? 'users/update' : 'admin-user-create'))
+      return;
     this.serverError.set('');
 
     if (this.form.invalid) {
@@ -79,57 +95,65 @@ export class UserForm implements OnInit {
         payload.password = data.password;
       }
 
-      this.userService.updateUser(userId, payload).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-        next: () => {
-          this.saved.emit();
-          this.isCreating.set(false);
-        },
-        error: (err) => {
-          this.isCreating.set(false);
-          if (err.status === 429) return;
-          this.serverError.set(this.parseServerError(err));
-        }
-      });
-
+      this.userService
+        .updateUser(userId, payload)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: () => {
+            this.saved.emit();
+            this.isCreating.set(false);
+          },
+          error: (err) => {
+            this.isCreating.set(false);
+            if (err.status === 429) return;
+            this.serverError.set(this.parseServerError(err));
+          },
+        });
     } else {
-      this.userService.createUser({
-        name: data.name,
-        lastname: data.lastname,
-        username: data.username,
-        password: data.password,
-        email: data.email,
-       }).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-        next: () => {
-          this.saved.emit();
-          this.form.reset({ role: 'USER' });
-          this.isCreating.set(false);
-        },
-        error: (err) => {
-          this.isCreating.set(false);
-          if (err.status === 429) return;
-          this.serverError.set(this.parseServerError(err));
-        },
-      });
+      this.userService
+        .createUser({
+          name: data.name,
+          lastname: data.lastname,
+          username: data.username,
+          password: data.password,
+          email: data.email,
+        })
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: () => {
+            this.saved.emit();
+            this.form.reset({ role: 'USER' });
+            this.isCreating.set(false);
+          },
+          error: (err) => {
+            this.isCreating.set(false);
+            if (err.status === 429) return;
+            this.serverError.set(this.parseServerError(err));
+          },
+        });
     }
   }
 
-   loadUser(id: string): void {
-    this.userService.getUserById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (user: User) => {
-        this.form.patchValue({
-           name: user.name,
-           lastname: user.lastname,
-           username: user.username,
-           email: user.email,
-           role: user.role,
-         });
-         this.editingEnabled.set(user.enabled);
-      },
-      error: (error) => {
-        if (error.status === 429) return;
-        this.serverError.set('No se pudo cargar el usuario. Intentá de nuevo.');
-      },
-    });
+  loadUser(id: string): void {
+    this.userService
+      .getUserById(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (user: User) => {
+          this.form.patchValue({
+            name: user.name,
+            lastname: user.lastname,
+            username: user.username,
+            email: user.email,
+            role: user.role,
+          });
+          this.editingEnabled.set(user.enabled);
+        },
+        error: (error) => {
+          if (error.status === 429) return;
+          this.serverError.set('No se pudo cargar el usuario. Intentá de nuevo.');
+        },
+      });
   }
 
   private parseServerError(err: any): string {
