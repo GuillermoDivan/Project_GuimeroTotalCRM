@@ -12,6 +12,7 @@ import { businessApiEntries, validateBusinessManifest, parseBusinessManifest, re
 import { options, main, businessControlJavaMethods, preservePureJavaReports } from './qa.mjs';
 import { root,OriginalOutputCapture } from './qa-runtime.mjs';
 import { requireRunnerPhase } from './qa-process-ownership.mjs';
+import * as businessRuntime from './qa-business-runtime.mjs';
 import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __privacyBuildInfrastructureEligible, __reconcilePrivacyBuildInfrastructure, __privacyBuildResult,
   runPrivacyBrowserPublicAuthMail, __privacyPublicNodeObserved, __privacyPublicSequenceCandidate, __privacyPublicSequenceEligible, __reconcilePrivacyPublicSequence, __privacyPublicResult,
   __finalizePrivacyPublicEvidence, runPrivacyBrowserAdminAuthMail, __privacyAdminNodeObserved, __privacyAdminSequenceCandidate,
@@ -103,6 +104,23 @@ test('business command accepts only existing JDK location, never free runtime ov
     assert.throws(() => options(['business-api', flag, 'anything']));
   assert.equal(options(['business-browser']).command,'business-browser');
 });
+test('first business batch is closed, disjoint from remainder and identified separately', () => {
+  assert.equal(options(['business-api-first', '--java-home', 'existing jdk']).command, 'business-api-first');
+  for (const flag of ['--selector', '--skip', '--docker-api']) assert.throws(() => options(['business-api-first', flag, 'anything']));
+  assert.equal(typeof businessRuntime.businessBatchPlan, 'function');
+  const first = businessRuntime.businessBatchPlan('FIRST');
+  const remainder = businessRuntime.businessBatchPlan('REMAINDER');
+  const full = businessRuntime.businessBatchPlan('FULL');
+  assert.equal(first.selection, 'FIRST');
+  assert.equal(remainder.selection, 'REMAINDER');
+  assert.equal(full.selection, 'FULL');
+  assert.deepEqual(first.selectors, ['business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api']);
+  const ids = plan => plan.selectors.flatMap(selector => businessNativeSelections[selector].ids);
+  assert.deepEqual(ids(first), businessApiEntries.slice(0, 10).map(entry => entry.id));
+  assert.deepEqual(new Set([...ids(first), ...ids(remainder)]), new Set(ids(full)));
+  assert.equal(ids(first).length + ids(remainder).length, ids(full).length);
+  assert.throws(() => businessRuntime.businessBatchPlan('ALL'));
+});
 test('unbound runtime rejects: no metadata flag is a capability', () => {
   assert.throws(() => requireBusinessApiRuntime(), { code: 'BUSINESS_RUNTIME_NOT_READY' });
   assert.throws(() => requireBusinessApiRuntime({ ready: true, admitted: true }), { code: 'BUSINESS_RUNTIME_NOT_READY' });
@@ -128,7 +146,7 @@ test('unbound business command cannot reserve, spawn or silently pass as an unkn
   const lock = await reservation();
   const savedJavaHome = process.env.JAVA_HOME;
   delete process.env.JAVA_HOME;
-  try { for(const command of ['business-api','business-api-rest','business-browser'])await assert.rejects(main([command]), { code: 'BUSINESS_RUNTIME_NOT_READY' }); }
+  try { for(const command of ['business-api','business-api-first','business-api-rest','business-browser'])await assert.rejects(main([command]), { code: 'BUSINESS_RUNTIME_NOT_READY' }); }
   finally { if (savedJavaHome !== undefined) process.env.JAVA_HOME = savedJavaHome; }
   assert.deepEqual(await inventory(), before);
   assert.equal(await reservation(), lock);
