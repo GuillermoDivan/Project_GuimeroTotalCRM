@@ -115,7 +115,7 @@ class BusinessConstraintsMySqlIT {
         f.request("DELETE","/tasks/"+id+"?hardDelete=true",null,admin.access(),204);
         check(count(f,"SELECT COUNT(*) FROM tareas WHERE HEX(id)=REPLACE(UPPER(?),'-','')",id)==0);
     }); }
-    @Test void userDeletesPreserveActiveHiddenAndConfirmationRelations() throws Exception { flow(f -> {
+    @Test void userDeletesPreserveActiveAndHiddenRelationsAndRemoveConfirmation() throws Exception { flow(f -> {
         var seed=f.admin(); var admin=f.login(seed); var a=f.account(); String user=register(f,a);
         String client=f.request("POST","/clients",client("Asociado","12345678","related@example.invalid",user),admin.access(),201).path("id").asText();
         String task=f.request("POST","/tasks",task("Relacionada",client,user),admin.access(),201).path("id").asText();
@@ -125,13 +125,14 @@ class BusinessConstraintsMySqlIT {
         reject(f,"DELETE","/users/"+user+"?hardDelete=true",null,admin.access(),409,"BUSINESS_CONFLICT");
         f.request("DELETE","/tasks/"+task+"?hardDelete=true",null,admin.access(),204);
         f.request("DELETE","/clients/"+client+"?hardDelete=true",null,admin.access(),204);
-        // The consumed confirmation row is deliberately still present. No FK or token cleanup bypass.
+        // A confirmed account retains a token until the administrator removes the account.
         check(count(f,"SELECT COUNT(*) FROM email_verification_tokens WHERE user_id=UUID_TO_BIN(?)",user)==1);
-        reject(f,"DELETE","/users/"+user+"?hardDelete=true",null,admin.access(),409,"BUSINESS_CONFLICT");
+        f.request("DELETE","/users/"+user+"?hardDelete=true",null,admin.access(),204);
+        check(count(f,"SELECT COUNT(*) FROM email_verification_tokens WHERE user_id=UUID_TO_BIN(?)",user)==0);
         String seedId=f.scalar("SELECT BIN_TO_UUID(id) FROM usuarios WHERE email=?",seed.email());
         f.request("DELETE","/users/"+seedId+"?hardDelete=true",null,admin.access(),204);
         check(count(f,"SELECT COUNT(*) FROM usuarios WHERE email=?",seed.email())==0);
-        check(count(f,"SELECT COUNT(*) FROM usuarios WHERE email=?",a.email())==1);
+        check(count(f,"SELECT COUNT(*) FROM usuarios WHERE email=?",a.email())==0);
     }); }
     @Test void pageCapsSearchAndResponsibleFilterUseFreshRows() throws Exception { flow(f -> {
         var admin=f.login(f.admin()); var a=f.account(); String own=register(f,a); var user=f.login(a); var b=f.account(); String other=register(f,b);

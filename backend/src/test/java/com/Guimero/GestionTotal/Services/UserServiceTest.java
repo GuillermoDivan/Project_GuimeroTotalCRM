@@ -5,10 +5,12 @@ import com.Guimero.GestionTotal.Dtos.User.CreateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UserResponseDTO;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Entities.EmailVerificationToken;
 import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
 import com.Guimero.GestionTotal.Mappers.UserMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
+import com.Guimero.GestionTotal.Repositories.EmailVerificationTokenRepository;
 import com.Guimero.GestionTotal.Repositories.TaskRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.TestFixtures;
@@ -37,6 +39,7 @@ import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -46,6 +49,7 @@ class UserServiceTest {
 
     @Mock UserRepository userRepository;
     @Mock ClientRepository clientRepository;
+    @Mock EmailVerificationTokenRepository tokenRepository;
     @Mock TaskRepository taskRepository;
     @Mock UserMapper userMapper;
     @Mock PasswordEncoder passwordEncoder;
@@ -230,6 +234,23 @@ class UserServiceTest {
         when(clientRepository.existsByResponsibleUserId(id)).thenReturn(false);
         service.delete(id, true);
         verify(userRepository).delete(user);
+    }
+
+    @Test
+    void hardDeleteRemovesConfirmationBeforeUserAndSoftDeletePreservesIt() {
+        var token = new EmailVerificationToken();
+        when(userRepository.findById(id)).thenReturn(Optional.of(user));
+        when(tokenRepository.findByUser(user)).thenReturn(Optional.of(token));
+
+        service.delete(id, false);
+        verifyNoInteractions(tokenRepository);
+        service.delete(id, true);
+
+        var order = inOrder(tokenRepository, userRepository);
+        order.verify(tokenRepository).findByUser(user);
+        order.verify(tokenRepository).delete(token);
+        order.verify(tokenRepository).flush();
+        order.verify(userRepository).delete(user);
     }
 
     private UserResponseDTO response(User value) {

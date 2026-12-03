@@ -1224,7 +1224,7 @@ public final class DiagnosticPrivacyRuntimeIT {
             require(smtp.noPendingAttempts()); return firstId;
         }
         void r09SqlForeignKey() throws Exception {
-            // R09-SQL-FK: consumed confirmation remains a real FK; do not delete the token to admit the operation.
+            // R09-SQL-FK: a fixture-owned FK keeps the consumed confirmation referenced during the real HTTP delete.
             var user = find(publicUser);
             var token = context.getBean(EmailVerificationTokenRepository.class).findByUser(user).orElseThrow();
             require(user.getEmailVerified() && token.getConsumedAt() != null
@@ -1237,16 +1237,31 @@ public final class DiagnosticPrivacyRuntimeIT {
                 require(denied.path("code").asText().equals("ACCESS_DENIED"));
             });
             require(sql.foreignKeyFailures() == 0);
-            rejectedWithoutWrites(() -> {
-                var response = http("DELETE", path, null, adminTokens.access(), 409);
-                var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
-                require(response.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
-                        && response.path("status").isIntegralNumber() && response.path("status").intValue() == 409
-                        && response.path("code").asText().equals("BUSINESS_CONFLICT")
-                        && response.path("message").asText().equals("La operación entra en conflicto con datos relacionados o duplicados")
-                        && response.path("errors").isObject() && response.path("errors").isEmpty());
-            });
-            require(sql.foreignKeyFailures() == 1);
+            var jdbc = context.getBean(JdbcTemplate.class);
+            byte[] tokenId = ByteBuffer.allocate(16).order(ByteOrder.BIG_ENDIAN)
+                    .putLong(token.getId().getMostSignificantBits()).putLong(token.getId().getLeastSignificantBits()).array();
+            boolean fixtureCreated = false;
+            try {
+                // DDL is limited to this owned, disposable schema. The FK is test-only, not an application constraint.
+                jdbc.execute("CREATE TABLE crm_r09_token_reference (token_id BINARY(16) PRIMARY KEY, "
+                        + "CONSTRAINT fk_r09_token_reference FOREIGN KEY (token_id) REFERENCES email_verification_tokens(id)) ENGINE=InnoDB");
+                fixtureCreated = true;
+                require(jdbc.update("INSERT INTO crm_r09_token_reference(token_id) VALUES (?)", tokenId) == 1);
+                require(jdbc.queryForObject("SELECT COUNT(*) FROM crm_r09_token_reference WHERE token_id = ?", Integer.class, tokenId) == 1);
+                rejectedWithoutWrites(() -> {
+                    var response = http("DELETE", path, null, adminTokens.access(), 409);
+                    var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);
+                    require(response.isObject() && fields.equals(Set.of("status", "code", "message", "errors"))
+                            && response.path("status").isIntegralNumber() && response.path("status").intValue() == 409
+                            && response.path("code").asText().equals("BUSINESS_CONFLICT")
+                            && response.path("message").asText().equals("La operación entra en conflicto con datos relacionados o duplicados")
+                            && response.path("errors").isObject() && response.path("errors").isEmpty());
+                });
+                require(jdbc.queryForObject("SELECT COUNT(*) FROM crm_r09_token_reference WHERE token_id = ?", Integer.class, tokenId) == 1);
+                require(sql.foreignKeyFailures() == 1);
+            } finally {
+                if (fixtureCreated) jdbc.execute("DROP TABLE crm_r09_token_reference");
+            }
         }
         void contactResponse(JsonNode response, Map<String, Object> body) {
             var fields = new HashSet<String>(); response.fieldNames().forEachRemaining(fields::add);

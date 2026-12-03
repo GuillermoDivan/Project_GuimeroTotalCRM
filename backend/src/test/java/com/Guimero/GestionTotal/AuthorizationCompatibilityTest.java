@@ -55,7 +55,7 @@ class AuthorizationCompatibilityTest {
         var legacy = TestFixtures.user(RoleEnum.USER, true); legacy.setEmailVerified(null);
         var page = PageRequest.of(0, 10);
         when(repository.findByEnabledTrue(page)).thenReturn(new PageImpl<>(List.of(legacy), page, 1));
-        var service = new UserService(repository, null, null, Mappers.getMapper(UserMapper.class), null, auth, null, null, null);
+        var service = new UserService(repository, null, null, null, Mappers.getMapper(UserMapper.class), null, auth, null, null, null);
         var response = service.getAll(page);
         assertEquals(legacy.getId(), response.content().getFirst().id()); assertEquals(1, response.totalElements());
         assertNull(legacy.getEmailVerified()); assertTrue(legacy.getEnabled());

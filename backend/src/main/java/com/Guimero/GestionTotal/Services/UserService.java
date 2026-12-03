@@ -8,6 +8,7 @@ import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
 import com.Guimero.GestionTotal.Mappers.UserMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
+import com.Guimero.GestionTotal.Repositories.EmailVerificationTokenRepository;
 import com.Guimero.GestionTotal.Repositories.TaskRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
@@ -28,6 +29,7 @@ public class UserService implements IUserService {
     private final UserRepository userRepository;
     private final ClientRepository clientRepository;
     private final TaskRepository taskRepository;
+    private final EmailVerificationTokenRepository tokenRepository;
     private final UserMapper userMapper;
     private final PasswordEncoder passwordEncoder;
     private final AuthService authService;
@@ -131,6 +133,10 @@ public class UserService implements IUserService {
                 throw new BusinessConflictException(
                         "No se puede eliminar físicamente el usuario porque conserva clientes asociados");
             }
+            tokenRepository.findByUser(user).ifPresent(token -> {
+                tokenRepository.delete(token);
+                tokenRepository.flush();
+            });
             userRepository.delete(user);
             return;
         }

@@ -188,7 +188,7 @@ public class DiagnosticPrivacyTest {
         var repo = mock(UserRepository.class); var mapper = mock(UserMapper.class);
         var encoder = mock(PasswordEncoder.class);
         var verification = mock(EmailVerificationService.class); var limiter = mock(RateLimitService.class);
-        var service = new UserService(repo, mock(ClientRepository.class), mock(TaskRepository.class), mapper, encoder,
+        var service = new UserService(repo, mock(ClientRepository.class), mock(TaskRepository.class), mock(EmailVerificationTokenRepository.class), mapper, encoder,
                 mock(AuthService.class), verification, limiter, PrivacyCase.transactions());
         return new Users(repo, mapper, new PasswordEncoderHolder(encoder), verification, limiter, service);
     }
