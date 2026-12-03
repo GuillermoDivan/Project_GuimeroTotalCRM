@@ -208,7 +208,7 @@ async function executeLayer(layer, env, javaHome, source) {
     exe = wrapper().executable; args = mavenArgs(['validate', '-Pci-lint', '-Dmaven.test.skip=true', '-DskipTests']); cwd = path.join(root, 'backend');
   } else if (layer === 'node-controls') {
     const names = (await readdir(path.join(root, 'scripts'))).filter(n => /^[A-Za-z0-9-]+\.test\.mjs$/.test(n)).sort(); requireThat(names.length > 0);
-    args = ['--test', '--test-reporter=tap', ...names.map(n => path.join(root, 'scripts', n))];
+    args = ['--test', '--test-concurrency=1', '--test-reporter=tap', ...names.map(n => path.join(root, 'scripts', n))];
   } else if (layer === 'secret-scan') args = [path.join(root, 'scripts/secret-audit.mjs'), 'worktree'];
   else {
     cwd = path.join(root, 'frontend');

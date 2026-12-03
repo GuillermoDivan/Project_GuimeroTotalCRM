@@ -46,7 +46,8 @@ The adapter calls `scripts/qa.mjs` for backend/default, MySQL-IT, frontend unit,
 mock/H2 browser, privacy backend and the existing business API/browser commands.
 It does not reproduce their tests, supply arbitrary commands/flags or unhold their
 source phase. Node controls select all current `scripts/*.test.mjs`, with no
-omissions added for CI. Defaults still include the existing observability/refresh
+omissions added for CI. Test files run one at a time to limit resource contention;
+the adapter still rejects failures, cancellations and skips. Defaults still include the existing observability/refresh
 tests; this workflow does not repair or accept their failures.
 
 | Layer | Linux | Windows | Required gate |
@@ -151,7 +152,7 @@ sin borrar/adoptar reservas activas. Cancelación abrupta no certifica cleanup.
 
 La tabla anterior distingue requeridas y N/A por plataforma. DockerMySQL sóloLinux;
 no H2fallback ni skips exitosos enWindows. Se consumen los comandos actuales048/054/052
-y los testsNode completos, sin flags para levantar holds. Los holdsfrontend/browser/
+y los testsNode completos, con archivos ejecutados de a uno y sin flags para levantar holds. Los holdsfrontend/browser/
 MySQL-IT legacy siguen **BLOCKED y requeridos**; scannerLinux también permanece
 BLOCKED por falta de productor052 portable aprobado. El consumidor unitario de frontend
 comprueba ejecución, casos únicos, cobertura, build, privacidad y cierre, pero aún no
