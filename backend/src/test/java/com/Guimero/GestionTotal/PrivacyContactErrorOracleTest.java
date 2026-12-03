@@ -3,14 +3,35 @@ package com.Guimero.GestionTotal;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
-import java.lang.reflect.*;
-import java.nio.file.*;
-import java.sql.*;
-import java.util.*;
-import java.util.concurrent.*;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.Proxy;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Types;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.Test;
-import static com.Guimero.GestionTotal.PrivacyContactErrorOracle.*;
+import static com.Guimero.GestionTotal.PrivacyContactErrorOracle.Code;
+import static com.Guimero.GestionTotal.PrivacyContactErrorOracle.Data;
+import static com.Guimero.GestionTotal.PrivacyContactErrorOracle.FK_SQL;
+import static com.Guimero.GestionTotal.PrivacyContactErrorOracle.GRANTS_SQL;
+import static com.Guimero.GestionTotal.PrivacyContactErrorOracle.Phase;
+import static com.Guimero.GestionTotal.PrivacyContactErrorOracle.RENAME;
+import static com.Guimero.GestionTotal.PrivacyContactErrorOracle.RESTORE;
+import static com.Guimero.GestionTotal.PrivacyContactErrorOracle.TABLES_SQL;
 
 /** JDBC/metadata/SMTP/source ownership are explicit FAKE. No fixture bootstrap, driver, network, app or Docker. */
 class PrivacyContactErrorOracleTest {

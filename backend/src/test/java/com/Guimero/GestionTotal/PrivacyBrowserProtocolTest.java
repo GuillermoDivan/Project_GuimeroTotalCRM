@@ -6,11 +6,31 @@ import java.net.SocketTimeoutException;
 import java.net.URLEncoder;
 
 import org.junit.jupiter.api.Test;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
-import static com.Guimero.GestionTotal.PrivacyCanaries.*;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Capture;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Kind;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.PrivacyFlow;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.PrivacyPhase;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.PrivacyRegistration;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.privacyOperation;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.read;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.write;
 
 /** Pure protocol/registry controls. No application, SQL, browser, fixture admission or resource ownership claim. */
 class PrivacyBrowserProtocolTest {

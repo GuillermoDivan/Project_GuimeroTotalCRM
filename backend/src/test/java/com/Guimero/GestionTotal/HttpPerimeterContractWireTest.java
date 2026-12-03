@@ -1,10 +1,13 @@
 package com.Guimero.GestionTotal;
 
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
-import static com.Guimero.GestionTotal.PrivacyCase.*;
+import static com.Guimero.GestionTotal.PrivacyCase.require;
 
 /** Fixed native/replay comparisons, original data inspected in RAM only. No MVC multipart pre-parser at this seam. */
 public class HttpPerimeterContractWireTest {

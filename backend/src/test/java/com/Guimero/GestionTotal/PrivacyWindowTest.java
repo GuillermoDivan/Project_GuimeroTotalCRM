@@ -4,7 +4,8 @@ import org.slf4j.Logger;
 
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
-import static com.Guimero.GestionTotal.PrivacyCase.*;
+import static com.Guimero.GestionTotal.PrivacyCase.expect;
+import static com.Guimero.GestionTotal.PrivacyCase.require;
 
 /** Expected gate rejections, not application leaks accepted as clean. No registry reset. */
 class PrivacyWindowTest {

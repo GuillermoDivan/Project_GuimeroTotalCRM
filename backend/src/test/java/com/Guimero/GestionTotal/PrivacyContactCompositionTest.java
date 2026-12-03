@@ -8,14 +8,27 @@ import java.util.function.LongSupplier;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.mail.Message;
-import jakarta.mail.internet.*;
-import java.io.*;
+import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.internet.MimeMessage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
-import java.util.*;
-import java.util.concurrent.*;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import org.junit.jupiter.api.Test;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.fields;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.read;
 
 /** New CONTACT contracts only. Data/SQL/SMTP/activity are FAKE; no fixture bootstrap, JDBC, Docker or browser. */
 class PrivacyContactCompositionTest {

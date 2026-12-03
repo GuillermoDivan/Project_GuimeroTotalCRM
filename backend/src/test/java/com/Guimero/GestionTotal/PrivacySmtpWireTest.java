@@ -8,7 +8,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.springframework.mail.MailException;
 import org.springframework.mail.SimpleMailMessage;
 import java.io.PrintStream;
@@ -24,8 +26,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
-import static com.Guimero.GestionTotal.PrivacyCase.*;
-import static com.Guimero.GestionTotal.PrivacyCanaries.*;
+import static com.Guimero.GestionTotal.PrivacyCase.expect;
+import static com.Guimero.GestionTotal.PrivacyCase.require;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Capture;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Kind;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State;
 
 /** Real loopback SMTP component, not HTTP+MySQL acceptance. One send attempt per wire case. */
 public class PrivacySmtpWireTest {

@@ -5,9 +5,13 @@ import java.io.IOException;
 
 import org.junit.jupiter.api.Test;
 import org.apache.catalina.startup.Tomcat;
-import java.nio.file.*;
-import java.util.*;
-import static com.Guimero.GestionTotal.PrivacyCase.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.List;
+import java.util.Map;
+import static com.Guimero.GestionTotal.PrivacyCase.expect;
+import static com.Guimero.GestionTotal.PrivacyCase.require;
 
 /** Narrow lifecycle/CSP regressions. Not a new product endpoint or a global TEMP cleaner. */
 public class HttpPerimeterLifecycleTest {

@@ -1,12 +1,25 @@
 package com.Guimero.GestionTotal;
 
-import com.Guimero.GestionTotal.Security.HttpPerimeter.*;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterFilter;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterHeaders;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterPaths;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterProperties;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.ReplayParserSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.servlet.*;
-import jakarta.servlet.http.*;
-import java.io.*;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.MultipartConfigElement;
+import jakarta.servlet.ReadListener;
+import jakarta.servlet.ServletInputStream;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.catalina.connector.Connector;
 import org.junit.jupiter.api.Test;
@@ -14,11 +27,13 @@ import org.springframework.boot.context.properties.bind.BindException;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
-import org.springframework.mock.web.*;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.web.filter.CorsFilter;
 
-import static com.Guimero.GestionTotal.PrivacyCase.*;
+import static com.Guimero.GestionTotal.PrivacyCase.expect;
+import static com.Guimero.GestionTotal.PrivacyCase.require;
 
 /** Closed synchronous Servlet component. Original bytes and responses remain in RAM. */
 public class HttpPerimeterAdmissionTest {

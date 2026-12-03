@@ -5,12 +5,24 @@ import java.nio.charset.StandardCharsets;
 import org.junit.platform.launcher.LauncherSessionListener;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.Socket;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.write;
 
 /** Real finite exchange/bridge/Oracle/registry; explicit FAKE clocks, streams, socket timeouts, SQL/SMTP data. */
 @Timeout(5)

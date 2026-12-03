@@ -2,10 +2,19 @@ package com.Guimero.GestionTotal;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.Socket;
-import java.util.*;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.readPublic;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.write;
 
 /** Explicit FAKE clocks/activity/socket-timeouts/Data. No listener, SQL, SMTP, browser or fixture ownership asserted. */
 @Timeout(3)

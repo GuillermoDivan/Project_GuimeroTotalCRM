@@ -5,8 +5,16 @@ import org.junit.platform.launcher.LauncherSessionListener;
 
 import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
-import java.util.*;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
 
 /** FAKE Data/clock, real finite dispatcher/registry/Oracle. No SQL/SMTP/Native ownership or PASS. */
 class PrivacyPublicAuthMailBridgeTest {

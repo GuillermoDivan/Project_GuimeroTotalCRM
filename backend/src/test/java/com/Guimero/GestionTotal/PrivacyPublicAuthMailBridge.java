@@ -8,9 +8,20 @@ import java.util.HexFormat;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import java.io.OutputStream;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.function.LongSupplier;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.PrivacyFlow;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.PrivacyPhase;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.PrivacyRegistration;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.privacyOperation;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.write;
 
 /** Finite private PUBLIC exchange, not a listener/selector or a privacy PASS. Caller retains reads/socket. */
 final class PrivacyPublicAuthMailBridge {

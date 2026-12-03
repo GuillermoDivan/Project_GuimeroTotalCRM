@@ -5,8 +5,20 @@ import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Security.JwtService;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.lang.reflect.Method;
-import java.time.*;
-import java.util.*;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import java.util.function.UnaryOperator;
 import org.junit.jupiter.api.Test;
 import org.junit.platform.engine.TestExecutionResult;
@@ -17,7 +29,8 @@ import org.junit.platform.launcher.TestExecutionListener;
 import org.junit.platform.launcher.TestIdentifier;
 import org.springframework.security.oauth2.jwt.JwtValidationException;
 
-import static com.Guimero.GestionTotal.PrivacySessionOracle.*;
+import static com.Guimero.GestionTotal.PrivacySessionOracle.ACCESS_TTL;
+import static com.Guimero.GestionTotal.PrivacySessionOracle.REFRESH_TTL;
 
 /** Oracle/retention are genuine; Data/HTTP/SQL/SMTP/claims/Clock adapters are explicit FAKE, no app or network. */
 class PrivacySessionOracleTest {

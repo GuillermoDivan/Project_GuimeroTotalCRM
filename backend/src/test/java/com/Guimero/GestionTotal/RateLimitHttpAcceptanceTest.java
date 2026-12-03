@@ -3,9 +3,18 @@ package com.Guimero.GestionTotal;
 import com.Guimero.GestionTotal.Dtos.Auth.LoginRequestDTO;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Entities.User;
-import com.Guimero.GestionTotal.Repositories.*;
+import com.Guimero.GestionTotal.Repositories.ClientRepository;
+import com.Guimero.GestionTotal.Repositories.CompanyRepository;
+import com.Guimero.GestionTotal.Repositories.ContactRepository;
+import com.Guimero.GestionTotal.Repositories.EmailVerificationTokenRepository;
+import com.Guimero.GestionTotal.Repositories.TaskRepository;
+import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.JwtService;
-import com.Guimero.GestionTotal.Security.RateLimiting.*;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitBucketStore;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitExceededException;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitRouteResolver;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService;
 import com.Guimero.GestionTotal.Services.AuthService;
 import com.Guimero.GestionTotal.Services.BusinessTransactions;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -44,10 +53,19 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /** Actual MVC/Security/JWT/services/persistence; H2 is explicit, never a MySQL substitute. */
 @SpringBootTest(properties = {

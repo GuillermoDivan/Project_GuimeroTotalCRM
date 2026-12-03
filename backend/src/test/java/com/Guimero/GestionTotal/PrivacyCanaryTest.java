@@ -5,16 +5,25 @@ import java.io.PrintStream;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.Base64;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.platform.launcher.LauncherSession;
 import org.junit.platform.launcher.LauncherSessionListener;
 import org.mockito.Mockito;
 import org.mockito.MockitoSession;
 import org.mockito.quality.Strictness;
-import static com.Guimero.GestionTotal.PrivacyCanaries.*;
-import static com.Guimero.GestionTotal.PrivacyCanaries.Sink.*;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Capture;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Kind;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink.STDERR;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink.STDOUT;
 
 /** Eight methods; internal positive controls must reject, not certify application privacy. */
 class PrivacyCanaryTest {

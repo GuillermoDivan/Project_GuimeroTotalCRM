@@ -14,8 +14,10 @@ import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import static com.Guimero.GestionTotal.PrivacyCanaries.State.*;
-import static org.junit.jupiter.api.Assertions.*;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State.CLEAN;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State.INCOMPLETE;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State.LEAK;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** CRM-054 only. Assertions/reporter never export raw captured data or exception messages. */
 class BusinessFixtureOutputTest {

@@ -2,7 +2,9 @@ package com.Guimero.GestionTotal;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.function.Executable;
 import org.mockito.Mockito;
 import org.mockito.MockitoSession;
@@ -16,7 +18,10 @@ import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 
-import static com.Guimero.GestionTotal.PrivacyCanaries.*;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Capture;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Kind;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State;
 
 /** Per-case original diagnostics, strict mocks and restoration, all within the outer JUnit boundary. */
 public final class PrivacyCase implements AutoCloseable {

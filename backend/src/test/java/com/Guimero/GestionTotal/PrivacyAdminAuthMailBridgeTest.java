@@ -3,10 +3,20 @@ package com.Guimero.GestionTotal;
 import java.lang.reflect.Method;
 import org.junit.platform.launcher.LauncherSessionListener;
 
-import java.io.*;
-import java.util.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
 
 /** Real bridge/Oracle/registration/registry, explicit inherited Data/SQL/SMTP fakes. No fixture/network bootstrap. */
 class PrivacyAdminAuthMailBridgeTest {

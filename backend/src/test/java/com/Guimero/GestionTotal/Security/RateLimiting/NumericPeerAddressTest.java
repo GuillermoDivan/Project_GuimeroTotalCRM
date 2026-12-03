@@ -3,8 +3,11 @@ package com.Guimero.GestionTotal.Security.RateLimiting;
 import java.net.InetAddress;
 import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.never;
 
 class NumericPeerAddressTest {
     @Test void literalsNeverUseDnsEvenForHexOnlyNamesOrMalformedNumericInputs() {

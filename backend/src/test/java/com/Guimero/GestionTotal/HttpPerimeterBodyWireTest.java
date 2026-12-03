@@ -2,12 +2,18 @@ package com.Guimero.GestionTotal;
 
 import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterHeaders;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
-import static com.Guimero.GestionTotal.PrivacyCase.*;
-import static org.mockito.Mockito.*;
+import static com.Guimero.GestionTotal.PrivacyCase.require;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 /** Four methods, two fixed serial selectors. Every request/response is synthetic, bounded and inspected only in RAM. */
 public class HttpPerimeterBodyWireTest {
