@@ -9,14 +9,13 @@ import com.Guimero.GestionTotal.Repositories.ContactRepository;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService;
 import com.Guimero.GestionTotal.Services.Interfaces.IContactService;
 import jakarta.persistence.EntityNotFoundException;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.mail.MailException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.mail.MailException;
 import org.springframework.stereotype.Service;
-
-import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor

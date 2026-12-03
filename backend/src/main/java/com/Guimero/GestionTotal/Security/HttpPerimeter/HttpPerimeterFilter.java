@@ -1,20 +1,25 @@
 package com.Guimero.GestionTotal.Security.HttpPerimeter;
 
-import org.springframework.security.web.firewall.FirewalledRequest;
-
 import com.Guimero.GestionTotal.Exceptions.ApiErrorResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.servlet.*;
-import jakarta.servlet.http.*;
-import org.springframework.security.web.util.OnCommittedResponseWrapper;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.Filter;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import org.springframework.security.web.firewall.FirewalledRequest;
 import org.springframework.security.web.firewall.HttpFirewall;
 import org.springframework.security.web.firewall.HttpStatusRequestRejectedHandler;
 import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.security.web.firewall.StrictHttpFirewall;
+import org.springframework.security.web.util.OnCommittedResponseWrapper;
 import org.springframework.web.filter.CorsFilter;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.Map;
 
 /** One Servlet barrier, before FormContentFilter. No identity/limiter/DAO dependency. */
 public final class HttpPerimeterFilter implements Filter {

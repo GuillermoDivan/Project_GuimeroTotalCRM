@@ -2,9 +2,7 @@ package com.Guimero.GestionTotal;
 
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
-import com.Guimero.GestionTotal.SecurityConfig;
 import com.Guimero.GestionTotal.Security.JwtService;
-import io.jsonwebtoken.Jwts;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -14,9 +12,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 import java.time.Instant;
-import java.util.Map;
 import java.util.Optional;
-import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.when;

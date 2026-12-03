@@ -10,13 +10,12 @@ import com.Guimero.GestionTotal.Repositories.ClientRepository;
 import com.Guimero.GestionTotal.Repositories.CompanyRepository;
 import com.Guimero.GestionTotal.Services.Interfaces.ICompanyService;
 import jakarta.persistence.EntityNotFoundException;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
-import org.springframework.stereotype.Service;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
+import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor

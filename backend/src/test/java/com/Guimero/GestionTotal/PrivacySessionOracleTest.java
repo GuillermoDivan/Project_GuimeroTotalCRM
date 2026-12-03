@@ -13,7 +13,6 @@ import org.springframework.security.oauth2.jwt.JwtValidationException;
 import com.Guimero.GestionTotal.Security.JwtService;
 import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
-import com.fasterxml.jackson.databind.JsonNode;
 import java.time.*;
 import java.util.*;
 import java.util.function.UnaryOperator;

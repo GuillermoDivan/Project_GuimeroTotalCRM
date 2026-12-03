@@ -1,13 +1,15 @@
 package com.Guimero.GestionTotal.Security.HttpPerimeter;
 
-import org.apache.catalina.connector.Response;
-
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.security.web.header.HeaderWriter;
-import org.springframework.security.web.header.writers.*;
-import org.springframework.security.web.header.writers.frameoptions.XFrameOptionsHeaderWriter;
 import java.util.List;
+import org.apache.catalina.connector.Response;
+import org.springframework.security.web.header.HeaderWriter;
+import org.springframework.security.web.header.writers.CacheControlHeadersWriter;
+import org.springframework.security.web.header.writers.HstsHeaderWriter;
+import org.springframework.security.web.header.writers.XContentTypeOptionsHeaderWriter;
+import org.springframework.security.web.header.writers.XXssProtectionHeaderWriter;
+import org.springframework.security.web.header.writers.frameoptions.XFrameOptionsHeaderWriter;
 
 /** Public framework defaults, also usable before the Security chain is reached. */
 public final class HttpPerimeterHeaders implements HeaderWriter {

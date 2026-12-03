@@ -3,11 +3,11 @@ package com.Guimero.GestionTotal.Security.HttpPerimeter;
 import jakarta.servlet.MultipartConfigElement;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import org.apache.catalina.connector.Connector;
 import org.apache.catalina.connector.Request;
 import org.apache.catalina.connector.Response;
 import org.apache.catalina.valves.ValveBase;
-import java.io.IOException;
 
 /** Snapshots the actual connector and target servlet settings, not another policy allowlist. */
 public record ReplayParserSettings(int maxParameters, int maxPostSize, int maxParts, int maxPartHeaderSize,

@@ -2,9 +2,8 @@ package com.Guimero.GestionTotal.Services.Interfaces;
 import com.Guimero.GestionTotal.Dtos.Contact.ContactResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Contact.CreateContactDTO;
 import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
-import org.springframework.data.domain.Pageable;
-
 import java.util.UUID;
+import org.springframework.data.domain.Pageable;
 public interface IContactService {
 
     ContactResponseDTO create(CreateContactDTO dto);

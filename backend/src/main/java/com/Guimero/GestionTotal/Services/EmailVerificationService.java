@@ -1,29 +1,27 @@
 package com.Guimero.GestionTotal.Services;
 
-import java.time.Clock;
-import org.springframework.beans.factory.annotation.Autowired;
-
 import com.Guimero.GestionTotal.Entities.EmailVerificationToken;
 import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Exceptions.EmailVerificationException;
 import com.Guimero.GestionTotal.Repositories.EmailVerificationTokenRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Base64;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.mail.MailException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.security.SecureRandom;
-import java.time.Instant;
-import java.util.Base64;
 
 @Service
 @RequiredArgsConstructor(onConstructor_ = @Autowired)

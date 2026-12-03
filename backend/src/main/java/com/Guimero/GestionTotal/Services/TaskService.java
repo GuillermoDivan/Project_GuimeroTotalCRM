@@ -1,9 +1,9 @@
 package com.Guimero.GestionTotal.Services;
 
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Task.CreateTaskDTO;
 import com.Guimero.GestionTotal.Dtos.Task.TaskResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Task.UpdateTaskDTO;
-import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Entities.Client;
 import com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum;
 import com.Guimero.GestionTotal.Entities.Task;
@@ -13,18 +13,16 @@ import com.Guimero.GestionTotal.Mappers.TaskMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
 import com.Guimero.GestionTotal.Repositories.TaskRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
-import com.Guimero.GestionTotal.Services.AuthService;
 import com.Guimero.GestionTotal.Services.Interfaces.ITaskService;
 import jakarta.persistence.EntityNotFoundException;
-import lombok.RequiredArgsConstructor;
-import org.springframework.security.access.prepost.PreAuthorize;
-import org.springframework.data.domain.Page;
-import org.springframework.data.domain.Pageable;
-import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
-
 import java.time.LocalDate;
 import java.util.UUID;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor

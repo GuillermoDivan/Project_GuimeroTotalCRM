@@ -1,12 +1,11 @@
 package com.Guimero.GestionTotal.Services.Interfaces;
 
+import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Task.CreateTaskDTO;
 import com.Guimero.GestionTotal.Dtos.Task.TaskResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Task.UpdateTaskDTO;
-import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
-import org.springframework.data.domain.Pageable;
-
 import java.util.UUID;
+import org.springframework.data.domain.Pageable;
 
 public interface ITaskService {
 

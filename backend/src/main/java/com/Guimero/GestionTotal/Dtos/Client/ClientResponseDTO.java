@@ -1,7 +1,6 @@
 package com.Guimero.GestionTotal.Dtos.Client;
 
 import com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum;
-
 import java.time.LocalDateTime;
 import java.util.Date;
 import java.util.UUID;

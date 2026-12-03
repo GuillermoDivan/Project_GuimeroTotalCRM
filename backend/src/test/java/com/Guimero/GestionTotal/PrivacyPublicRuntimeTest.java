@@ -5,7 +5,6 @@ import org.junit.jupiter.api.Timeout;
 import java.io.*;
 import java.net.Socket;
 import java.util.*;
-import com.fasterxml.jackson.databind.JsonNode;
 import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
 
 /** Explicit FAKE clocks/activity/socket-timeouts/Data. No listener, SQL, SMTP, browser or fixture ownership asserted. */

@@ -4,7 +4,6 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;

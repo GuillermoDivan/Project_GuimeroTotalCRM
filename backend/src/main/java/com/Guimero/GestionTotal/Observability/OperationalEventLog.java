@@ -2,7 +2,9 @@ package com.Guimero.GestionTotal.Observability;
 
 import java.nio.file.Path;
 import java.time.Clock;
-import java.util.concurrent.*;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 import org.slf4j.LoggerFactory;
 
 /** Fixed-schema sink. No forwarding of logger events, exceptions, MDC maps or user strings. */
