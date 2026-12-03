@@ -1,12 +1,15 @@
 package com.Guimero.GestionTotal;
 
+import java.io.InputStream;
 import java.lang.reflect.Method;
-import org.junit.platform.launcher.LauncherSessionListener;
-
-import java.io.*;
 import java.lang.reflect.Modifier;
-import java.util.*;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.platform.launcher.LauncherSessionListener;
 
 /** Pure contract/denial/projection controls. Never invokes PF04, Main, real owner setup, broker, or application effects. */
 class PrivacyAdminNativeContractTest {

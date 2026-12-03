@@ -1,12 +1,14 @@
 package com.Guimero.GestionTotal;
 
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.stream.IntStream;
-
 import org.springframework.core.env.ConfigurableEnvironment;
-import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.Environment;
-import java.sql.*;
-import java.util.*;
+import org.springframework.core.env.MapPropertySource;
 
 /** Pure admission checks shared by the real fixture and offline tests. Never discovers/adopts resources. */
 final class PrivacyRuntimePolicy {

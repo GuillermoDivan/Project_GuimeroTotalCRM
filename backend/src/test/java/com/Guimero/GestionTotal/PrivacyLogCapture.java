@@ -1,10 +1,9 @@
 package com.Guimero.GestionTotal;
 
-import static org.slf4j.Logger.ROOT_LOGGER_NAME;
-
-import java.util.function.BiConsumer;
-import java.util.function.Consumer;
-import org.slf4j.MDC;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Capture;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Result;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -15,10 +14,19 @@ import ch.qos.logback.core.Appender;
 import ch.qos.logback.core.AppenderBase;
 import ch.qos.logback.core.ConsoleAppender;
 import ch.qos.logback.core.filter.Filter;
-import org.slf4j.LoggerFactory;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
-import static com.Guimero.GestionTotal.PrivacyCanaries.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Set;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+
+import static org.slf4j.Logger.ROOT_LOGGER_NAME;
 
 /** Serial test-only destination isolation. Original events are frozen, never persisted. */
 public final class PrivacyLogCapture implements AutoCloseable {

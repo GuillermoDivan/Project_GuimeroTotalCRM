@@ -15,29 +15,28 @@ import java.nio.file.Path;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.apache.catalina.connector.Connector;
 import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcBuilderCustomizer;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.Ordered;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
-import org.springframework.test.web.servlet.setup.ConfigurableMockMvcBuilder;
-import org.testcontainers.DockerClientFactory;
-import org.testcontainers.containers.wait.strategy.Wait;
-import org.testcontainers.shaded.com.github.dockerjava.core.DefaultDockerClientConfig;
-
-import org.springframework.context.ConfigurableApplicationContext;
-import org.springframework.core.env.MapPropertySource;
+import org.springframework.test.context.ContextConfigurationAttributes;
 import org.springframework.test.context.ContextCustomizer;
 import org.springframework.test.context.ContextCustomizerFactory;
-import org.springframework.test.context.ContextConfigurationAttributes;
 import org.springframework.test.context.MergedContextConfiguration;
+import org.springframework.test.web.servlet.setup.ConfigurableMockMvcBuilder;
+import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.MySQLContainer;
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.shaded.com.github.dockerjava.core.DefaultDockerClientConfig;
 
 /** Test-only boundary: runs before bean instantiation (and therefore before DataSource/JPA). */
 public final class QaBoundary implements ContextCustomizerFactory {

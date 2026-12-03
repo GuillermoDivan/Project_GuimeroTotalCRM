@@ -1,7 +1,14 @@
 package com.Guimero.GestionTotal;
 
+import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Entities.User;
+import com.Guimero.GestionTotal.Security.JwtService;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import java.lang.reflect.Method;
+import java.time.*;
+import java.util.*;
+import java.util.function.UnaryOperator;
+import org.junit.jupiter.api.Test;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.MethodSource;
 import org.junit.platform.launcher.LauncherSession;
@@ -10,13 +17,6 @@ import org.junit.platform.launcher.TestExecutionListener;
 import org.junit.platform.launcher.TestIdentifier;
 import org.springframework.security.oauth2.jwt.JwtValidationException;
 
-import com.Guimero.GestionTotal.Security.JwtService;
-import com.Guimero.GestionTotal.Entities.User;
-import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
-import java.time.*;
-import java.util.*;
-import java.util.function.UnaryOperator;
-import org.junit.jupiter.api.Test;
 import static com.Guimero.GestionTotal.PrivacySessionOracle.*;
 
 /** Oracle/retention are genuine; Data/HTTP/SQL/SMTP/claims/Clock adapters are explicit FAKE, no app or network. */

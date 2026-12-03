@@ -1,15 +1,15 @@
 package com.Guimero.GestionTotal;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-
 import com.Guimero.GestionTotal.Security.JwtService;
 import com.fasterxml.jackson.databind.JsonNode;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.*;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtValidationException;
+
 import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
 
 /** Prepared SESSION oracle only. No dispatcher, selector, socket, UI observation, ownership or privacy verdict. */

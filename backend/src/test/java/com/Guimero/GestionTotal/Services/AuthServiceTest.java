@@ -1,35 +1,33 @@
 package com.Guimero.GestionTotal.Services;
 
-import java.time.Clock;
-import java.util.List;
-import java.util.concurrent.atomic.AtomicReference;
-import org.junit.jupiter.api.BeforeEach;
-
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Auth.LoginRequestDTO;
 import com.Guimero.GestionTotal.Dtos.Auth.RefreshTokenRequestDTO;
-import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.JwtService;
 import com.Guimero.GestionTotal.TestFixtures;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Date;
+import java.util.List;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
-import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
-
-import java.time.Instant;
-import java.util.Date;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;

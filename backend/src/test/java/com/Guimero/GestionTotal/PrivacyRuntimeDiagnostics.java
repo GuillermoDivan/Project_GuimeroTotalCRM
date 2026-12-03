@@ -1,14 +1,16 @@
 package com.Guimero.GestionTotal;
 
-import java.util.regex.Pattern;
-
-import java.io.PrintStream;
+import com.github.dockerjava.api.exception.BadRequestException;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.net.SocketException;
 import java.sql.SQLException;
-import java.util.*;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Objects;
 import java.util.concurrent.TimeoutException;
-import com.github.dockerjava.api.exception.BadRequestException;
+import java.util.regex.Pattern;
 import org.testcontainers.containers.ContainerLaunchException;
 
 /** Diagnostic projection only. Never retains a Throwable/message, performs I/O, or authorizes success. */

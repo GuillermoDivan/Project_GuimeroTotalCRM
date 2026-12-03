@@ -1,15 +1,22 @@
 package com.Guimero.GestionTotal;
 
-import java.lang.reflect.Method;
-import java.lang.reflect.RecordComponent;
-import java.nio.charset.StandardCharsets;
-import org.junit.platform.launcher.LauncherSessionListener;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.lang.reflect.Method;
+import java.lang.reflect.RecordComponent;
 import java.math.BigInteger;
-import java.util.*;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.platform.launcher.LauncherSessionListener;
+
 import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
 
 /** Pure DATA with FAKE caller identities/clocks; never admits an application/source owner or creates resources. */

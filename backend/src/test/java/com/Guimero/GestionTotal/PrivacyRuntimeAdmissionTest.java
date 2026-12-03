@@ -1,15 +1,15 @@
 package com.Guimero.GestionTotal;
 
-import org.slf4j.LoggerFactory;
-
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
-import org.springframework.boot.context.properties.bind.Bindable;
-import org.springframework.boot.context.properties.bind.Binder;
-import org.junit.jupiter.api.*;
-import org.springframework.mock.env.MockEnvironment;
 import java.sql.*;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.*;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.mock.env.MockEnvironment;
+
 import static com.Guimero.GestionTotal.PrivacyCase.*;
 import static org.mockito.Mockito.*;
 

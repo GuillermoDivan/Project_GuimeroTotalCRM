@@ -1,19 +1,35 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.security.SecureRandom;
-import java.util.function.LongSupplier;
-
-import org.junit.jupiter.api.Test;
-import java.io.*;
-import java.net.*;
-import java.net.http.*;
 import java.time.Duration;
-import java.util.*;
-import java.util.concurrent.*;
-import com.fasterxml.jackson.databind.JsonNode;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+import org.junit.jupiter.api.Test;
+
 import static com.Guimero.GestionTotal.BusinessAcceptanceFixture.check;
 
 /** PF00 is backend+broker readiness with a SAME-JVM Java TCP peer, not Node/Chromium/E2-B. */

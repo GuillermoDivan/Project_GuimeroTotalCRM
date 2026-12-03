@@ -1,12 +1,5 @@
 package com.Guimero.GestionTotal.Controllers;
 
-import org.junit.jupiter.api.Assertions;
-import org.mockito.ArgumentCaptor;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
-import org.springframework.data.domain.PageRequest;
-import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
-
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Client.ClientResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Company.CompanyResponseDTO;
@@ -18,7 +11,6 @@ import com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum;
 import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
 import com.Guimero.GestionTotal.Exceptions.TaskValidationException;
 import com.Guimero.GestionTotal.PaginationConfig;
-import jakarta.persistence.EntityNotFoundException;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.DatabaseUserDetailsService;
 import com.Guimero.GestionTotal.Security.JwtService;
@@ -29,20 +21,26 @@ import com.Guimero.GestionTotal.Services.Interfaces.ICompanyService;
 import com.Guimero.GestionTotal.Services.Interfaces.IContactService;
 import com.Guimero.GestionTotal.Services.Interfaces.ITaskService;
 import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
-import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
-import org.springframework.context.annotation.Import;
-import org.springframework.security.oauth2.jwt.JwtDecoder;
-import org.springframework.security.authentication.BadCredentialsException;
-import org.springframework.data.domain.Pageable;
-import org.springframework.security.test.context.support.WithMockUser;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.beans.factory.annotation.Autowired;
-
+import jakarta.persistence.EntityNotFoundException;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.test.context.support.WithMockUser;
+import org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;

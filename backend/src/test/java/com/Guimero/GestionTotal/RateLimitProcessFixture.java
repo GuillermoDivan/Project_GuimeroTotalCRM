@@ -1,13 +1,12 @@
 package com.Guimero.GestionTotal;
 
-import java.time.LocalDateTime;
-import org.springframework.jdbc.core.JdbcTemplate;
-
-import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
+import java.time.LocalDateTime;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 /** Test-only JVM entrypoint. Every datasource/server option is supplied by the owning test. */

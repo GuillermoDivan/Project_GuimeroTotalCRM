@@ -1,10 +1,18 @@
 package com.Guimero.GestionTotal;
 
-import java.io.*;
-import java.net.*;
-import java.util.*;
 import com.fasterxml.jackson.databind.JsonNode;
+import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+
 import static com.Guimero.GestionTotal.BusinessAcceptanceFixture.check;
 
 /** BF01 is fixture orchestration, not six fabricated Java UI tests. Actual B1-B6 run in Node/Chromium. */

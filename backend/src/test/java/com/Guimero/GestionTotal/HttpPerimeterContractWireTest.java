@@ -3,6 +3,7 @@ package com.Guimero.GestionTotal;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import org.junit.jupiter.api.Test;
+
 import static com.Guimero.GestionTotal.PrivacyCase.*;
 
 /** Fixed native/replay comparisons, original data inspected in RAM only. No MVC multipart pre-parser at this seam. */

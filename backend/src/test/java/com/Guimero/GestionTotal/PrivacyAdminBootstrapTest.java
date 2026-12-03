@@ -1,14 +1,21 @@
 package com.Guimero.GestionTotal;
 
-import java.lang.reflect.Method;
-import java.lang.reflect.RecordComponent;
-import org.junit.platform.launcher.LauncherSessionListener;
-
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.lang.reflect.Method;
+import java.lang.reflect.RecordComponent;
 import java.math.BigInteger;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.platform.launcher.LauncherSessionListener;
+
 import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
 
 /** Pure typed data/clock controls. No fixture/session/admission, sockets, browser, SQL/SMTP or clock mutation. */

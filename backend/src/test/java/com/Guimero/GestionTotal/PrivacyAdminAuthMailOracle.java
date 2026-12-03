@@ -1,11 +1,18 @@
 package com.Guimero.GestionTotal;
 
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
-
 import java.time.Duration;
-import java.util.*;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /** Private, finite ADMIN SQL6/SMTP2 oracle. Not IPC, fixture admission, or a privacy acceptance result. */
 final class PrivacyAdminAuthMailOracle {

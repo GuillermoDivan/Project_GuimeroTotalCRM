@@ -1,21 +1,21 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
 import org.junit.jupiter.api.function.Executable;
+import org.mockito.Mockito;
+import org.mockito.MockitoSession;
+import org.mockito.quality.Strictness;
 import org.slf4j.MDC;
 import org.springframework.security.core.context.SecurityContext;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.AbstractPlatformTransactionManager;
 import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.web.context.request.RequestAttributes;
-
-import com.fasterxml.jackson.databind.ObjectMapper;
-import org.mockito.Mockito;
-import org.mockito.MockitoSession;
-import org.mockito.quality.Strictness;
-import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.context.request.RequestContextHolder;
-import java.nio.charset.StandardCharsets;
-import java.util.*;
+
 import static com.Guimero.GestionTotal.PrivacyCanaries.*;
 
 /** Per-case original diagnostics, strict mocks and restoration, all within the outer JUnit boundary. */

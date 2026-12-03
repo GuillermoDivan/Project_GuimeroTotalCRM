@@ -1,20 +1,20 @@
 package com.Guimero.GestionTotal.Security.RateLimiting;
 
-import java.nio.charset.StandardCharsets;
-
-import com.Guimero.GestionTotal.PrivacyCase;
 import com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler;
+import com.Guimero.GestionTotal.PrivacyCase;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.*;
 import org.springframework.mock.web.*;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
-import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
-import static org.mockito.Mockito.*;
-import static org.mockito.ArgumentMatchers.*;
+
 import static com.Guimero.GestionTotal.PrivacyCase.*;
+import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.*;
 
 public class RateLimitPrivacyTest {
     private PrivacyCase c;

@@ -1,15 +1,14 @@
 package com.Guimero.GestionTotal.Security;
 
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
-import com.Guimero.GestionTotal.TestFixtures;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
+import com.Guimero.GestionTotal.TestFixtures;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
-
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.when;

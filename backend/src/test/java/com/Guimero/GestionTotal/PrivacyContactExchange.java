@@ -1,6 +1,7 @@
 package com.Guimero.GestionTotal;
 
-import java.io.*;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.Socket;
 import java.util.function.LongSupplier;
 

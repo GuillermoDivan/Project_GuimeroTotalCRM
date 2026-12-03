@@ -1,9 +1,10 @@
 package com.Guimero.GestionTotal;
 
 import com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler;
+import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
-import java.sql.SQLException;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 class BusinessIntegrityErrorTest {

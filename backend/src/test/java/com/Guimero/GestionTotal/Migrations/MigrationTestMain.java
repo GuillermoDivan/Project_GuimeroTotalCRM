@@ -1,18 +1,17 @@
 package com.Guimero.GestionTotal.Migrations;
 
-import com.zaxxer.hikari.HikariDataSource;
-import java.util.concurrent.TimeUnit;
-import javax.xml.stream.XMLOutputFactory;
-
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.platform.launcher.core.*;
-import org.junit.platform.launcher.*;
+import com.zaxxer.hikari.HikariDataSource;
+import java.nio.file.*;
+import java.time.Duration;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import javax.xml.stream.XMLOutputFactory;
 import org.junit.platform.engine.*;
 import org.junit.platform.engine.discovery.DiscoverySelectors;
-import java.nio.file.*;
-import java.util.*;
-import java.util.concurrent.atomic.AtomicReference;
-import java.time.Duration;
+import org.junit.platform.launcher.*;
+import org.junit.platform.launcher.core.*;
 
 /** Direct JVM entry: no Maven fork during DB effects, fixed selector and own cooperative cancellation. */
 public final class MigrationTestMain {

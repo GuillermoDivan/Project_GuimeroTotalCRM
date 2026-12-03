@@ -1,9 +1,10 @@
 package com.Guimero.GestionTotal;
 
+import java.util.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.cors.CorsConfiguration;
-import java.util.*;
+
 import static com.Guimero.GestionTotal.PrivacyCase.require;
 
 /** Pure bean characterization; no Spring refresh, sockets, DB, SMTP or real HTTP. */

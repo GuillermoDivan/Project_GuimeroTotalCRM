@@ -1,13 +1,14 @@
 package com.Guimero.GestionTotal;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import java.io.IOException;
-
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
 import java.io.InputStream;
-import java.util.*;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Pure closed inventory/gate for CRM-054. Neither a fixture capability nor an executable suite.
  * Business methods must still be implemented and discovered by a controlled launcher.

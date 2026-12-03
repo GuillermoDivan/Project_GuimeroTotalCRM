@@ -1,18 +1,26 @@
 package com.Guimero.GestionTotal;
 
-import jakarta.mail.Address;
-import jakarta.mail.Session;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.mail.Address;
 import jakarta.mail.Message;
+import jakarta.mail.Session;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
-import java.util.*;
-import java.util.concurrent.*;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /** CONTACT-only SQL6/MIME/AUX oracle. Prepared source adapter, not a selector, resource factory or Root verdict. */
 final class PrivacyContactOracle {

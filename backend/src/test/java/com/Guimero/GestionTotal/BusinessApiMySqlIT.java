@@ -1,12 +1,19 @@
 package com.Guimero.GestionTotal;
 
-import java.time.Duration;
-import java.time.LocalDateTime;
-
 import com.fasterxml.jackson.databind.JsonNode;
+import java.time.Duration;
 import java.time.LocalDate;
-import java.util.*;
+import java.time.LocalDateTime;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+
 import static com.Guimero.GestionTotal.BusinessAcceptanceFixture.check;
 
 /** Real HTTP -> migrated MySQL. Independent fixture/buckets per closed method. No SpringExtension. */

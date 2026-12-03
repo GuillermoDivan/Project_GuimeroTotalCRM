@@ -1,23 +1,23 @@
 package com.Guimero.GestionTotal;
 
-import org.springframework.boot.context.properties.bind.BindException;
-import org.springframework.boot.context.properties.bind.Bindable;
-import org.springframework.boot.context.properties.bind.Binder;
-import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
-import org.springframework.security.web.firewall.RequestRejectedException;
-
 import com.Guimero.GestionTotal.Security.HttpPerimeter.*;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.*;
 import jakarta.servlet.http.*;
-import org.apache.catalina.connector.Connector;
-import org.junit.jupiter.api.Test;
-import org.springframework.mock.web.*;
-import org.springframework.web.filter.CorsFilter;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.apache.catalina.connector.Connector;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.bind.BindException;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
+import org.springframework.mock.web.*;
+import org.springframework.security.web.firewall.RequestRejectedException;
+import org.springframework.web.filter.CorsFilter;
+
 import static com.Guimero.GestionTotal.PrivacyCase.*;
 
 /** Closed synchronous Servlet component. Original bytes and responses remain in RAM. */

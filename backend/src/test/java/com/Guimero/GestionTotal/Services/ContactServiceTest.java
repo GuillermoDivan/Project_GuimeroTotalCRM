@@ -1,7 +1,5 @@
 package com.Guimero.GestionTotal.Services;
 
-import org.mockito.Spy;
-
 import com.Guimero.GestionTotal.Dtos.Contact.ContactResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Contact.CreateContactDTO;
 import com.Guimero.GestionTotal.Entities.Contact;
@@ -9,17 +7,17 @@ import com.Guimero.GestionTotal.Mappers.ContactMapper;
 import com.Guimero.GestionTotal.Repositories.ContactRepository;
 import com.Guimero.GestionTotal.TestFixtures;
 import jakarta.persistence.EntityNotFoundException;
+import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.mail.MailException;
-
-import java.util.List;
-import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
