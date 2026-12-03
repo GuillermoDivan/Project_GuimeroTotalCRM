@@ -29,7 +29,7 @@ final class BusinessApiContract {
             new Selection("BA11", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "companyUniquenessValidationAndDisabledWritesPreserveRows"),
             new Selection("BA12", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "clientUniquenessOptionalAndMissingDisabledRelationsAreReal"),
             new Selection("BA13", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "taskValidationMissingDisabledRelationsAndDeleteRemainConsistent"),
-            new Selection("BA14", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "userDeletesPreserveActiveHiddenAndConfirmationRelations"),
+            new Selection("BA14", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "userDeletesPreserveActiveAndHiddenRelationsAndRemoveConfirmation"),
             new Selection("BA15", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "pageCapsSearchAndResponsibleFilterUseFreshRows"),
             new Selection("CA01", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "concurrentEmailUniquenessPreservesSingleAccountAndToken"),
             new Selection("CA02", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "concurrentCuitUniquenessPreservesSingleCompany"),
