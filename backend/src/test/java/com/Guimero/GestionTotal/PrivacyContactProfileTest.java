@@ -1,6 +1,7 @@
 package com.Guimero.GestionTotal;
 
-import java.util.*;
+import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 /** Pure selector/BOOT/summary only. No Main, fixture factory, listener, SQL, SMTP or app execution. */

@@ -1,12 +1,24 @@
 package com.Guimero.GestionTotal.Security.RateLimiting;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.ServletException;
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
-import java.util.ArrayList;
-import java.util.concurrent.*;
-import static org.junit.jupiter.api.Assertions.*;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class RateLimitFilterTest {
     private final RateLimitProperties properties = new RateLimitProperties();
@@ -44,10 +56,10 @@ class RateLimitFilterTest {
     }
 
     @Test void downstreamExceptionsAreNotSwallowedAndPermitsAreReturned() {
-        for (Exception failure : new Exception[]{new java.io.IOException("io"), new jakarta.servlet.ServletException("servlet"), new IllegalStateException("business")}) {
+        for (Exception failure : new Exception[]{new IOException("io"), new ServletException("servlet"), new IllegalStateException("business")}) {
             assertThrows(failure.getClass(), () -> filter.doFilter(request(), new MockHttpServletResponse(), (req, res) -> {
-                if (failure instanceof java.io.IOException e) throw e;
-                if (failure instanceof jakarta.servlet.ServletException e) throw e;
+                if (failure instanceof IOException e) throw e;
+                if (failure instanceof ServletException e) throw e;
                 throw (RuntimeException) failure;
             }));
             assertEquals(0, service.activeRequests());
@@ -83,8 +95,8 @@ class RateLimitFilterTest {
         properties.getPolicies().get("auth-login-ip").setCapacity(1);
         var unrelated = request();
         unrelated.setRemoteAddr("203.0.113.1");
-        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(
-                new org.springframework.web.context.request.ServletRequestAttributes(unrelated));
+        RequestContextHolder.setRequestAttributes(
+                new ServletRequestAttributes(unrelated));
         try {
             for (String peer : new String[]{"192.0.2.1", "192.0.2.2"}) {
                 var request = request();
@@ -97,7 +109,7 @@ class RateLimitFilterTest {
                 filter.doFilter(request, repeated, (req, res) -> fail("Same peer is exhausted"));
                 assertEquals(429, repeated.getStatus());
             }
-        } finally { org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes(); }
+        } finally { RequestContextHolder.resetRequestAttributes(); }
     }
 
     private MockHttpServletRequest request() { return new MockHttpServletRequest("POST", "/api/auth/login"); }

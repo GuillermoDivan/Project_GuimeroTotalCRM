@@ -64,7 +64,9 @@ describe('authInterceptor', () => {
   });
 
   it('does not add authentication to public POST requests or requests without a token', () => {
-    const next = vi.fn((request: HttpRequest<unknown>) => of(new HttpResponse({ body: request.url })));
+    const next = vi.fn((request: HttpRequest<unknown>) =>
+      of(new HttpResponse({ body: request.url }))
+    );
     const publicRequest = new HttpRequest('POST', 'http://localhost:8080/api/contact-message', {});
     TestBed.runInInjectionContext(() => authInterceptor(publicRequest, next)).subscribe();
     expect(next).toHaveBeenCalledWith(publicRequest);
@@ -100,14 +102,18 @@ describe('authInterceptor', () => {
     const error = new HttpErrorResponse({ status: 401, url: noRefresh.url });
     const noRefreshNext = vi.fn(() => throwError(() => error));
     auth.logoutAndRedirect = vi.fn();
-    TestBed.runInInjectionContext(() => authInterceptor(noRefresh, noRefreshNext)).subscribe({ error: () => undefined });
+    TestBed.runInInjectionContext(() => authInterceptor(noRefresh, noRefreshNext)).subscribe({
+      error: () => undefined,
+    });
     expect(auth.logoutAndRedirect).toHaveBeenCalled();
 
     localStorage.setItem('crm_refresh_token', 'bad-refresh');
     const failedRefresh = new HttpRequest('GET', 'http://localhost:8080/api/tasks');
     auth.logoutAndRedirect = vi.fn();
     const failedNext = vi.fn(() => throwError(() => new HttpErrorResponse({ status: 401 })));
-    TestBed.runInInjectionContext(() => authInterceptor(failedRefresh, failedNext)).subscribe({ error: () => undefined });
+    TestBed.runInInjectionContext(() => authInterceptor(failedRefresh, failedNext)).subscribe({
+      error: () => undefined,
+    });
     const refresh = http.expectOne('http://localhost:8080/api/auth/refresh');
     refresh.flush('invalid', { status: 401, statusText: 'Unauthorized' });
     expect(auth.logoutAndRedirect).toHaveBeenCalled();
@@ -119,7 +125,9 @@ describe('authInterceptor', () => {
     const apiError = new HttpErrorResponse({ status: 500, url: request.url });
     const next = vi.fn(() => throwError(() => apiError));
     let received: unknown;
-    TestBed.runInInjectionContext(() => authInterceptor(request, next)).subscribe({ error: (error) => received = error });
+    TestBed.runInInjectionContext(() => authInterceptor(request, next)).subscribe({
+      error: (error) => (received = error),
+    });
     expect(received).toBe(apiError);
   });
 });

@@ -1,18 +1,29 @@
 package com.Guimero.GestionTotal;
 
+import java.io.PrintStream;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.Base64;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
 import java.util.function.Function;
-import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.platform.launcher.LauncherSession;
 import org.junit.platform.launcher.LauncherSessionListener;
 import org.mockito.Mockito;
 import org.mockito.MockitoSession;
 import org.mockito.quality.Strictness;
-import static com.Guimero.GestionTotal.PrivacyCanaries.*;
-import static com.Guimero.GestionTotal.PrivacyCanaries.Sink.*;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Capture;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Kind;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink.STDERR;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink.STDOUT;
 
 /** Eight methods; internal positive controls must reject, not certify application privacy. */
 class PrivacyCanaryTest {
@@ -114,7 +125,7 @@ class PrivacyCanaryTest {
             var previous = System.out;
             try {
                 restoration.installSystemStreams(); System.out.print("restore-control");
-                System.setOut(new java.io.PrintStream(restoration.stream(STDOUT), true, StandardCharsets.UTF_8));
+                System.setOut(new PrintStream(restoration.stream(STDOUT), true, StandardCharsets.UTF_8));
             } finally { restoration.close(); }
             require(System.out == previous && restoration.evaluate(registry).state() == State.INCOMPLETE);
         } finally { capture.close(); FailureControl.value = null; }

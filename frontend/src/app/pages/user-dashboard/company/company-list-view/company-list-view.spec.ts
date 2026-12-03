@@ -16,8 +16,12 @@ describe('CompanyListView', () => {
     fixture = TestBed.createComponent(CompanyListView);
     component = fixture.componentInstance;
     fixture.detectChanges();
-    await new Promise(resolve => setTimeout(resolve, 120));
-    TestBed.inject(HttpTestingController).match(() => true).forEach(request => request.flush({ content: [], totalElements: 0, totalPages: 0, number: 0, size: 10 }));
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    TestBed.inject(HttpTestingController)
+      .match(() => true)
+      .forEach((request) =>
+        request.flush({ content: [], totalElements: 0, totalPages: 0, number: 0, size: 10 })
+      );
     await fixture.whenStable();
   });
 

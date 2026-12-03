@@ -1,6 +1,7 @@
 package com.Guimero.GestionTotal;
 
 import org.junit.jupiter.api.Test;
+
 import static com.Guimero.GestionTotal.BusinessAcceptanceFixture.check;
 
 /** Native fixture controls, not BA business acceptance and not included in default Surefire. */

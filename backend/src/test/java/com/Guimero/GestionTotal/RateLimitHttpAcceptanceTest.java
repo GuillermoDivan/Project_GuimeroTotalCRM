@@ -1,39 +1,71 @@
 package com.Guimero.GestionTotal;
 
-import com.Guimero.GestionTotal.Entities.User;
-import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
-import com.Guimero.GestionTotal.Repositories.*;
-import com.Guimero.GestionTotal.Security.JwtService;
-import com.Guimero.GestionTotal.Security.RateLimiting.*;
-import com.Guimero.GestionTotal.Services.BusinessTransactions;
-import com.Guimero.GestionTotal.Services.AuthService;
 import com.Guimero.GestionTotal.Dtos.Auth.LoginRequestDTO;
+import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Entities.User;
+import com.Guimero.GestionTotal.Repositories.ClientRepository;
+import com.Guimero.GestionTotal.Repositories.CompanyRepository;
+import com.Guimero.GestionTotal.Repositories.ContactRepository;
+import com.Guimero.GestionTotal.Repositories.EmailVerificationTokenRepository;
+import com.Guimero.GestionTotal.Repositories.TaskRepository;
+import com.Guimero.GestionTotal.Repositories.UserRepository;
+import com.Guimero.GestionTotal.Security.JwtService;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitBucketStore;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitExceededException;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitRouteResolver;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService;
+import com.Guimero.GestionTotal.Services.AuthService;
+import com.Guimero.GestionTotal.Services.BusinessTransactions;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.MeterRegistry;
-import org.junit.jupiter.api.BeforeEach;
-import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
-import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.MvcResult;
-import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
-import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.mail.SimpleMailMessage;
-import org.springframework.test.util.ReflectionTestUtils;
+import java.io.ByteArrayOutputStream;
+import java.io.PrintStream;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.env.Environment;
+import org.springframework.data.domain.Pageable;
+import org.springframework.http.HttpMethod;
+import org.springframework.mail.MailException;
+import org.springframework.mail.MailSendException;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
+import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
 /** Actual MVC/Security/JWT/services/persistence; H2 is explicit, never a MySQL substitute. */
 @SpringBootTest(properties = {
@@ -51,7 +83,7 @@ class RateLimitHttpAcceptanceTest {
     @Autowired RateLimitProperties properties;
     @Autowired MeterRegistry meters;
     @Autowired AuthService auth;
-    @Autowired org.springframework.core.env.Environment environment;
+    @Autowired Environment environment;
     @Autowired com.Guimero.GestionTotal.Services.EmailVerificationService verification;
     @MockitoSpyBean UserRepository users;
     @MockitoSpyBean ClientRepository clients;
@@ -128,7 +160,7 @@ class RateLimitHttpAcceptanceTest {
         }
         String validRefresh = auth.login(new LoginRequestDTO(admin.getEmail(), password)).refresh();
         verification.createAndSend(admin);
-        var verificationMessage = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
+        var verificationMessage = ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mail).send(verificationMessage.capture());
         String validConfirmation = verificationMessage.getValue().getText().split("token=", 2)[1].split("\\s", 2)[0];
         for (String[] route : new String[][]{{"auth/refresh", "auth-refresh-token"}, {"auth/logout", "auth-logout-token"}, {"auth/verify-email", "auth-verify-token"}}) {
@@ -149,7 +181,7 @@ class RateLimitHttpAcceptanceTest {
         properties.getPolicies().get("auth-register-email").setCapacity(1);
         assertEquals(201, request("POST", "/api/auth/register", registration(decomposed), null).getStatus());
         assertEquals(decomposed, users.findByEmail(decomposed).orElseThrow().getEmail());
-        var messages = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
+        var messages = ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mail).send(messages.capture());
         assertEquals(decomposed, messages.getValue().getTo()[0]);
         clearWork();
@@ -218,12 +250,12 @@ class RateLimitHttpAcceptanceTest {
             assertEquals(0, limiter.activeRequests());
         } finally { properties.setMaxBuckets(10000); }
         double before = meters.find("crm.rate.limit.store.latency").timers().stream()
-                .mapToDouble(timer -> timer.totalTime(java.util.concurrent.TimeUnit.MILLISECONDS)).sum();
+                .mapToDouble(timer -> timer.totalTime(TimeUnit.MILLISECONDS)).sum();
         doAnswer(call -> { Thread.sleep(5); return call.callRealMethod(); }).when(store).consume(anyString(), anyString());
         try { assertEquals(200, request("POST", "/api/auth/login", registration(admin.getEmail()), null).getStatus()); }
         finally { doCallRealMethod().when(store).consume(anyString(), anyString()); }
         double after = meters.find("crm.rate.limit.store.latency").timers().stream()
-                .mapToDouble(timer -> timer.totalTime(java.util.concurrent.TimeUnit.MILLISECONDS)).sum();
+                .mapToDouble(timer -> timer.totalTime(TimeUnit.MILLISECONDS)).sum();
         assertTrue(after - before >= 5);
         properties.getPolicies().get("contact-email").setCapacity(1);
         limiter.checkEmail("contact-email", "capacity@example.test"); clearWork();
@@ -235,16 +267,16 @@ class RateLimitHttpAcceptanceTest {
     @Test void commonLoggingDoesNotExposeSecuritySmtpBodiesOrExceptionsAndInternalTransportRetryChargesOnce() throws Exception {
         assertEquals("INFO", environment.getProperty("logging.level.org.springframework.security"));
         assertEquals("false", environment.getProperty("spring.mail.properties.mail.debug"));
-        var root = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        var root = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
         var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         logs.start(); root.addAppender(logs);
-        var debug = new java.io.ByteArrayOutputStream();
+        var debug = new ByteArrayOutputStream();
         String email = "privacy" + UUID.randomUUID().toString().substring(0, 8) + "@example.test";
         try (var smtp = new LoopbackSmtpFixture(true)) {
-            var sender = smtp.sender(Boolean.parseBoolean(environment.getProperty("spring.mail.properties.mail.debug")), new java.io.PrintStream(debug));
+            var sender = smtp.sender(Boolean.parseBoolean(environment.getProperty("spring.mail.properties.mail.debug")), new PrintStream(debug));
             doAnswer(call -> {
                 SimpleMailMessage message = call.getArgument(0);
-                try { sender.send(message); } catch (org.springframework.mail.MailException transientFixtureFailure) { sender.send(message); }
+                try { sender.send(message); } catch (MailException transientFixtureFailure) { sender.send(message); }
                 return null;
             }).when(mail).send(any(SimpleMailMessage.class));
             double emailBefore = decisions("contact-email", "allow");
@@ -258,16 +290,16 @@ class RateLimitHttpAcceptanceTest {
             assertEquals(pairBefore + 1, decisions("contact-pair", "allow"));
             assertEquals(0, debug.size()); // Actual JavaMail session/wire, not a mock of logging.
             String privateFailure = email + " " + password + " " + access + " private-fixture-body-token";
-            doThrow(new org.springframework.mail.MailSendException(privateFailure)).when(mail).send(any(SimpleMailMessage.class));
+            doThrow(new MailSendException(privateFailure)).when(mail).send(any(SimpleMailMessage.class));
             assertEquals(201, request("POST", "/api/auth/register", registration(email), null).getStatus());
             assertEquals(201, request("POST", "/api/contact-message", contact(email), null).getStatus());
             assertEquals(200, request("POST", "/api/auth/login", registration(admin.getEmail()), null).getStatus());
             assertEquals(401, request("GET", "/api/users", null, "private-invalid-token").getStatus());
-            doThrow(new IllegalStateException(privateFailure)).when(companies).findAll(any(org.springframework.data.domain.Pageable.class));
+            doThrow(new IllegalStateException(privateFailure)).when(companies).findAll(any(Pageable.class));
             assertEquals(500, request("GET", "/api/companies", null, access).getStatus());
             String captured = logs.list.stream().map(event -> event.getFormattedMessage() +
                     (event.getThrowableProxy() == null ? "" : ch.qos.logback.classic.spi.ThrowableProxyUtil.asString(event.getThrowableProxy())))
-                    .collect(java.util.stream.Collectors.joining("\n"));
+                    .collect(Collectors.joining("\n"));
             for (String value : new String[]{email, password, access, "private-invalid-token", "private-fixture-body-token"}) {
                 assertFalse(captured.contains(value), "Private synthetic fixture value appeared in logs");
             }
@@ -293,7 +325,7 @@ class RateLimitHttpAcceptanceTest {
     }
     void clearWork() { clearInvocations(users, clients, companies, tasks, contacts, confirmations, passwords, jwt, transactions, mail); }
     MockHttpServletResponse request(String method, String path, Object body, String token) throws Exception {
-        var request = org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request(org.springframework.http.HttpMethod.valueOf(method), path);
+        var request = MockMvcRequestBuilders.request(HttpMethod.valueOf(method), path);
         if (token != null) request.header("Authorization", "Bearer " + token);
         if (body != null) request.contentType("application/json").characterEncoding("UTF-8").content(json.writeValueAsString(body));
         return mvc.perform(request).andReturn().getResponse();
@@ -309,6 +341,6 @@ class RateLimitHttpAcceptanceTest {
     }
     Map<String, Object> registration(String email) { return Map.of("name", "Fixture", "lastname", "Tester", "username", "qa" + UUID.randomUUID().toString().substring(0, 8), "email", email, "password", password); }
     Map<String, Object> contact(String email) { return Map.of("name", "Fixture", "email", email, "subject", "Synthetic subject", "message", "private-fixture-body-token"); }
-    private static final java.util.concurrent.atomic.AtomicInteger COMPANY_SEQUENCE = new java.util.concurrent.atomic.AtomicInteger(10000000);
+    private static final AtomicInteger COMPANY_SEQUENCE = new AtomicInteger(10000000);
     Map<String, Object> company() { int number = COMPANY_SEQUENCE.incrementAndGet(); return Map.of("name", "Fixture", "cuit", "20-" + number + "-3", "email", "company" + number + "@example.test", "phone", "123456"); }
 }

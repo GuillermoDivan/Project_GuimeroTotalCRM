@@ -1,7 +1,13 @@
 package com.Guimero.GestionTotal;
 
 import java.io.InputStream;
-import java.util.*;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 /** Pure controls only. No Main boot, Native PF05, socket/backend, private state mutation or ownership from DATA. */

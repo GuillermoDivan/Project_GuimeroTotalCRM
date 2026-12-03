@@ -12,6 +12,7 @@ import { businessApiEntries, validateBusinessManifest, parseBusinessManifest, re
 import { options, main, businessControlJavaMethods, preservePureJavaReports } from './qa.mjs';
 import { root,OriginalOutputCapture } from './qa-runtime.mjs';
 import { requireRunnerPhase } from './qa-process-ownership.mjs';
+import * as businessRuntime from './qa-business-runtime.mjs';
 import { businessNativeSelections, summaryShape, __createPrivacySetupParent, __privacyBuildInfrastructureEligible, __reconcilePrivacyBuildInfrastructure, __privacyBuildResult,
   runPrivacyBrowserPublicAuthMail, __privacyPublicNodeObserved, __privacyPublicSequenceCandidate, __privacyPublicSequenceEligible, __reconcilePrivacyPublicSequence, __privacyPublicResult,
   __finalizePrivacyPublicEvidence, runPrivacyBrowserAdminAuthMail, __privacyAdminNodeObserved, __privacyAdminSequenceCandidate,
@@ -103,6 +104,23 @@ test('business command accepts only existing JDK location, never free runtime ov
     assert.throws(() => options(['business-api', flag, 'anything']));
   assert.equal(options(['business-browser']).command,'business-browser');
 });
+test('first business batch is closed, disjoint from remainder and identified separately', () => {
+  assert.equal(options(['business-api-first', '--java-home', 'existing jdk']).command, 'business-api-first');
+  for (const flag of ['--selector', '--skip', '--docker-api']) assert.throws(() => options(['business-api-first', flag, 'anything']));
+  assert.equal(typeof businessRuntime.businessBatchPlan, 'function');
+  const first = businessRuntime.businessBatchPlan('FIRST');
+  const remainder = businessRuntime.businessBatchPlan('REMAINDER');
+  const full = businessRuntime.businessBatchPlan('FULL');
+  assert.equal(first.selection, 'FIRST');
+  assert.equal(remainder.selection, 'REMAINDER');
+  assert.equal(full.selection, 'FULL');
+  assert.deepEqual(first.selectors, ['business-api', 'business-session-api', 'business-confirmation-api', 'business-contact-users-api']);
+  const ids = plan => plan.selectors.flatMap(selector => businessNativeSelections[selector].ids);
+  assert.deepEqual(ids(first), businessApiEntries.slice(0, 10).map(entry => entry.id));
+  assert.deepEqual(new Set([...ids(first), ...ids(remainder)]), new Set(ids(full)));
+  assert.equal(ids(first).length + ids(remainder).length, ids(full).length);
+  assert.throws(() => businessRuntime.businessBatchPlan('ALL'));
+});
 test('unbound runtime rejects: no metadata flag is a capability', () => {
   assert.throws(() => requireBusinessApiRuntime(), { code: 'BUSINESS_RUNTIME_NOT_READY' });
   assert.throws(() => requireBusinessApiRuntime({ ready: true, admitted: true }), { code: 'BUSINESS_RUNTIME_NOT_READY' });
@@ -128,7 +146,7 @@ test('unbound business command cannot reserve, spawn or silently pass as an unkn
   const lock = await reservation();
   const savedJavaHome = process.env.JAVA_HOME;
   delete process.env.JAVA_HOME;
-  try { for(const command of ['business-api','business-api-rest','business-browser'])await assert.rejects(main([command]), { code: 'BUSINESS_RUNTIME_NOT_READY' }); }
+  try { for(const command of ['business-api','business-api-first','business-api-rest','business-browser'])await assert.rejects(main([command]), { code: 'BUSINESS_RUNTIME_NOT_READY' }); }
   finally { if (savedJavaHome !== undefined) process.env.JAVA_HOME = savedJavaHome; }
   assert.deepEqual(await inventory(), before);
   assert.equal(await reservation(), lock);
@@ -1726,11 +1744,16 @@ test('QA290 first original OUTPUT site and finite capture metadata stay frozen d
     try{if(mode==='getter')Object.defineProperty(o,'outputFailure',{get:bomb,configurable:true});else o.outputFailure=mode==='proxy'?new Proxy({}, {get:bomb,ownKeys:bomb,getPrototypeOf:bomb}):Object.freeze({site:'NOTICE',capture:null});const v=__observePrivacyBrowserUserSessionAttempt(f.work);assert.equal(v.kind,'SESSION_SOURCE_ATTEMPT_UNKNOWN');assert.equal(v.jvmObserverCode,null);assert.equal(v.jvmOutputFailure,null);assert.equal(reads,0);}finally{Object.defineProperty(o,'outputFailure',descriptor);}assert.equal(__observePrivacyBrowserUserSessionAttempt(f.work).jvmOutputFailure,null);f.finish(sessionJavaSummary(),{noSummary:true});await f.cleanup();assert.equal(reads,0);}
   const contact=await sessionCallsiteFixture({contact:true,sourceWire:true});await contact.boot();await contact.peer();const r=contact.context.state.originalContext.record;contact.jvm.stdout.emit('data',Buffer.from(`CRM_QA_BUSINESS_CAPTURE run=${r.run} operation=${r.operation} resource=${r.jvmResource} sink=LOGBACK state=LEAK kinds=1 sqlErrors=1\n`));const view=__observePrivacyBrowserContactAttempt(contact.work);assert.equal(view.jvmObserverCode,'OUTPUT');assert.equal(view.jvmOutputFailure.site,'CAPTURE_RECORD');assert.equal(view.rootAcceptance,false);await contact.finishNode();contact.finishJvm({noSummary:true});await contact.work.catch(()=>{});
 });
+const expectedSourceRejectionFacts = overrides => ({
+  invalid:false,closing:false,finite:null,notBackwards:null,beforeDeadline:null,exited:null,streamClosed:null,
+  disposed:null,verified:null,admitted:null,cancelObserved:null,parentFailed:null,parentTimedOut:null,
+  parentCancelled:null,contextInvalid:null,contextClosing:null,contextBound:null,environmentBound:null,...overrides,
+});
 test('QA298 original accepted negative CONTACT terminal statuses and Node code survive Source closure without granting proof or reading corrupt originals',async()=>{
   const blank=await sessionContextFixture(),empty=blank.run(()=> 'FAKE_NO_TERMINALS');assert.equal(__observePrivacyBrowserUserSessionAttempt(empty).terminalDiagnostics,null);await empty;
   const nodeEnd={...contactNodeData().summary,code:'CONTACT_DOM',result:'INCOMPLETE',sequenceObserved:false,contactSequenceObserved:false,captureComplete:false,originalsVerified:false,counts:null};
   const fixture=async(observed=403)=>{const java=contactJavaSummary();Object.assign(java,{expectedStatus:200,observedStatus:observed,failed:1,complete:false,contactSequenceObserved:false});java.cases.PF06='FAIL';java.privacyContact={...java.privacyContact,contactSequenceObserved:false,helperHttp:3};return sessionCallsiteFixture({contact:true,sourceWire:true,noSource:true,nodeEnd,javaSummary:java});};
-  for(const observed of [403,500,200]){const f=await fixture(observed);await f.boot();await f.peer();assert.equal(__observePrivacyBrowserContactAttempt(f.work).terminalDiagnostics,null);f.finishJvm();await parentTurn();const before=__observePrivacyBrowserContactAttempt(f.work);assert.deepEqual(before.terminalDiagnostics,{java:{expectedStatus:200,observedStatus:observed},node:null});await f.finishNode();await f.work;const v=__observePrivacyBrowserContactAttempt(f.work);diagnosticAttempt(v);assert.equal(v.kind,'CONTACT_SOURCE_ATTEMPT');assert.equal(v.apiState,'FULFILLED');assert.deepEqual(v.terminalDiagnostics,{java:{expectedStatus:200,observedStatus:observed},node:{code:'CONTACT_DOM',counts:null,closed:true,appJoined:true,browserJoined:true,channelJoined:true}});assert.ok(Object.isFrozen(v.terminalDiagnostics)&&Object.isFrozen(v.terminalDiagnostics.java)&&Object.isFrozen(v.terminalDiagnostics.node));const saved=JSON.stringify(v.terminalDiagnostics),creates=[f.state.nodeCreates,f.state.jvmCreates];assert.equal(JSON.stringify(__observePrivacyBrowserContactAttempt(f.work).terminalDiagnostics),saved);assert.deepEqual([f.state.nodeCreates,f.state.jvmCreates],creates);assert.equal(v.causalDiagnosis,'UNKNOWN');assert.equal(v.cleanup.r10,'UNKNOWN');}
+  for(const observed of [403,500,200]){const f=await fixture(observed);await f.boot();await f.peer();assert.equal(__observePrivacyBrowserContactAttempt(f.work).terminalDiagnostics,null);f.finishJvm();await parentTurn();const before=__observePrivacyBrowserContactAttempt(f.work);assert.deepEqual(before.terminalDiagnostics,{java:{expectedStatus:200,observedStatus:observed},node:null});await f.finishNode();await f.work;const v=__observePrivacyBrowserContactAttempt(f.work);diagnosticAttempt(v);assert.equal(v.kind,'CONTACT_SOURCE_ATTEMPT');assert.equal(v.apiState,'FULFILLED');assert.deepEqual(v.terminalDiagnostics,{java:{expectedStatus:200,observedStatus:observed},node:{code:'CONTACT_DOM',counts:null,closed:true,appJoined:true,browserJoined:true,channelJoined:true},sourceRejection:{component:'RootCurrent',guard:'record-state',key:null,returned:null,side:null,phase:null,facts:expectedSourceRejectionFacts({cancelObserved:false,parentFailed:true}),matches:null}});assert.ok(Object.isFrozen(v.terminalDiagnostics)&&Object.isFrozen(v.terminalDiagnostics.java)&&Object.isFrozen(v.terminalDiagnostics.node)&&Object.isFrozen(v.terminalDiagnostics.sourceRejection)&&Object.isFrozen(v.terminalDiagnostics.sourceRejection.facts));const saved=JSON.stringify(v.terminalDiagnostics),creates=[f.state.nodeCreates,f.state.jvmCreates];assert.equal(JSON.stringify(__observePrivacyBrowserContactAttempt(f.work).terminalDiagnostics),saved);assert.deepEqual([f.state.nodeCreates,f.state.jvmCreates],creates);assert.equal(v.causalDiagnosis,'UNKNOWN');assert.equal(v.cleanup.r10,'UNKNOWN');}
   for(const mode of ['java-getter','java-proxy','java-foreign','node-getter','node-proxy']){const f=await fixture();await f.boot();await f.peer();f.finishJvm();await f.finishNode();await f.work;const r=f.context.state.originalContext.record;let reads=0;const bomb=()=>{reads++;throw new Error('PRIVATE_SOURCE');},object=mode.startsWith('java')?r.jvmObserver:r,key=mode.startsWith('java')?'summary':'nodeOutcomeOriginal',original=Object.getOwnPropertyDescriptor(object,key);
     try{if(mode.endsWith('getter'))Object.defineProperty(object,key,{get:bomb,configurable:true});else object[key]=mode.endsWith('proxy')?new Proxy({}, {get:bomb,ownKeys:bomb,getPrototypeOf:bomb}):Object.freeze({...original.value,observedStatus:500});const v=__observePrivacyBrowserContactAttempt(f.work);assert.equal(v.kind,'CONTACT_SOURCE_ATTEMPT_UNKNOWN');assert.equal(v.terminalDiagnostics,null);assert.equal(reads,0);}finally{Object.defineProperty(object,key,original);}assert.equal(__observePrivacyBrowserContactAttempt(f.work).terminalDiagnostics,null);assert.equal(reads,0);}
 });
@@ -1832,7 +1855,10 @@ test('QA316 original Docker return rejection retains its local stage flags and s
     if(mode==='forged-context'){c.record={};restore=()=>{delete c.record;};}
     const v=__observePrivacyBrowserContactAttempt(x.work);assert.equal(v.kind,'CONTACT_SOURCE_ATTEMPT_UNKNOWN');assert.equal(v.terminalDiagnostics,null);assert.equal(reads,0);restore();assert.equal(__observePrivacyBrowserContactAttempt(x.work).terminalDiagnostics,null);assert.equal(reads,0);
   }
-  const cli=await fixture('cli');assert.equal(__observePrivacyBrowserContactAttempt(cli.work).terminalDiagnostics,null);
+  const cli=await fixture('cli'),cliView=__observePrivacyBrowserContactAttempt(cli.work),cliCounts={...cli.counts};
+  assert.deepEqual(cliView.terminalDiagnostics,{java:null,node:null,sourceRejection:{component:'ContextValidation',guard:'operation',key:'docker',returned:false,side:null,phase:null,facts:expectedSourceRejectionFacts({}),matches:null}});
+  assert.equal(cliView.terminalDiagnostics.dockerFailure??null,null);assert.ok(Object.isFrozen(cliView.terminalDiagnostics.sourceRejection)&&Object.isFrozen(cliView.terminalDiagnostics.sourceRejection.facts));
+  assert.deepEqual(__observePrivacyBrowserContactAttempt(cli.work).terminalDiagnostics,cliView.terminalDiagnostics);assert.deepEqual(cli.counts,cliCounts);assert.equal(cli.reads,0);
   const positive=await sessionContextFixture({contact:true});const w=positive.run(async scope=>{const before=positive.state.originalContext.operations.filter(v=>v.key==='docker').length;await scope.check();await scope.check();assert.equal(positive.state.originalContext.operations.filter(v=>v.key==='docker').length,before+2);});await w;assert.equal(__observePrivacyBrowserContactAttempt(w).terminalDiagnostics,null);
   const clock=await qa301TerminalFixture();clock.f.state.now=clock.context.state.originalContext.record.monotonicEnd;clock.f.state.epoch=clock.context.state.originalContext.record.deadlineEpoch;clock.finishJvm();await clock.finishNode();await clock.work;assert.equal(__observePrivacyBrowserContactAttempt(clock.work).terminalDiagnostics?.dockerFailure??null,null);
   const terminalView=await sessionCallsiteFixture({contact:true,sourceWire:true,context:{retainCompilerCapture:true},sourceAt:'docker',drift:'docker'});await terminalView.boot();await terminalView.peer();await terminalView.finishNode();terminalView.finishJvm();const result=await terminalView.work;assert.equal(result.reportState,'UNPUBLISHED');assert.equal(__observePrivacyBrowserContactAttempt(terminalView.work).terminalDiagnostics.dockerFailure.stage,'SHAPE');

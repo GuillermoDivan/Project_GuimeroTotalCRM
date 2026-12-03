@@ -6,8 +6,8 @@ import com.Guimero.GestionTotal.Dtos.Client.UpdateClientDTO;
 import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
 import com.Guimero.GestionTotal.Entities.Client;
 import com.Guimero.GestionTotal.Entities.Company;
-import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Entities.Enum.ClientStatusEnum;
+import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
 import com.Guimero.GestionTotal.Mappers.ClientMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
@@ -16,6 +16,10 @@ import com.Guimero.GestionTotal.Repositories.TaskRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.TestFixtures;
 import jakarta.persistence.EntityNotFoundException;
+import java.util.Date;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -24,12 +28,15 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 
-import java.util.List;
-import java.util.Optional;
-import java.util.UUID;
-
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class ClientServiceTest {
@@ -47,9 +54,9 @@ class ClientServiceTest {
     private final Client client = TestFixtures.client(user, company, true);
     private final UUID id = client.getId();
     private final CreateClientDTO createDto = new CreateClientDTO("Juan", "Perez", "juan@example.com", "12345678",
-            new java.util.Date(), "1122334455", company.getId(), user.getId());
+            new Date(), "1122334455", company.getId(), user.getId());
     private final UpdateClientDTO updateDto = new UpdateClientDTO("Juan", "Perez", "juan2@example.com", "12345677",
-            new java.util.Date(), "1122334455", company.getId(), ClientStatusEnum.ACTIVE, true, user.getId());
+            new Date(), "1122334455", company.getId(), ClientStatusEnum.ACTIVE, true, user.getId());
 
     @Test
     void createResolvesEnabledRelations() {

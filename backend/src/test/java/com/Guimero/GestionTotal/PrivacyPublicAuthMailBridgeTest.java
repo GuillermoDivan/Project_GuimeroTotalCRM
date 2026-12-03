@@ -1,9 +1,20 @@
 package com.Guimero.GestionTotal;
 
+import java.lang.reflect.Method;
+import org.junit.platform.launcher.LauncherSessionListener;
+
 import org.junit.jupiter.api.Test;
 import java.io.ByteArrayOutputStream;
-import java.util.*;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
 
 /** FAKE Data/clock, real finite dispatcher/registry/Oracle. No SQL/SMTP/Native ownership or PASS. */
 class PrivacyPublicAuthMailBridgeTest {
@@ -420,12 +431,12 @@ class PrivacyPublicAuthMailBridgeTest {
         try {
             capture.installSystemStreams();need(args.length==0);
             var methods=Arrays.stream(PrivacyPublicAuthMailBridgeTest.class.getDeclaredMethods())
-                    .filter(method->method.isAnnotationPresent(Test.class)).sorted(Comparator.comparing(java.lang.reflect.Method::getName)).toList();
+                    .filter(method->method.isAnnotationPresent(Test.class)).sorted(Comparator.comparing(Method::getName)).toList();
             expected=methods.size();need(expected>=11);
             var selections=methods.stream().map(method->new PrivacyTestLauncher.Selection(method.getName(),
                     PrivacyPublicAuthMailBridgeTest.class.getName(),method.getName())).toList();
             var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,
-                    org.junit.platform.launcher.LauncherSessionListener.class,boolean.class,Map.class);
+                    LauncherSessionListener.class,boolean.class,Map.class);
             execute.setAccessible(true);outcome=(PrivacyTestLauncher.Outcome)execute.invoke(null,selections,null,false,new LinkedHashMap<String,String>());
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}
         finally{try{capture.close();safe=capture.safeForPublication();}catch(Throwable failure){safe=false;}}

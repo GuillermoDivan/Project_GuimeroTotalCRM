@@ -1,15 +1,34 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import jakarta.mail.Session;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.LongSupplier;
+
 import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.mail.Message;
-import jakarta.mail.internet.*;
-import java.io.*;
+import jakarta.mail.internet.InternetAddress;
+import jakarta.mail.internet.MimeMessage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
-import java.util.*;
-import java.util.concurrent.*;
+import java.util.Collections;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 import org.junit.jupiter.api.Test;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.fields;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.read;
 
 /** New CONTACT contracts only. Data/SQL/SMTP/activity are FAKE; no fixture bootstrap, JDBC, Docker or browser. */
 class PrivacyContactCompositionTest {
@@ -29,7 +48,7 @@ class PrivacyContactCompositionTest {
         void created(){graph.get("mensajes_contacto").put(ID.replace("-",""),List.of("2026-11-03 12:00:00.123456",ID.replace("-",""),CONTACT.get("company"),CONTACT.get("email"),CONTACT.get("name"),CONTACT.get("subject"),CONTACT.get("message")));}
         public void active(){if(!alive)throw new IllegalStateException();}public Map<String,Map<String,List<String>>> graph(){return graph;}public LoopbackSmtpFixture.Observation mail(){return mail;}
         public void consumeContactMail()throws Exception{
-            var m=new MimeMessage(jakarta.mail.Session.getInstance(new Properties()));m.setFrom(new InternetAddress(badFrom?"other@example.invalid":"fixture@example.invalid"));m.setRecipient(Message.RecipientType.TO,new InternetAddress("recipient@example.invalid"));m.setReplyTo(new InternetAddress[]{new InternetAddress(CONTACT.get("email"))});m.setSubject("Nuevo mensaje de contacto: "+CONTACT.get("subject"),"UTF-8");
+            var m=new MimeMessage(Session.getInstance(new Properties()));m.setFrom(new InternetAddress(badFrom?"other@example.invalid":"fixture@example.invalid"));m.setRecipient(Message.RecipientType.TO,new InternetAddress("recipient@example.invalid"));m.setReplyTo(new InternetAddress[]{new InternetAddress(CONTACT.get("email"))});m.setSubject("Nuevo mensaje de contacto: "+CONTACT.get("subject"),"UTF-8");
             String text="Se recibió un nuevo mensaje desde el formulario de contacto.\n\nNombre: "+CONTACT.get("name")+"\nEmail: "+CONTACT.get("email")+"\nEmpresa: "+CONTACT.get("company")+"\nAsunto: "+CONTACT.get("subject")+"\n\nMensaje:\n"+CONTACT.get("message")+"\n";m.setText(badText?text+"extra":text,"UTF-8");var out=new ByteArrayOutputStream();m.writeTo(out);var attempt=new LoopbackSmtpFixture.Attempt(LoopbackSmtpFixture.Status.ACCEPTED,out.toString(StandardCharsets.UTF_8));mail=new LoopbackSmtpFixture.Observation(2,attempt,attempt,0,false,false,false,false);
         }
         public PrivacyContactOracle.Row row(){return row;}
@@ -64,7 +83,7 @@ class PrivacyContactCompositionTest {
         final Fake f=new Fake();final PrivacyContactOracle oracle=new PrivacyContactOracle(f,CONTACT,V);
         final ByteArrayOutputStream out=new ByteArrayOutputStream();final PrivacyContactBridge bridge;
         OrderedBridge()throws Exception{this(()->1L,100_000_000_000L);}
-        OrderedBridge(java.util.function.LongSupplier clock,long deadline)throws Exception{
+        OrderedBridge(LongSupplier clock,long deadline)throws Exception{
             var b=binding();var own=new Binding((String)b.get("run"),(String)b.get("resource"),(String)b.get("operation"),(String)b.get("session"),(String)b.get("nonce"));
             var admin=Map.of("email","admin@example.invalid","password","original-admin-password");var user=Map.of("email","user@example.invalid","password","original-user-password");
             bridge=new PrivacyContactBridge(own,new PrivacyCanaries(),new PrivacyContactOracle.Bundle(oracle,CONTACT,admin,user,V,"http://127.0.0.1:45125"),f::active,clock,deadline);
@@ -125,9 +144,9 @@ class PrivacyContactCompositionTest {
         }
     }
     @Test void qa337ContactTwentyMinuteBudgetIsFixedBoundedAndSharedWhileSessionAndRestoreRemainStrict()throws Exception{
-        java.util.function.Consumer<Action> rejectSession=work->{boolean denied=false;try{work.run();}catch(IllegalStateException own){denied=own.getCause()==null&&"PRIVACY_SESSION_BOOTSTRAP_REJECTED".equals(own.getMessage());}catch(Exception unexpected){throw new AssertionError("CONTACT_COMPOSITION_MODEL_FAILED");}need(denied);};
+        Consumer<Action> rejectSession=work->{boolean denied=false;try{work.run();}catch(IllegalStateException own){denied=own.getCause()==null&&"PRIVACY_SESSION_BOOTSTRAP_REJECTED".equals(own.getMessage());}catch(Exception unexpected){throw new AssertionError("CONTACT_COMPOSITION_MODEL_FAILED");}need(denied);};
         var b=binding();String node="44444444-4444-4444-8444-444444444444";var ids=new BusinessFixtureOutput.Ids((String)b.get("run"),UUID.fromString((String)b.get("operation")),UUID.fromString((String)b.get("resource")));
-        com.fasterxml.jackson.databind.node.ObjectNode boot=JSON.valueToTree(Map.of("schema",1,"run",ids.run(),"operation",ids.operation().toString(),"nodeResource",node,"jvmResource",ids.resource().toString(),"caseId","CONTACT","stage","CONTACT","nonce","Q".repeat(43),"origin","http://127.0.0.1:45123","deadlineEpoch",2_200_000L));
+        ObjectNode boot=JSON.valueToTree(Map.of("schema",1,"run",ids.run(),"operation",ids.operation().toString(),"nodeResource",node,"jvmResource",ids.resource().toString(),"caseId","CONTACT","stage","CONTACT","nonce","Q".repeat(43),"origin","http://127.0.0.1:45123","deadlineEpoch",2_200_000L));
         long cap=PrivacyContactBootstrap.BUDGET_NANOS;need(cap==1_200_000_000_000L);
         need(PrivacyContactBootstrap.parse(boot,ids,node,1_000_000,0,0).deadlineNanos()==cap);
         var later=PrivacyContactBootstrap.parse(boot,ids,node,1_100_000,200_000_000_000L,0);need(later.deadlineEpoch()==2_200_000L&&later.deadlineNanos()==cap); // min(wall1100s, originalMono1000s), not new20min
@@ -137,7 +156,7 @@ class PrivacyContactCompositionTest {
         var over=boot.deepCopy();over.put("deadlineEpoch",2_200_001L);rejected(()->PrivacyContactBootstrap.parse(over,ids,node,1_000_000,0,0));
         for(long now:List.of(-1L,cap,cap+1))rejected(()->PrivacyContactBootstrap.parse(boot,ids,node,1_000_000,now,0));
         rejected(()->PrivacyContactBootstrap.parse(boot,ids,node,2_200_000,0,0));var foreign=boot.deepCopy();foreign.put("profile","CONTACT");rejected(()->PrivacyContactBootstrap.parse(foreign,ids,node,1_000_000,0,0));
-        var time=new java.util.concurrent.atomic.AtomicLong();var m=new OrderedBridge(time::get,cap);time.set(700_000_000_000L);
+        var time=new AtomicLong();var m=new OrderedBridge(time::get,cap);time.set(700_000_000_000L);
         m.ack(action(2,"created-exact"));m.ack(register(8,"ACCESS",A1));m.ack(register(9,"REFRESH",R1));m.ack(action(3,"admin-reads-unchanged"));m.ack(action(4,"arm-search-failure"));
         time.set(cap);rejected(()->m.bridge.dispatch(action(6,"user-denied-unchanged")));time.set(700_000_000_000L);rejected(()->m.bridge.dispatch(action(3,"admin-reads-unchanged")));
         m.f.alive=false;m.ack(action(5,"restore-and-assert-unchanged"));m.bridge.restoreAfterTransportFailure();need(m.f.restores==1);need(m.oracle.restoreAndAssertUnchanged()==m.oracle.restoreAndAssertUnchanged());

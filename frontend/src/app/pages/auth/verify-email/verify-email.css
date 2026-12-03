@@ -51,7 +51,17 @@
   font-size: 1.75rem;
 }
 
-.verify-success .verify-icon { color: var(--brand-green, #198754); }
-.verify-error .verify-icon { color: var(--brand-red, #dc3545); }
-.verify-card h1 { margin-bottom: 0.75rem; color: var(--text-primary); }
-.verify-card p { margin-bottom: 1.5rem; color: var(--text-muted); }
+.verify-success .verify-icon {
+  color: var(--brand-green, #198754);
+}
+.verify-error .verify-icon {
+  color: var(--brand-red, #dc3545);
+}
+.verify-card h1 {
+  margin-bottom: 0.75rem;
+  color: var(--text-primary);
+}
+.verify-card p {
+  margin-bottom: 1.5rem;
+  color: var(--text-muted);
+}

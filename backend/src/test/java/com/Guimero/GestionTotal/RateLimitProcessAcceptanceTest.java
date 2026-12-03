@@ -1,17 +1,30 @@
 package com.Guimero.GestionTotal;
 
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import java.io.*;
-import java.net.URI;
-import java.net.http.*;
-import java.time.Duration;
-import java.util.*;
-import java.util.concurrent.*;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RateLimitProcessAcceptanceTest {
     private final ObjectMapper json = new ObjectMapper();
@@ -91,17 +104,17 @@ class RateLimitProcessAcceptanceTest {
     }
     private String compiledDigest() throws Exception {
         try (var code = RateLimitProperties.class.getResourceAsStream("RateLimitProperties.class")) {
-            return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(code.readAllBytes()));
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(code.readAllBytes()));
         }
     }
     private static class Instance implements AutoCloseable {
         final Process process;
         final String base;
-        final java.nio.file.Path stopFile;
+        final Path stopFile;
         final QaJavaArguments argumentFile;
         Instance(String... overrides) throws Exception {
             QaBoundary.require21();
-            var executable = java.nio.file.Path.of(System.getProperty("java.home"), "bin", System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
+            var executable = Path.of(System.getProperty("java.home"), "bin", System.getProperty("os.name").startsWith("Windows") ? "java.exe" : "java");
             var command = new ArrayList<>(List.of(executable.toString(), "-Dspring.dotenv.enabled=false",
                     "-Dspring.config.location=classpath:/application.properties", "-cp",
                     System.getProperty("surefire.test.class.path", System.getProperty("java.class.path")), RateLimitProcessFixture.class.getName(),
@@ -129,9 +142,9 @@ class RateLimitProcessAcceptanceTest {
             var childEnvironment = QaJavaArguments.processEnvironment(builder.environment());
             builder.environment().clear();
             builder.environment().putAll(childEnvironment);
-            argumentFile = new QaJavaArguments(java.nio.file.Path.of("target", "qa-process-arguments"), command.subList(1, command.size()));
+            argumentFile = new QaJavaArguments(Path.of("target", "qa-process-arguments"), command.subList(1, command.size()));
             builder.command(argumentFile.invocation(executable.toString()));
-            stopFile = java.nio.file.Path.of("target", "qa-process-" + UUID.randomUUID() + ".stop").toAbsolutePath();
+            stopFile = Path.of("target", "qa-process-" + UUID.randomUUID() + ".stop").toAbsolutePath();
             QaProcessClose.Resource control;
             try { control = QaProcessClose.prepare(stopFile); } // PREPARED before start; channel retained from CREATE_NEW
             catch (Exception failure) { QaProcessClose.preserve(failure, argumentFile::close); throw failure; }

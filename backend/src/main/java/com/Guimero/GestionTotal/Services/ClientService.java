@@ -11,18 +11,15 @@ import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
 import com.Guimero.GestionTotal.Mappers.ClientMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
 import com.Guimero.GestionTotal.Repositories.CompanyRepository;
-import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Repositories.TaskRepository;
-import com.Guimero.GestionTotal.Services.AuthService;
+import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Services.Interfaces.IClientService;
 import jakarta.persistence.EntityNotFoundException;
+import java.util.UUID;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
-
-import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor

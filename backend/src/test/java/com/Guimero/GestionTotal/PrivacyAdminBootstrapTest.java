@@ -2,9 +2,20 @@ package com.Guimero.GestionTotal;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.lang.reflect.Method;
+import java.lang.reflect.RecordComponent;
 import java.math.BigInteger;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.platform.launcher.LauncherSessionListener;
+
 import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
 
 /** Pure typed data/clock controls. No fixture/session/admission, sockets, browser, SQL/SMTP or clock mutation. */
@@ -150,7 +161,7 @@ class PrivacyAdminBootstrapTest {
     @Test void recordsAreOnlyImmutableDataAndParserHasNoFreeStageOrAdmissionArgument(){
         need(PrivacyAdminBootstrap.Data.class.isRecord()&&PrivacyAdminBootstrap.Base.class.isRecord());
         need(Arrays.stream(PrivacyAdminBootstrap.Base.class.getRecordComponents()).allMatch(c->c.getType()==String.class));
-        need(Arrays.stream(PrivacyAdminBootstrap.Data.class.getRecordComponents()).map(java.lang.reflect.RecordComponent::getType).toList()
+        need(Arrays.stream(PrivacyAdminBootstrap.Data.class.getRecordComponents()).map(RecordComponent::getType).toList()
                 .equals(List.of(PrivacyAdminBootstrap.Base.class,long.class,long.class)));
         var methods=Arrays.stream(PrivacyAdminBootstrap.class.getDeclaredMethods()).filter(m->m.getName().equals("parse")).toList();
         need(methods.size()==1&&List.of(methods.getFirst().getParameterTypes()).equals(List.of(JsonNode.class,BusinessFixtureOutput.Ids.class,long.class,long.class,long.class)));
@@ -176,10 +187,10 @@ class PrivacyAdminBootstrapTest {
             privateCode=own.equals(PrivacyAdminBootstrap.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(BusinessFixtureOutput.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(com.Guimero.GestionTotal.BusinessBrowserProtocol.class.getProtectionDomain().getCodeSource().getLocation());need(privateCode);
-            var actual=Arrays.stream(PrivacyAdminBootstrapTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(java.lang.reflect.Method::getName).toList();
+            var actual=Arrays.stream(PrivacyAdminBootstrapTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(Method::getName).toList();
             need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
             var selections=METHODS.stream().map(name->new PrivacyTestLauncher.Selection(name,PrivacyAdminBootstrapTest.class.getName(),name)).toList();
-            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,org.junit.platform.launcher.LauncherSessionListener.class,boolean.class,Map.class);
+            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,LauncherSessionListener.class,boolean.class,Map.class);
             execute.setAccessible(true);outcome=(PrivacyTestLauncher.Outcome)execute.invoke(null,selections,null,false,results);
             identities=results.size()==METHODS.size()&&METHODS.stream().allMatch(results::containsKey);
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}

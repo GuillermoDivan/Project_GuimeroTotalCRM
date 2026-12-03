@@ -1,8 +1,17 @@
 package com.Guimero.GestionTotal;
 
+import java.lang.reflect.Method;
 import java.time.Duration;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
+import org.junit.platform.launcher.LauncherSessionListener;
 
 /** Pure controls: Data/SQL/SMTP are explicit fakes, BusinessClock is RAM-only. No socket/application/fixture boot. */
 class PrivacyAdminAuthMailOracleTest {
@@ -234,9 +243,9 @@ class PrivacyAdminAuthMailOracleTest {
             privateCode=own.equals(PrivacyAdminAuthMailOracle.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(BusinessClock.class.getProtectionDomain().getCodeSource().getLocation());need(privateCode);
             var actual=Arrays.stream(PrivacyAdminAuthMailOracleTest.class.getDeclaredMethods()).filter(method->method.isAnnotationPresent(Test.class))
-                    .map(java.lang.reflect.Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
+                    .map(Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
             var selections=METHODS.stream().map(name->new PrivacyTestLauncher.Selection(name,PrivacyAdminAuthMailOracleTest.class.getName(),name)).toList();
-            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,org.junit.platform.launcher.LauncherSessionListener.class,boolean.class,Map.class);
+            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,LauncherSessionListener.class,boolean.class,Map.class);
             execute.setAccessible(true);outcome=(PrivacyTestLauncher.Outcome)execute.invoke(null,selections,null,false,results);
             identities=results.size()==METHODS.size()&&METHODS.stream().allMatch(results::containsKey);
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}

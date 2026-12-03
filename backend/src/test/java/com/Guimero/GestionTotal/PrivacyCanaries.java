@@ -1,13 +1,23 @@
 package com.Guimero.GestionTotal;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
 import java.io.PrintStream;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.EnumMap;
+import java.util.EnumSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 
 /** Test-only exact, bounded canaries. No universal decoding or application-logging claim. */
 public final class PrivacyCanaries {
@@ -70,7 +80,7 @@ public final class PrivacyCanaries {
 
     /** Independent sinks, whole UTF-8 stream at EOF, shared per-window quota and irreversible overflow. */
     public static final class Capture implements AutoCloseable {
-        private final Map<Sink, java.io.ByteArrayOutputStream> bytes = new EnumMap<>(Sink.class);
+        private final Map<Sink, ByteArrayOutputStream> bytes = new EnumMap<>(Sink.class);
         private final Set<Sink> required;
         private final int limit;
         private int size;
@@ -90,7 +100,7 @@ public final class PrivacyCanaries {
                         if (closed || invalid || length > limit - size || !OPERATION_BYTES.admit(length)) {
                             invalid = true; return;
                         }
-                        bytes.computeIfAbsent(sink, ignored -> new java.io.ByteArrayOutputStream()).write(value, offset, length);
+                        bytes.computeIfAbsent(sink, ignored -> new ByteArrayOutputStream()).write(value, offset, length);
                         size += length;
                     }
                 }
@@ -113,7 +123,7 @@ public final class PrivacyCanaries {
             }
             closed = true;
         }
-        private String decode(byte[] value) throws java.nio.charset.CharacterCodingException {
+        private String decode(byte[] value) throws CharacterCodingException {
             return StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                     .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(value)).toString();
         }

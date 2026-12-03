@@ -12,32 +12,38 @@ export class Services {
     {
       icon: 'bi-people',
       title: 'Clientes',
-       description: 'La plataforma centraliza datos, responsables y estados para que cada relación tenga un siguiente paso claro.',
+      description:
+        'La plataforma centraliza datos, responsables y estados para que cada relación tenga un siguiente paso claro.',
     },
     {
       icon: 'bi-building',
       title: 'Empresas',
-       description: 'La aplicación mantiene la información de cada cuenta organizada y disponible para todo el equipo.',
+      description:
+        'La aplicación mantiene la información de cada cuenta organizada y disponible para todo el equipo.',
     },
     {
       icon: 'bi-kanban',
       title: 'Tareas',
-       description: 'El sistema convierte objetivos en tareas asignadas, visibles y fáciles de seguir hasta completarlas.',
+      description:
+        'El sistema convierte objetivos en tareas asignadas, visibles y fáciles de seguir hasta completarlas.',
     },
     {
       icon: 'bi-person-badge',
       title: 'Usuarios y permisos',
-       description: 'La aplicación gestiona accesos y roles para mantener la operación ordenada y segura.',
+      description:
+        'La aplicación gestiona accesos y roles para mantener la operación ordenada y segura.',
     },
     {
-       icon: 'bi-diagram-3-fill',
+      icon: 'bi-diagram-3-fill',
       title: 'Flujos conectados',
-       description: 'La plataforma reduce el trabajo duplicado con una estructura común para la información diaria.',
+      description:
+        'La plataforma reduce el trabajo duplicado con una estructura común para la información diaria.',
     },
     {
-       icon: 'bi-eye',
+      icon: 'bi-eye',
       title: 'Visibilidad',
-       description: 'El equipo consulta el estado de la operación sin depender de planillas dispersas o conversaciones aisladas.',
+      description:
+        'El equipo consulta el estado de la operación sin depender de planillas dispersas o conversaciones aisladas.',
     },
   ];
 }

@@ -5,6 +5,9 @@ import com.Guimero.GestionTotal.Mappers.UserMapper;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Services.AuthService;
 import com.Guimero.GestionTotal.Services.UserService;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.mapstruct.factory.Mappers;
 import org.springframework.data.domain.PageImpl;
@@ -12,12 +15,16 @@ import org.springframework.data.domain.PageRequest;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.oauth2.jwt.Jwt;
 
-import java.time.Instant;
-import java.util.List;
-import java.util.Optional;
-
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /** Legacy null is tested at the compatible layer, not inserted into the NOT NULL schema. */
 class AuthorizationCompatibilityTest {
@@ -48,7 +55,7 @@ class AuthorizationCompatibilityTest {
         var legacy = TestFixtures.user(RoleEnum.USER, true); legacy.setEmailVerified(null);
         var page = PageRequest.of(0, 10);
         when(repository.findByEnabledTrue(page)).thenReturn(new PageImpl<>(List.of(legacy), page, 1));
-        var service = new UserService(repository, null, null, Mappers.getMapper(UserMapper.class), null, auth, null, null, null);
+        var service = new UserService(repository, null, null, null, Mappers.getMapper(UserMapper.class), null, auth, null, null, null);
         var response = service.getAll(page);
         assertEquals(legacy.getId(), response.content().getFirst().id()); assertEquals(1, response.totalElements());
         assertNull(legacy.getEmailVerified()); assertTrue(legacy.getEnabled());

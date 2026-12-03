@@ -1,9 +1,23 @@
 package com.Guimero.GestionTotal;
 
 import java.nio.charset.StandardCharsets;
-import java.util.*;
-import java.util.logging.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.ListResourceBundle;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.logging.ConsoleHandler;
+import java.util.logging.Filter;
 import java.util.logging.Formatter;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogManager;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
 
 /** Test-only JUL destination isolation; original records/formatters/arguments/throwables stay in bounded RAM. */
 public final class PerimeterJulCapture implements AutoCloseable {

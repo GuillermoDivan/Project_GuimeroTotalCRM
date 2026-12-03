@@ -277,5 +277,5 @@ test('CONTACT_LIMIT current SDK header finished enabled disabled signatures and 
   check(types.includes('headers(): { [key: string]: string; };') && types.includes('finished(): Promise<null|Error>;') && types.includes('isDisabled(options?: {') && types.includes('isEnabled(options?: {'));
   check(form.includes('email: this.formData.email,') && form.includes('f.resetForm()') && form.includes('if (error.status === 429) return') && html.includes('limits.remainingOperation(\'contact\') > 0'));
   check(limits.includes('Date.now()') && limits.includes('}, 1000)') && limits.includes("return 'contact'") && limits.includes('manualmente.') && interceptor.includes('if (blocked) return throwError'));
-  check(app.includes('<app-toast [isOpen]="toast.isOpen()"') && writer.includes('setHeader("Retry-After"') && exception.includes('Demasiadas solicitudes. Reintenta mas tarde.'));
+  check(/<app-toast\s+\[isOpen\]\s*=\s*"toast\.isOpen\(\)"/.test(app) && writer.includes('setHeader("Retry-After"') && exception.includes('Demasiadas solicitudes. Reintenta mas tarde.'));
 });

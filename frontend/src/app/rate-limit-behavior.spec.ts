@@ -1,5 +1,11 @@
 import { TestBed } from '@angular/core/testing';
-import { HttpClient, HttpErrorResponse, HttpHeaders, provideHttpClient, withInterceptors } from '@angular/common/http';
+import {
+  HttpClient,
+  HttpErrorResponse,
+  HttpHeaders,
+  provideHttpClient,
+  withInterceptors,
+} from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { Router } from '@angular/router';
 import { RateLimitService, retryAfterDeadline } from './services/rate-limit.service';
@@ -20,19 +26,34 @@ describe('429 shared handling and in-memory operation cooldown', () => {
     vi.setSystemTime(new Date('2026-10-10T12:00:00Z'));
     localStorage.clear();
     router.navigate.mockReset();
-    TestBed.configureTestingModule({ providers: [
-      provideHttpClient(withInterceptors([rateLimitInterceptor, authInterceptor])), provideHttpClientTesting(),
-      { provide: Router, useValue: router },
-    ] });
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(withInterceptors([rateLimitInterceptor, authInterceptor])),
+        provideHttpClientTesting(),
+        { provide: Router, useValue: router },
+      ],
+    });
     http = TestBed.inject(HttpTestingController);
     client = TestBed.inject(HttpClient);
     limits = TestBed.inject(RateLimitService);
   });
-  afterEach(() => { http.verify(); TestBed.resetTestingModule(); vi.useRealTimers(); localStorage.clear(); });
-  const subscribeError = (url: string, method = 'POST') => client.request(method, url, { body: {} }).subscribe({ error: () => undefined });
-  const reject = (url: string, retry: string | undefined = '3') => http.expectOne(url).flush({ code: 'RATE_LIMIT_EXCEEDED' }, {
-    status: 429, statusText: 'Too Many Requests', headers: retry ? { 'Retry-After': retry } : {},
+  afterEach(() => {
+    http.verify();
+    TestBed.resetTestingModule();
+    vi.useRealTimers();
+    localStorage.clear();
   });
+  const subscribeError = (url: string, method = 'POST') =>
+    client.request(method, url, { body: {} }).subscribe({ error: () => undefined });
+  const reject = (url: string, retry: string | undefined = '3') =>
+    http.expectOne(url).flush(
+      { code: 'RATE_LIMIT_EXCEEDED' },
+      {
+        status: 429,
+        statusText: 'Too Many Requests',
+        headers: retry ? { 'Retry-After': retry } : {},
+      }
+    );
 
   it('parses seconds, HTTP date, missing/invalid/past and huge values safely', () => {
     const now = Date.now();
@@ -42,7 +63,16 @@ describe('429 shared handling and in-memory operation cooldown', () => {
     expect(retryAfterDeadline(new Date(now - 3000).toUTCString(), now)).toBe(now);
     expect(retryAfterDeadline('Sunday, 06-Nov-94 08:49:37 GMT', now)).toBe(now);
     expect(retryAfterDeadline('Sun Nov  6 08:49:37 1994', now)).toBe(now);
-    for (const header of [null, '', '-1', '1.5', 'NaN', 'Infinity', '2026', 'Sat, 31 Feb 2026 12:00:00 GMT']) {
+    for (const header of [
+      null,
+      '',
+      '-1',
+      '1.5',
+      'NaN',
+      'Infinity',
+      '2026',
+      'Sat, 31 Feb 2026 12:00:00 GMT',
+    ]) {
       // Numeric 2026 is legitimate delta-seconds, not a date.
       if (header === '2026') expect(retryAfterDeadline(header, now)).toBe(now + 2026000);
       else expect(retryAfterDeadline(header, now)).toBeNull();
@@ -50,8 +80,15 @@ describe('429 shared handling and in-memory operation cooldown', () => {
     expect(retryAfterDeadline('99999999999999999', now)).toBe(Number.MAX_SAFE_INTEGER);
   });
 
-  it.each(['auth/login', 'auth/register', 'auth/verify-email', 'auth/resend-verification', 'contact-message', 'users', 'clients'])
-  ('notifies %s without refresh/retry and only allows a manual resend after expiry', path => {
+  it.each([
+    'auth/login',
+    'auth/register',
+    'auth/verify-email',
+    'auth/resend-verification',
+    'contact-message',
+    'users',
+    'clients',
+  ])('notifies %s without refresh/retry and only allows a manual resend after expiry', (path) => {
     const url = `${api}/${path}`;
     TestBed.inject(AuthService).setSession('access', 'refresh', 'USER');
     const notice = vi.spyOn(TestBed.inject(ToastService), 'info');
@@ -73,10 +110,18 @@ describe('429 shared handling and in-memory operation cooldown', () => {
 
   it('does not shorten deadlines or extend them on a blocked manual attempt', () => {
     const url = `${api}/auth/login`;
-    limits.notify('POST', url, new HttpErrorResponse({ status: 429, headers: new HttpHeaders({ 'Retry-After': '5' }) }));
+    limits.notify(
+      'POST',
+      url,
+      new HttpErrorResponse({ status: 429, headers: new HttpHeaders({ 'Retry-After': '5' }) })
+    );
     vi.advanceTimersByTime(100);
     limits.blocked('POST', url);
-    limits.notify('POST', url, new HttpErrorResponse({ status: 429, headers: new HttpHeaders({ 'Retry-After': '1' }) }));
+    limits.notify(
+      'POST',
+      url,
+      new HttpErrorResponse({ status: 429, headers: new HttpHeaders({ 'Retry-After': '1' }) })
+    );
     vi.advanceTimersByTime(4900);
     expect(limits.remaining('POST', url)).toBe(0);
   });
@@ -101,7 +146,9 @@ describe('429 shared handling and in-memory operation cooldown', () => {
     TestBed.inject(AuthService).setSession('old', 'refresh', 'USER');
     subscribeError(`${api}/clients`, 'GET');
     http.expectOne(`${api}/clients`).flush({}, { status: 401, statusText: 'Unauthorized' });
-    http.expectOne(`${api}/auth/refresh`).flush({ access: 'new', refresh: 'new-refresh', role: 'USER' });
+    http
+      .expectOne(`${api}/auth/refresh`)
+      .flush({ access: 'new', refresh: 'new-refresh', role: 'USER' });
     reject(`${api}/clients`);
     expect(localStorage.getItem('crm_access_token')).toBe('new');
     expect(router.navigate).not.toHaveBeenCalled();

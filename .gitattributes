@@ -2,3 +2,4 @@
 /config/secret-audit/strict.toml text eol=lf
 /config/secret-audit/stdin.toml text eol=lf
 /config/secret-audit/LICENSE text eol=lf
+/frontend/src/** text eol=lf

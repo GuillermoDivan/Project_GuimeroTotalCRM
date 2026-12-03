@@ -2,15 +2,30 @@ package com.Guimero.GestionTotal.Migrations;
 
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.ExposedPort;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
+import java.net.URI;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.MySQLContainer;
 import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.utility.DockerImageName;
-import java.net.URI;
-import java.sql.*;
-import java.time.Duration;
-import java.util.*;
-import java.lang.reflect.Proxy;
 
 /** Separate migration fixture; never disables or enters the existing QA boundary. */
 public final class OwnedMigrationMysql extends MySQLContainer<OwnedMigrationMysql> {
@@ -161,10 +176,10 @@ public final class OwnedMigrationMysql extends MySQLContainer<OwnedMigrationMysq
                                         statementHandle.execute("SELECT SLEEP(120)"); // Own-DB, test-only in-flight JDBC cancellation; installed SQL bytes unchanged.
                                     }
                                 }
-                                try { return m.invoke(statementHandle, a); } catch (java.lang.reflect.InvocationTargetException error) { throw error.getCause(); }
+                                try { return m.invoke(statementHandle, a); } catch (InvocationTargetException error) { throw error.getCause(); }
                             });
                     return result;
-                } catch (java.lang.reflect.InvocationTargetException error) { throw error.getCause(); }
+                } catch (InvocationTargetException error) { throw error.getCause(); }
             });
         } catch (Throwable error) { connection.close(); MigrationFixtureControl.closed(connection); throw error; }
     }

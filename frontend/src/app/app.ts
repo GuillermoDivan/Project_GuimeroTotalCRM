@@ -8,7 +8,7 @@ import { ToastService } from './shared/toast/toast.service';
   selector: 'app-root',
   imports: [RouterOutlet, Toast],
   templateUrl: './app.html',
-  styleUrl: './app.css'
+  styleUrl: './app.css',
 })
 export class App {
   protected readonly title = signal('gestion-crm');

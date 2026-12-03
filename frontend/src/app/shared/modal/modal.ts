@@ -28,9 +28,8 @@ export class Modal {
 
       if (open && !this.wasOpen) {
         const activeElement = this.document.activeElement;
-        this.returnFocusElement = activeElement && 'focus' in activeElement
-          ? activeElement as HTMLElement
-          : null;
+        this.returnFocusElement =
+          activeElement && 'focus' in activeElement ? (activeElement as HTMLElement) : null;
       }
 
       if (!open && this.wasOpen) {

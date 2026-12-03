@@ -1,43 +1,70 @@
 package com.Guimero.GestionTotal;
 
+import com.Guimero.GestionTotal.Controllers.TaskController;
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
-import com.Guimero.GestionTotal.Controllers.TaskController;
-import com.Guimero.GestionTotal.Entities.*;
+import com.Guimero.GestionTotal.Entities.Client;
+import com.Guimero.GestionTotal.Entities.Company;
+import com.Guimero.GestionTotal.Entities.Task;
+import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
-import com.Guimero.GestionTotal.Repositories.*;
+import com.Guimero.GestionTotal.Repositories.ClientRepository;
+import com.Guimero.GestionTotal.Repositories.CompanyRepository;
+import com.Guimero.GestionTotal.Repositories.ContactRepository;
+import com.Guimero.GestionTotal.Repositories.TaskRepository;
+import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.JwtService;
-import com.Guimero.GestionTotal.Services.TaskService;
 import com.Guimero.GestionTotal.Services.Interfaces.ITaskService;
+import com.Guimero.GestionTotal.Services.TaskService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.ExpiredJwtException;
+import io.jsonwebtoken.Jwts;
 import jakarta.persistence.EntityManager;
+import java.time.Instant;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.aop.support.AopUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcPrint;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mail.javamail.JavaMailSender;
-import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.time.Instant;
-import java.util.*;
-
-import static org.junit.jupiter.api.Assertions.*;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 /** Real services, MapStruct and H2 queries. Mock mail only; no ownership inferred from assignment. */
 @SpringBootTest(properties = {"spring.jpa.open-in-view=false", "server.forward-headers-strategy=none"})
@@ -61,7 +88,7 @@ class AuthorizationContractIntegrationTest {
 
     private User a, b, admin, unconfirmed, disabled;
     private static final String PASSWORD = "synthetic-password-123";
-    private static final java.util.concurrent.atomic.AtomicInteger PEER = new java.util.concurrent.atomic.AtomicInteger();
+    private static final AtomicInteger PEER = new AtomicInteger();
     private String peer;
     private String identitySuffix;
 
@@ -337,7 +364,7 @@ class AuthorizationContractIntegrationTest {
             assertEquals(page < total ? 1 : 0, response.get("content").size());
             if (page < total) assertTrue(actual.add(response.get("content").get(0).get("id").asText()), "Pages must not repeat records");
         }
-        assertEquals(expected.stream().map(UUID::toString).collect(java.util.stream.Collectors.toSet()), actual);
+        assertEquals(expected.stream().map(UUID::toString).collect(Collectors.toSet()), actual);
     }
 
     private User account(String username, RoleEnum role, boolean enabled, boolean confirmed) {

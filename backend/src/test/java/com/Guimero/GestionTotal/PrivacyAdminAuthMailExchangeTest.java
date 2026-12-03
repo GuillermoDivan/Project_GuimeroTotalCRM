@@ -1,12 +1,28 @@
 package com.Guimero.GestionTotal;
 
+import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import org.junit.platform.launcher.LauncherSessionListener;
+
 import com.fasterxml.jackson.databind.JsonNode;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.Socket;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.write;
 
 /** Real finite exchange/bridge/Oracle/registry; explicit FAKE clocks, streams, socket timeouts, SQL/SMTP data. */
 @Timeout(5)
@@ -110,7 +126,7 @@ class PrivacyAdminAuthMailExchangeTest {
         for(byte[] bytes:List.of(new byte[]{0,0,16,1},new byte[]{0,0,0,0},new byte[]{0,0,0,5,'{'},raw("{\"x\":1,\"x\":2}"),raw("{} {}"))){
             var s=new Session();s.auth();reject(()->s.exchange.readNext(new ByteArrayInputStream(bytes),new FakeSocket()));need(count(s)==0&&s.data.calls==0);}
     }
-    private static byte[] raw(String value) throws Exception {byte[] body=value.getBytes(java.nio.charset.StandardCharsets.UTF_8);var out=new ByteArrayOutputStream();var data=new DataOutputStream(out);data.writeInt(body.length);data.write(body);return out.toByteArray();}
+    private static byte[] raw(String value) throws Exception {byte[] body=value.getBytes(StandardCharsets.UTF_8);var out=new ByteArrayOutputStream();var data=new DataOutputStream(out);data.writeInt(body.length);data.write(body);return out.toByteArray();}
     @Test void stopOrExpiryBeforeReadHasNoStreamTimeoutOrBridgeEffects() throws Exception {
         for(boolean expiry:List.of(false,true)){var s=new Session();s.auth();if(expiry)s.now=BUDGET;else s.outerAlive=false;var socket=new FakeSocket();int[] reads={0};
             var input=new InputStream(){public int read(){reads[0]++;return -1;}};reject(()->s.exchange.readNext(input,socket));need(reads[0]==0&&socket.timeouts.isEmpty()&&count(s)==0);}
@@ -221,10 +237,10 @@ class PrivacyAdminAuthMailExchangeTest {
                     &&own.equals(PrivacyAdminAuthMailBridge.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(PrivacyAdminAuthMailOracle.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(PrivacyAdminAuthMailOracleTest.FakeData.class.getProtectionDomain().getCodeSource().getLocation());need(privateCode);
-            var actual=Arrays.stream(PrivacyAdminAuthMailExchangeTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(java.lang.reflect.Method::getName).toList();
+            var actual=Arrays.stream(PrivacyAdminAuthMailExchangeTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(Method::getName).toList();
             need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
             var selections=METHODS.stream().map(name->new PrivacyTestLauncher.Selection(name,PrivacyAdminAuthMailExchangeTest.class.getName(),name)).toList();
-            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,org.junit.platform.launcher.LauncherSessionListener.class,boolean.class,Map.class);
+            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,LauncherSessionListener.class,boolean.class,Map.class);
             execute.setAccessible(true);outcome=(PrivacyTestLauncher.Outcome)execute.invoke(null,selections,null,false,results);
             identities=results.size()==METHODS.size()&&METHODS.stream().allMatch(results::containsKey);
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}

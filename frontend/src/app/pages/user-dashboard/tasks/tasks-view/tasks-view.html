@@ -64,7 +64,11 @@
     <button class="btn btn-sm btn-outline-danger me-2" (click)="confirmDeleteTask(task.id, false)">
       <i class="bi bi-trash"></i>
     </button>
-    <button *appHasRole="'admin'" class="btn btn-sm btn-outline-danger me-2" (click)="confirmDeleteTask(task.id, true)">
+    <button
+      *appHasRole="'admin'"
+      class="btn btn-sm btn-outline-danger me-2"
+      (click)="confirmDeleteTask(task.id, true)"
+    >
       <i class="bi bi-x-octagon"></i>
     </button>
   </ng-template>
@@ -77,14 +81,12 @@
   size="md"
 >
   @if (isTaskModalOpen()) {
-
     <app-task-form
       [taskIdInput]="selectedTaskId()"
       (saved)="handleTaskSaved()"
       (error)="handleTaskError($event)"
       (canceled)="closeTaskModal()"
     />
-
   }
 </app-modal>
 
@@ -94,34 +96,29 @@
   (close)="closeDeleteModal()"
   size="sm"
 >
-
   <div class="text-center py-3">
     <i class="bi bi-exclamation-triangle text-danger display-3 mb-3"></i>
-    <p class="fs-5 fw-bold">
-      ¿Estás seguro?
+    <p class="fs-5 fw-bold">¿Estás seguro?</p>
+    <p class="text-muted small">
+      {{
+        isHardDelete()
+          ? 'Esta acción elimina para siempre la tarea del sistema!'
+          : 'Esta acción oculta la tarea del sistema!'
+      }}
     </p>
-    <p class="text-muted small">{{isHardDelete() ? "Esta acción elimina para siempre la tarea del sistema!" 
-        : "Esta acción oculta la tarea del sistema!"}}</p> 
   </div>
 
   <div class="d-flex gap-2 mt-2">
-
-    <button
-      class="btn btn-light w-100"
-      (click)="closeDeleteModal()"
-    >
-      No, volver
-    </button>
+    <button class="btn btn-light w-100" (click)="closeDeleteModal()">No, volver</button>
 
     <button
       class="btn btn-danger w-100"
       (click)="deleteTask()"
       [disabled]="limits.remainingOperation('tasks/delete') > 0"
     >
-      {{isHardDelete() ? "Eliminar" : "Ocultar"}}</button> 
-
+      {{ isHardDelete() ? 'Eliminar' : 'Ocultar' }}
+    </button>
   </div>
-
 </app-modal>
 
 <app-modal
@@ -130,11 +127,8 @@
   (close)="closeViewModal()"
   size="md"
 >
-
   @if (selectedTask(); as task) {
-
     <div class="text-center mb-4">
-
       <div
         class="bg-purple-light text-purple rounded-circle d-inline-flex align-items-center justify-content-center mb-2 avatar-circle"
       >
@@ -144,15 +138,11 @@
       <h5 class="mb-0">
         {{ task.title }}
       </h5>
-
     </div>
 
     <div class="card border-0 bg-light p-3">
-
       <div class="mb-3">
-        <label class="small text-muted d-block fw-bold text-uppercase">
-          Descripción
-        </label>
+        <label class="small text-muted d-block fw-bold text-uppercase"> Descripción </label>
 
         <span>
           {{ task.description }}
@@ -160,53 +150,42 @@
       </div>
 
       <div class="row">
-
         <div class="col-6">
-          <label class="small text-muted d-block fw-bold text-uppercase">
-            Cliente
-          </label>
+          <label class="small text-muted d-block fw-bold text-uppercase"> Cliente </label>
 
           <span>
-             {{ task.clientName }}
+            {{ task.clientName }}
           </span>
         </div>
 
         <div class="col-6">
-          <label class="small text-muted d-block fw-bold text-uppercase">
-            Usuario asignado
-          </label>
+          <label class="small text-muted d-block fw-bold text-uppercase"> Usuario asignado </label>
 
           <span>
-             {{ task.assignedUserName }}
+            {{ task.assignedUserName }}
           </span>
         </div>
-
       </div>
 
       @if (task.companyName) {
         <div class="row mt-3">
           <div class="col-12">
-            <label class="small text-muted d-block fw-bold text-uppercase">
-              Empresa
-            </label>
+            <label class="small text-muted d-block fw-bold text-uppercase"> Empresa </label>
             <span>{{ task.companyName }}</span>
           </div>
         </div>
       }
 
       <div class="row mt-3">
-
         <div class="col-6">
-          <label class="small text-muted d-block fw-bold text-uppercase">
-            Estado
-          </label>
+          <label class="small text-muted d-block fw-bold text-uppercase"> Estado </label>
 
           <span>
-               @if (task.status === 'PENDING') {
+            @if (task.status === 'PENDING') {
               <span class="badge bg-warning-subtle text-warning">Pendiente</span>
-             } @else if (task.status === 'IN_PROGRESS') {
+            } @else if (task.status === 'IN_PROGRESS') {
               <span class="badge bg-info-subtle text-info">En progreso</span>
-             } @else if (task.status === 'DONE') {
+            } @else if (task.status === 'DONE') {
               <span class="badge bg-success-subtle text-success">Completada</span>
             } @else {
               <span class="badge bg-danger-subtle text-danger">Cancelada</span>
@@ -215,30 +194,19 @@
         </div>
 
         <div class="col-6">
-          <label class="small text-muted d-block fw-bold text-uppercase">
-            Fecha límite
-          </label>
+          <label class="small text-muted d-block fw-bold text-uppercase"> Fecha límite </label>
 
           <span>
-             {{ task.dueDate }}
+            {{ task.dueDate }}
           </span>
         </div>
-
       </div>
-
     </div>
 
     <div class="mt-4">
-      <button
-        class="btn btn-purple w-100"
-        (click)="closeViewModal()"
-      >
-        Cerrar
-      </button>
+      <button class="btn btn-purple w-100" (click)="closeViewModal()">Cerrar</button>
     </div>
-
   }
-
 </app-modal>
 
 <app-toast

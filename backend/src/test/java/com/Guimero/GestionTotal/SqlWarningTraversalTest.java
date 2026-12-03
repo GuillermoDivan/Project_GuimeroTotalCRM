@@ -1,5 +1,8 @@
 package com.Guimero.GestionTotal;
 
+import org.hibernate.dialect.MySQLDialect;
+import org.slf4j.LoggerFactory;
+
 import java.sql.SQLException;
 import java.sql.SQLWarning;
 import java.sql.Statement;
@@ -8,9 +11,14 @@ import org.hibernate.boot.registry.StandardServiceRegistryBuilder;
 import org.hibernate.engine.jdbc.env.spi.JdbcEnvironment;
 import org.hibernate.engine.jdbc.spi.JdbcServices;
 import org.hibernate.engine.jdbc.spi.SqlExceptionHelper;
-import org.junit.jupiter.api.*;
-import static com.Guimero.GestionTotal.PrivacyCase.*;
-import static org.mockito.Mockito.*;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import static com.Guimero.GestionTotal.PrivacyCase.require;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 /** Finite component controls. A failed finite prerequisite prevents feeding cycles to an unbounded implementation. */
 public class SqlWarningTraversalTest {
@@ -23,12 +31,12 @@ public class SqlWarningTraversalTest {
     private void withHelper(Action action) throws Exception {
         var environment = mock(JdbcEnvironment.class);
         when(environment.getSqlExceptionHelper()).thenReturn(new SqlExceptionHelper(true));
-        when(environment.getDialect()).thenReturn(new org.hibernate.dialect.MySQLDialect());
+        when(environment.getDialect()).thenReturn(new MySQLDialect());
         var registry = new StandardServiceRegistryBuilder().addService(JdbcEnvironment.class, environment).build();
         try {
             var services = registry.getService(JdbcServices.class);
-            require(services != null && services.getJdbcEnvironment() == environment && services.getDialect() instanceof org.hibernate.dialect.MySQLDialect
-                    && org.slf4j.LoggerFactory.getLogger(SqlExceptionHelper.class).isWarnEnabled());
+            require(services != null && services.getJdbcEnvironment() == environment && services.getDialect() instanceof MySQLDialect
+                    && LoggerFactory.getLogger(SqlExceptionHelper.class).isWarnEnabled());
             action.run(services.getSqlExceptionHelper());
         } finally { StandardServiceRegistryBuilder.destroy(registry); }
     }

@@ -28,6 +28,8 @@ a sandbox that can undo code already loaded by Node startup flags.
 
 ```text
 node scripts/local-stack.mjs up
+# Optional bounded-memory profile for this run:
+node scripts/local-stack.mjs up --low-memory
 # Optional own host DB port, not3306,8080,4200 or8025:
 node scripts/local-stack.mjs up --db-port 13306
 node scripts/local-stack.mjs status <run-uuid>
@@ -56,6 +58,17 @@ Failure/cancellation preserves the primary exit separately from cleanup errors;
 `up` attempts own-resource cleanup. Incomplete/forced API shutdown is reported,
 not a graceful-pool-close certificate. Retained Docker images are build caches,
 not live services; the commands do not globally delete images.
+
+The optional `--low-memory` profile applies per-container limits of 192 MiB for
+secret initialization, 512 MiB for MySQL, 256 MiB for mail and 768 MiB for the
+API. It also limits the Java heaps to 64 MiB for initialization and mail and
+256 MiB for the API. The profile is stored and checked for that run. These
+limits do not include image builds, Angular, the browser or all Docker Desktop
+overhead, and therefore do not guarantee any amount of free host memory.
+For MySQL health checks, this profile copies the mounted credentials into a
+private temporary file in the container's RAM-backed `/dev/shm`, then removes it.
+If the health-check process is forcibly killed, the file can remain there until
+the container is removed.
 
 ### Network, migration and health contracts
 
@@ -174,6 +187,17 @@ silencioso de URL. Arrancar Angular después. DB no publica puerto host salvo
 sintéticas se generan en archivos ignorados por run y se montan sólo en runtime.
 No leer/copiar `backend/.env`, no secretosbuildargs/argv, no imprimir
 `compose config`/entornos/logs como evidencia segura. La plantilla sólo documenta.
+
+El perfil optativo `up --low-memory` limita cada contenedor: 192 MiB para la
+inicialización, 512 MiB para MySQL, 256 MiB para correo y 768 MiB para la API.
+Los heaps Java quedan limitados a 64 MiB para inicialización y correo y 256 MiB
+para la API. El perfil se guarda y comprueba para esa ejecución. No limita la
+construcción de imágenes, Angular, el navegador ni todo el consumo de Docker
+Desktop, por lo que no garantiza una cantidad de memoria libre en el host.
+Para verificar MySQL, este perfil copia las credenciales montadas a un archivo
+temporal privado en `/dev/shm` del contenedor y luego lo elimina. Si se termina
+forzosamente el proceso de salud, el archivo puede permanecer en memoria hasta
+que se elimine el contenedor.
 
 Se crea/inventaría antes de iniciar/SQL, con labels/IDs/daemon propios; arranque
 con init de secretos previo y arranque MySQL→mail→API/deadlines reales. Compilación Maven3.9.16 sin tests,

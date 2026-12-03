@@ -1,25 +1,78 @@
 package com.Guimero.GestionTotal;
 
-import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zaxxer.hikari.HikariDataSource;
-import java.io.*;
-import java.net.*;
-import java.net.http.*;
+import jakarta.mail.Session;
+import jakarta.mail.internet.MimeMessage;
+import jakarta.persistence.EntityManagerFactory;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.net.ConnectException;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
+import java.net.ProxySelector;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.sql.*;
+import java.nio.file.FileSystemNotFoundException;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.sql.Types;
+import java.time.Clock;
 import java.time.Duration;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
+import java.util.HexFormat;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Logger;
+import java.util.regex.Pattern;
+import javax.sql.DataSource;
+import org.flywaydb.core.Flyway;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.SpringApplication;
+import org.springframework.boot.context.TypeExcludeFilter;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.boot.web.embedded.tomcat.TomcatWebServer;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.context.ApplicationListener;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.type.classreading.MetadataReader;
+import org.springframework.core.type.classreading.MetadataReaderFactory;
 import org.springframework.jdbc.datasource.AbstractDataSource;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
 
 /** Serial, programmatic real API fixture. Only the ADMIN bootstrap is seeded directly. */
 final class BusinessAcceptanceFixture implements AutoCloseable {
@@ -37,15 +90,15 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     private volatile PrivacyContactErrorOracle contactErrorOracle;
     private HttpClient http;
     private final List<HttpClient> clients = new ArrayList<>();
-    private final List<java.util.concurrent.ExecutorService> clientWorkers = new ArrayList<>();
-    private final java.util.concurrent.atomic.AtomicInteger inFlight = new java.util.concurrent.atomic.AtomicInteger();
+    private final List<ExecutorService> clientWorkers = new ArrayList<>();
+    private final AtomicInteger inFlight = new AtomicInteger();
     private PrivacyLogCapture logs;
     private PerimeterJulCapture jul;
     private Thread captureWorker;
     private volatile boolean workerLogged;
-    private final java.util.concurrent.atomic.AtomicInteger sqlErrors = new java.util.concurrent.atomic.AtomicInteger();
-    private jakarta.persistence.EntityManagerFactory jpa;
-    private final List<java.util.concurrent.ExecutorService> executors = new ArrayList<>();
+    private final AtomicInteger sqlErrors = new AtomicInteger();
+    private EntityManagerFactory jpa;
+    private final List<ExecutorService> executors = new ArrayList<>();
     final BusinessClock clock = new BusinessClock();
     private String jwtSecret;
     private int applicationStarts, applicationCloses, physicalCloses, httpPort;
@@ -58,7 +111,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     private ServerSocket privacyOrigin;
     private boolean privacyMysqlAttempt,privacyLogAttempt,privacyJulAttempt;
     private int privacyClientAttempts,privacyClientReturns;
-    private final java.util.concurrent.atomic.AtomicInteger requests = new java.util.concurrent.atomic.AtomicInteger();
+    private final AtomicInteger requests = new AtomicInteger();
     private final PrivacyCanaries.Capture mailDebug = new PrivacyCanaries.Capture(Set.of());
     private final PrintStream debug = new PrintStream(mailDebug.stream(PrivacyCanaries.Sink.MAIL_DEBUG), true, StandardCharsets.UTF_8);
     private String stage = "ADMISSION";
@@ -204,22 +257,22 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
                 // scan those as product configuration or satisfy their mock/fixture dependencies.
                 var mainClasses = QaDirectShutdown.checkoutRoot().resolve("backend/target/classes").toRealPath();
                 var testClasses = QaDirectShutdown.checkoutRoot().resolve("backend/target/test-classes").toRealPath();
-                application.getBeanFactory().registerSingleton("businessComponentOrigins", new org.springframework.boot.context.TypeExcludeFilter() {
-                    @Override public boolean match(org.springframework.core.type.classreading.MetadataReader reader,
-                                                   org.springframework.core.type.classreading.MetadataReaderFactory factory) throws IOException {
+                application.getBeanFactory().registerSingleton("businessComponentOrigins", new TypeExcludeFilter() {
+                    @Override public boolean match(MetadataReader reader,
+                                                   MetadataReaderFactory factory) throws IOException {
                         try {
                             var uri = reader.getResource().getURI(); check("file".equals(uri.getScheme()));
-                            var location = java.nio.file.Path.of(uri).toRealPath();
+                            var location = Path.of(uri).toRealPath();
                             if (location.startsWith(testClasses)) return true;
                             check(location.startsWith(mainClasses)); return false;
-                        } catch (java.nio.file.FileSystemNotFoundException failure) { throw new IOException("BUSINESS_COMPONENT_ORIGIN_REJECTED"); }
+                        } catch (FileSystemNotFoundException failure) { throw new IOException("BUSINESS_COMPONENT_ORIGIN_REJECTED"); }
                     }
                     @Override public boolean equals(Object other) { return this == other; }
                     @Override public int hashCode() { return System.identityHashCode(this); }
                 });
                 context.registerBean("dataSource", BoundSource.class, () -> source);
                 context.registerBean("mailSender", JavaMailSenderImpl.class, () -> sender);
-                context.registerBean("businessClock", java.time.Clock.class, () -> clock);
+                context.registerBean("businessClock", Clock.class, () -> clock);
                 smtp.requirePrivacySender(sender);
                 if(privacyBrowser)privacyLogAttempt=true;
                 logs = new PrivacyLogCapture((String name, ch.qos.logback.classic.spi.ILoggingEvent event) -> {
@@ -233,16 +286,16 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
                         com.Guimero.GestionTotal.Migrations.LocalMigratedConfiguration.validateEnvironment(application.getEnvironment());
                     } catch (Exception failure) { diagnostic(failure); throw new IllegalStateException("BUSINESS_BEAN_ADMISSION_REJECTED"); }
                 });
-                application.getBeanFactory().addBeanPostProcessor(new org.springframework.beans.factory.config.BeanPostProcessor() {
+                application.getBeanFactory().addBeanPostProcessor(new BeanPostProcessor() {
                     @Override public Object postProcessAfterInitialization(Object bean, String name) {
-                        if (bean instanceof javax.sql.DataSource) check(bean == source);
-                        if (bean instanceof org.springframework.mail.javamail.JavaMailSender) check(bean == sender);
+                        if (bean instanceof DataSource) check(bean == source);
+                        if (bean instanceof JavaMailSender) check(bean == sender);
                         return bean;
                     }
                 });
             } catch (Exception failure) { diagnostic(failure); throw new IllegalStateException("BUSINESS_SPRING_ADMISSION_REJECTED"); }
         });
-        app.addListeners((org.springframework.context.ApplicationListener<org.springframework.boot.context.event.ApplicationReadyEvent>) event -> {
+        app.addListeners((ApplicationListener<ApplicationReadyEvent>) event -> {
             try {
                 initializeRuntime();
                 if (applicationStarts == 2 && failurePoint == FailurePoint.AWAIT_RESTART_STOP) {
@@ -261,18 +314,18 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     private void initializeRuntime() throws Exception {
         stage = "READY"; active();
         check(logs != null && logs.installed() && context.isActive() && context.getWebServer().getPort() > 0
-                && context.getBean(javax.sql.DataSource.class) == source && context.getBean(JavaMailSenderImpl.class) == sender);
-        check(context.getBean(org.flywaydb.core.Flyway.class).info().current().getVersion().getVersion().equals("2"));
-        check(context.getBean(java.time.Clock.class) == clock && context.getBean(com.Guimero.GestionTotal.Security.JwtService.class).getClock() == clock);
-        jpa = context.getBean(jakarta.persistence.EntityManagerFactory.class);
-        if (context.getWebServer() instanceof org.springframework.boot.web.embedded.tomcat.TomcatWebServer tomcat) {
+                && context.getBean(DataSource.class) == source && context.getBean(JavaMailSenderImpl.class) == sender);
+        check(context.getBean(Flyway.class).info().current().getVersion().getVersion().equals("2"));
+        check(context.getBean(Clock.class) == clock && context.getBean(com.Guimero.GestionTotal.Security.JwtService.class).getClock() == clock);
+        jpa = context.getBean(EntityManagerFactory.class);
+        if (context.getWebServer() instanceof TomcatWebServer tomcat) {
             for (var connector : tomcat.getTomcat().getService().findConnectors())
-                if (connector.getProtocolHandler().getExecutor() instanceof java.util.concurrent.ExecutorService executor) executors.add(executor);
+                if (connector.getProtocolHandler().getExecutor() instanceof ExecutorService executor) executors.add(executor);
         }
         check(!executors.isEmpty());
         captureWorker = new Thread(() -> {
-            org.slf4j.LoggerFactory.getLogger(BusinessAcceptanceFixture.class).error("BUSINESS_WORKER_CONTROL");
-            java.util.logging.Logger.getLogger(BusinessAcceptanceFixture.class.getName()).warning("PERIMETER_JUL_THREAD_CONTROL");
+            LoggerFactory.getLogger(BusinessAcceptanceFixture.class).error("BUSINESS_WORKER_CONTROL");
+            Logger.getLogger(BusinessAcceptanceFixture.class.getName()).warning("PERIMETER_JUL_THREAD_CONTROL");
         }, "crm054-capture-worker");
         captureWorker.start(); captureWorker.join(5000); check(!captureWorker.isAlive() && workerLogged);
         http = directClient();
@@ -322,7 +375,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         request.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(body)));
         var future = http.sendAsync(request.build(), ignored -> new DiagnosticPrivacyRuntimeIT.BoundedBody());
         HttpResponse<String> response;
-        try { response = future.get(10, java.util.concurrent.TimeUnit.SECONDS); }
+        try { response = future.get(10, TimeUnit.SECONDS); }
         catch (Exception failure) { future.cancel(true); throw new IllegalStateException("BUSINESS_HTTP_INCOMPLETE"); }
         observedStatus = response.statusCode();
         check(observedStatus == expected);
@@ -341,11 +394,11 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     }
     String confirmation(Account account) throws Exception {
         var attempt = smtp.takeAttempt(); check(attempt != null && attempt.status() == LoopbackSmtpFixture.Status.ACCEPTED);
-        var mime = new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new Properties()), new ByteArrayInputStream(attempt.payload().getBytes(StandardCharsets.UTF_8)));
+        var mime = new MimeMessage(Session.getInstance(new Properties()), new ByteArrayInputStream(attempt.payload().getBytes(StandardCharsets.UTF_8)));
         check(mime.getAllRecipients().length == 1 && account.email().equals(mime.getAllRecipients()[0].toString()));
-        var match = java.util.regex.Pattern.compile(java.util.regex.Pattern.quote(frontendOrigin)+"/verificar-email\\?token=([A-Za-z0-9_-]{32,256})").matcher(mime.getContent().toString());
+        var match = Pattern.compile(Pattern.quote(frontendOrigin)+"/verificar-email\\?token=([A-Za-z0-9_-]{32,256})").matcher(mime.getContent().toString());
         check(match.find()); String token = match.group(1); owner.registry.register(PrivacyCanaries.Kind.VERIFICATION, token);
-        String hash = java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
+        String hash = HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(token.getBytes(StandardCharsets.UTF_8)));
         check(scalar("SELECT COUNT(*) FROM email_verification_tokens t JOIN usuarios u ON u.id=t.user_id WHERE u.email=? AND t.tokenHash=?", account.email(), hash).equals("1"));
         if(privacyBrowser)privacyConfirmationAttempt=attempt; // Same accepted/To/hash-validated original, not another take or MIME copy.
         return token;
@@ -366,8 +419,8 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     PrivacySessionOracle.Security privacySessionSecurity() throws Exception {
         active();check(privacyBrowser&&context!=null&&context.isActive());
         var jwt=context.getBean(com.Guimero.GestionTotal.Security.JwtService.class);
-        var decoder=context.getBean(org.springframework.security.oauth2.jwt.JwtDecoder.class);
-        check(context.getBean(java.time.Clock.class)==clock&&jwt.getClock()==clock);
+        var decoder=context.getBean(JwtDecoder.class);
+        check(context.getBean(Clock.class)==clock&&jwt.getClock()==clock);
         long access=context.getEnvironment().getRequiredProperty("security.jwt.access-token-expiration",Long.class);
         long refresh=context.getEnvironment().getRequiredProperty("security.jwt.refresh-token-expiration",Long.class);
         var result=new PrivacySessionOracle.Security(jwt,decoder,access,refresh);active();return result;
@@ -376,20 +429,20 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     record ConcurrentCall(String method, String path, Object body, String access) { }
     record ConcurrentResult(int status, String code) { }
     List<ConcurrentResult> concurrently(ConcurrentCall left, ConcurrentCall right) throws Exception {
-        active(); var barrier = new java.util.concurrent.CyclicBarrier(3);
-        java.util.concurrent.ExecutorService workers;
+        active(); var barrier = new CyclicBarrier(3);
+        ExecutorService workers;
         var pair = new ArrayList<HttpClient>();
         synchronized (this) {
-            active();workers=java.util.concurrent.Executors.newFixedThreadPool(2);clientWorkers.add(workers);
+            active();workers=Executors.newFixedThreadPool(2);clientWorkers.add(workers);
             for(int i=0;i<2;i++){var client=directClient();clients.add(client);pair.add(client);}
         }
         var calls = List.of(left, right);
-        var futures = new ArrayList<java.util.concurrent.Future<ConcurrentResult>>();
+        var futures = new ArrayList<Future<ConcurrentResult>>();
         try {
             for (int i = 0; i < 2; i++) {
                 int index = i;
                 futures.add(workers.submit(() -> {
-                    barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    barrier.await(5, TimeUnit.SECONDS);
                     var call = calls.get(index); active(); check(requests.incrementAndGet() <= 100);
                     check(call.path().startsWith("/") && !call.path().contains(":") && !call.path().contains("#"));
                     var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + httpPort + "/api" + call.path()))
@@ -400,7 +453,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
                     try {
                         var pending = pair.get(index).sendAsync(request.build(), ignored -> new DiagnosticPrivacyRuntimeIT.BoundedBody());
                         HttpResponse<String> response;
-                        try { response = pending.get(10, java.util.concurrent.TimeUnit.SECONDS); }
+                        try { response = pending.get(10, TimeUnit.SECONDS); }
                         catch (Exception failure) { pending.cancel(true); throw new IllegalStateException("BUSINESS_HTTP_INCOMPLETE"); }
                         check(response.headers().firstValue("Referrer-Policy").orElse("").equals("no-referrer"));
                         JsonNode body = response.body().isBlank() ? JSON.createObjectNode() : JSON.readTree(response.body());
@@ -413,18 +466,18 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
                     } finally { inFlight.decrementAndGet(); }
                 }));
             }
-            barrier.await(5, java.util.concurrent.TimeUnit.SECONDS);
-            var results = List.of(futures.get(0).get(20, java.util.concurrent.TimeUnit.SECONDS), futures.get(1).get(20, java.util.concurrent.TimeUnit.SECONDS));
+            barrier.await(5, TimeUnit.SECONDS);
+            var results = List.of(futures.get(0).get(20, TimeUnit.SECONDS), futures.get(1).get(20, TimeUnit.SECONDS));
             return results;
         } finally {
             futures.forEach(future -> { if (!future.isDone()) future.cancel(false); });
-            workers.shutdown(); check(workers.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS));
+            workers.shutdown(); check(workers.awaitTermination(5, TimeUnit.SECONDS));
             for (var client : pair) { client.shutdown(); check(client.awaitTermination(Duration.ofSeconds(5)) && client.isTerminated()); }
         }
     }
     void contactMail() throws Exception {
         var attempt = smtp.takeAttempt(); check(attempt != null && attempt.status() == LoopbackSmtpFixture.Status.ACCEPTED);
-        var mime = new jakarta.mail.internet.MimeMessage(jakarta.mail.Session.getInstance(new Properties()), new ByteArrayInputStream(attempt.payload().getBytes(StandardCharsets.UTF_8)));
+        var mime = new MimeMessage(Session.getInstance(new Properties()), new ByteArrayInputStream(attempt.payload().getBytes(StandardCharsets.UTF_8)));
         check(mime.getAllRecipients().length == 1 && "recipient@example.invalid".equals(mime.getAllRecipients()[0].toString()));
     }
     int mailAttempts() { return smtp.attemptCount(); }
@@ -503,12 +556,12 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     PrivacyContactOracle.Row privacyContactRow(String assignedEmail,String assignedSubject) throws Exception {
         active();try(var connection=source.getConnection();var query=connection.prepareStatement("SELECT id,name,email,company,subject,message,createdAt FROM mensajes_contacto WHERE email=? AND subject=?")){
             query.setQueryTimeout(5);query.setString(1,assignedEmail);query.setString(2,assignedSubject);
-            try(var rows=query.executeQuery()){check(rows.next());var bytes=rows.getBytes(1);check(bytes!=null&&bytes.length==16);var b=java.nio.ByteBuffer.wrap(bytes);String id=new UUID(b.getLong(),b.getLong()).toString();
+            try(var rows=query.executeQuery()){check(rows.next());var bytes=rows.getBytes(1);check(bytes!=null&&bytes.length==16);var b=ByteBuffer.wrap(bytes);String id=new UUID(b.getLong(),b.getLong()).toString();
                 var original=new PrivacyContactOracle.Row(id,rows.getString(2),rows.getString(3),rows.getString(4),rows.getString(5),rows.getString(6),rows.getTimestamp(7).toLocalDateTime());check(!rows.next());active();return original;}
         }
     }
     /** No fixture monitor/active gate: STOP's closer may already hold it while joining this same original. */
-    java.util.concurrent.CompletionStage<Void> restoreContactErrorUnchanged() {
+    CompletionStage<Void> restoreContactErrorUnchanged() {
         var original=contactErrorOracle;check(original!=null);return original.restoreAndAssertUnchanged();
     }
     void diagnostic() { BusinessFixtureMain.diagnostic(stage, expectedStatus, observedStatus); }
@@ -538,7 +591,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
     private boolean closeApplication() {
         boolean complete = true;
         for (var worker : clientWorkers) {
-            try { worker.shutdown(); complete &= worker.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS); }
+            try { worker.shutdown(); complete &= worker.awaitTermination(5, TimeUnit.SECONDS); }
             catch (Throwable failure) { complete = false; }
         }
         for (var client : clients) {
@@ -559,7 +612,7 @@ final class BusinessAcceptanceFixture implements AutoCloseable {
         if (source != null) { try { source.close(); check(source.pool.isClosed()); } catch (Throwable failure) { complete = false; } }
         if (jpa != null) complete &= !jpa.isOpen();
         if (captureWorker != null) complete &= !captureWorker.isAlive() && workerLogged;
-        complete &= executors.stream().allMatch(java.util.concurrent.ExecutorService::isTerminated);
+        complete &= executors.stream().allMatch(ExecutorService::isTerminated);
         if (httpPort > 0) {
             try (var socket = new Socket()) {
                 socket.connect(new InetSocketAddress("127.0.0.1", httpPort), 1000);

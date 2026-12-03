@@ -3,10 +3,18 @@ package com.Guimero.GestionTotal.Security;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
 import com.Guimero.GestionTotal.SecurityConfig;
 import com.Guimero.GestionTotal.TestFixtures;
-import java.time.*;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.Date;
 import org.junit.jupiter.api.Test;
-import static org.junit.jupiter.api.Assertions.*;
+import org.springframework.security.oauth2.jwt.JwtValidationException;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class JwtClockTest {
     private static final String SECRET = "01234567890123456789012345678901";
@@ -27,7 +35,7 @@ class JwtClockTest {
         clock.now = clock.now.plus(Duration.ofHours(2)).plusSeconds(59);
         assertDoesNotThrow(() -> decoder.decode(tokens.access())); // Existing Nimbus skew is 60s.
         clock.now = clock.now.plusSeconds(2);
-        assertThrows(org.springframework.security.oauth2.jwt.JwtValidationException.class, () -> decoder.decode(tokens.access()));
+        assertThrows(JwtValidationException.class, () -> decoder.decode(tokens.access()));
         assertDoesNotThrow(() -> jwt.extractRefreshClaims(tokens.refresh()));
         clock.now = claims.getExpiration().toInstant().plusSeconds(1);
         assertThrows(io.jsonwebtoken.ExpiredJwtException.class, () -> jwt.extractRefreshClaims(tokens.refresh()));

@@ -2,9 +2,21 @@ package com.Guimero.GestionTotal;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.lang.reflect.Method;
+import java.lang.reflect.RecordComponent;
 import java.math.BigInteger;
-import java.util.*;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.platform.launcher.LauncherSessionListener;
+
 import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
 
 /** Pure DATA with FAKE caller identities/clocks; never admits an application/source owner or creates resources. */
@@ -144,7 +156,7 @@ class PrivacySessionBootstrapTest {
     @Test void recordsAndSignatureHaveNoProfileStageFactoryOrResourceCreator(){
         need(PrivacySessionBootstrap.Data.class.isRecord()&&PrivacySessionBootstrap.Base.class.isRecord());
         need(Arrays.stream(PrivacySessionBootstrap.Base.class.getRecordComponents()).allMatch(c->c.getType()==String.class));
-        need(Arrays.stream(PrivacySessionBootstrap.Data.class.getRecordComponents()).map(java.lang.reflect.RecordComponent::getType).toList()
+        need(Arrays.stream(PrivacySessionBootstrap.Data.class.getRecordComponents()).map(RecordComponent::getType).toList()
                 .equals(List.of(PrivacySessionBootstrap.Base.class,long.class,long.class)));
         var methods=Arrays.stream(PrivacySessionBootstrap.class.getDeclaredMethods()).filter(m->m.getName().equals("parse")).toList();
         need(methods.size()==1&&List.of(methods.getFirst().getParameterTypes()).equals(List.of(JsonNode.class,BusinessFixtureOutput.Ids.class,String.class,long.class,long.class,long.class)));
@@ -152,10 +164,10 @@ class PrivacySessionBootstrapTest {
     @Test void detectorPositiveAndNegativeControlsInspectOriginalRamBeforeProjection() throws Exception {
         var registry=new PrivacyCanaries();registry.register(PrivacyCanaries.Kind.BODY,"fictitious-bootstrap-control-private");
         try(var positive=new PrivacyCanaries.Capture(Set.of(PrivacyCanaries.Sink.DIAGNOSTIC))){
-            positive.stream(PrivacyCanaries.Sink.DIAGNOSTIC).write("fictitious-bootstrap-control-private".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            positive.stream(PrivacyCanaries.Sink.DIAGNOSTIC).write("fictitious-bootstrap-control-private".getBytes(StandardCharsets.UTF_8));
             positive.close();need(positive.evaluate(registry).state()==PrivacyCanaries.State.LEAK);}
         try(var negative=new PrivacyCanaries.Capture(Set.of(PrivacyCanaries.Sink.DIAGNOSTIC))){
-            negative.stream(PrivacyCanaries.Sink.DIAGNOSTIC).write("SAFE_CONTROL".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            negative.stream(PrivacyCanaries.Sink.DIAGNOSTIC).write("SAFE_CONTROL".getBytes(StandardCharsets.UTF_8));
             negative.close();need(negative.evaluate(registry).state()==PrivacyCanaries.State.CLEAN);}
     }
     private static final List<String> METHODS=List.of(
@@ -177,10 +189,10 @@ class PrivacySessionBootstrapTest {
             privateCode=own.equals(PrivacySessionBootstrap.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(BusinessFixtureOutput.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(BusinessBrowserProtocol.class.getProtectionDomain().getCodeSource().getLocation());need(privateCode);
-            var actual=Arrays.stream(PrivacySessionBootstrapTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(java.lang.reflect.Method::getName).toList();
+            var actual=Arrays.stream(PrivacySessionBootstrapTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(Method::getName).toList();
             need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
             var selections=METHODS.stream().map(name->new PrivacyTestLauncher.Selection(name,PrivacySessionBootstrapTest.class.getName(),name)).toList();
-            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,org.junit.platform.launcher.LauncherSessionListener.class,boolean.class,Map.class);
+            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,LauncherSessionListener.class,boolean.class,Map.class);
             execute.setAccessible(true);outcome=(PrivacyTestLauncher.Outcome)execute.invoke(null,selections,null,false,results);
             identities=results.size()==METHODS.size()&&METHODS.stream().allMatch(results::containsKey);
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}

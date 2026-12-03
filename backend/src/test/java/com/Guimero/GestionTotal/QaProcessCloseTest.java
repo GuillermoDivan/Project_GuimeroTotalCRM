@@ -1,9 +1,21 @@
 package com.Guimero.GestionTotal;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
-import java.nio.file.*;
-import java.util.*;
-import static org.junit.jupiter.api.Assertions.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /** Pure factory/protocol units: own filesystem and fake roots only, no ProcessBuilder/DB/app. */
 class QaProcessCloseTest {
@@ -13,7 +25,7 @@ class QaProcessCloseTest {
     @Test void descriptorBWithSelfConsistentIdentityCannotUseResourceA() throws Exception {
         Path directory = directory();
         try (var resource = QaProcessClose.prepare(directory.resolve("control"))) {
-            Object a = new Object(), b = new Object(); var supplied = new java.util.concurrent.atomic.AtomicReference<>(a);
+            Object a = new Object(), b = new Object(); var supplied = new AtomicReference<>(a);
             QaProcessClose.start(resource, () -> new QaProcessClose.Root() { public Object identity() { return supplied.get(); } public boolean alive() { return true; } }, ignored -> {});
             supplied.set(b); // Even a coherently changed adapter identity cannot replace the creation record.
             String before = Files.readString(resource.path());
@@ -55,7 +67,7 @@ class QaProcessCloseTest {
         try (var control = QaDirectShutdown.Control.create(directory.resolve("control"), "pure-run")) {
             control.stop();
             try (var receiver = QaDirectShutdown.Receiver.open(control.path, control.run, control.resource, control.controlHash)) {
-                var bootstrap = new java.util.concurrent.atomic.AtomicInteger();
+                var bootstrap = new AtomicInteger();
                 if (!receiver.stopped()) bootstrap.incrementAndGet();
                 assertEquals(0, bootstrap.get()); assertTrue(receiver.ack("BOUND").contains(control.controlHash));
             }
@@ -72,18 +84,18 @@ class QaProcessCloseTest {
         Path directory = directory();
         var resource = QaProcessClose.prepare(directory.resolve("control"));
         try {
-            var primary = new java.io.IOException("Reader installation failed");
+            var primary = new IOException("Reader installation failed");
             assertSame(primary, assertThrows(Exception.class, () -> QaProcessClose.start(resource, () -> root(new Object()), ignored -> { throw primary; })));
             assertTrue(Files.readString(resource.path()).contains("STOP_RESOURCE")); assertFalse(resource.verified());
             resource.close(); // idempotent even after rollback
-            QaProcessClose.preserve(primary, () -> { throw new java.io.IOException("Secondary failure"); });
+            QaProcessClose.preserve(primary, () -> { throw new IOException("Secondary failure"); });
             assertEquals(1, primary.getSuppressed().length);
         } finally { resource.close(); remove(directory); }
     }
     @Test void spawnFailureDisposesPreparedChannelWithoutProcessActions() throws Exception {
         Path directory = directory(); var resource = QaProcessClose.prepare(directory.resolve("control"));
         try {
-            assertThrows(Exception.class, () -> QaProcessClose.start(resource, () -> { throw new java.io.IOException("Creation failed"); }, ignored -> fail("installer must not run")));
+            assertThrows(Exception.class, () -> QaProcessClose.start(resource, () -> { throw new IOException("Creation failed"); }, ignored -> fail("installer must not run")));
             assertFalse(Files.readString(resource.path()).contains("STOP_RESOURCE")); resource.close();
         } finally { resource.close(); remove(directory); }
     }

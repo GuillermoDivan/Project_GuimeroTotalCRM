@@ -1,15 +1,26 @@
 package com.Guimero.GestionTotal;
 
-import org.junit.jupiter.api.*;
+import org.testcontainers.shaded.com.github.dockerjava.core.DefaultDockerClientConfig;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.exception.BadRequestException;
 import org.testcontainers.containers.ContainerLaunchException;
-import java.io.*;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import static com.Guimero.GestionTotal.PrivacyCase.require;
 import static com.Guimero.GestionTotal.PrivacyCase.expect;
-import static com.Guimero.GestionTotal.PrivacyRuntimeDiagnostics.*;
+import static com.Guimero.GestionTotal.PrivacyRuntimeDiagnostics.Code;
+import static com.Guimero.GestionTotal.PrivacyRuntimeDiagnostics.Stage;
+import static com.Guimero.GestionTotal.PrivacyRuntimeDiagnostics.Type;
+import static com.Guimero.GestionTotal.PrivacyRuntimeDiagnostics.below;
+import static com.Guimero.GestionTotal.PrivacyRuntimeDiagnostics.captureCode;
+import static com.Guimero.GestionTotal.PrivacyRuntimeDiagnostics.classify;
 
 /** No Docker client, daemon, container, Spring, SQL or SMTP. SDK configuration and fabricated failures only. */
 public class PrivacyRuntimeDiagnosticsTest {
@@ -41,8 +52,8 @@ public class PrivacyRuntimeDiagnosticsTest {
     }
     @Test void t03SdkConfigurationOnlyAgainstRecordedMinimum() {
         // Same prepared shaded docker-java-core builder, not DockerClientFactory/client()/Docker availability.
-        var defaults = org.testcontainers.shaded.com.github.dockerjava.core.DefaultDockerClientConfig.createDefaultConfigBuilder().build();
-        var explicit = org.testcontainers.shaded.com.github.dockerjava.core.DefaultDockerClientConfig.createDefaultConfigBuilder().withApiVersion("1.44").build();
+        var defaults = DefaultDockerClientConfig.createDefaultConfigBuilder().build();
+        var explicit = DefaultDockerClientConfig.createDefaultConfigBuilder().withApiVersion("1.44").build();
         String observed = defaults.getApiVersion().getVersion();
         String value = observed != null && observed.matches("1\\.[0-9]+") ? observed : "UNKNOWN";
         require("1.44".equals(explicit.getApiVersion().getVersion()));

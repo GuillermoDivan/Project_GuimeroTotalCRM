@@ -14,6 +14,6 @@ export const appConfig: ApplicationConfig = {
         scrollPositionRestoration: 'top',
       })
     ),
-    provideHttpClient(withInterceptors([rateLimitInterceptor, authInterceptor]))
-  ]
+    provideHttpClient(withInterceptors([rateLimitInterceptor, authInterceptor])),
+  ],
 };

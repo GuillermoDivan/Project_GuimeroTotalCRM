@@ -458,9 +458,11 @@ test('source binding preserves current routes five-field create role guards temp
   check(["path: 'iniciar-sesion'", "path: 'verificar-email'", "path: 'usuarios'", 'canActivate: [adminGuard]'].every(v => routes.includes(v)), 'CURRENT_ROUTES_GUARD');
   check(login.includes('Reenviar correo de confirmación') && login.includes('Iniciar Sesión') && login.includes('role="status"'), 'CURRENT_LOGIN_SELECTORS');
   check(users.includes('Nuevo Usuario') && users.includes("'Crear Usuario'") && formHtml.includes("'Crear Usuario'"), 'CURRENT_CREATE_SELECTORS');
-  const start = form.indexOf('this.userService.createUser({'), end = form.indexOf('}).pipe(', start), payload = form.slice(start, end);
-  check(start >= 0 && end > start && ['name', 'lastname', 'username', 'password', 'email'].every(k => payload.includes(k + ': data.' + k))
-    && !/role:|confirmPassword/.test(payload), 'CURRENT_FIVE_FIELD_PAYLOAD');
+  const match = form.match(/this\s*\.\s*userService\s*\.\s*createUser\s*\(\s*\{([^{}]*)\}\s*\)\s*\.\s*pipe\s*\(/);
+  const fields = match ? match[1].split(',').map(field => field.trim()) : [];
+  if (fields.at(-1) === '') fields.pop();
+  check(match && fields.length === 5 && ['name', 'lastname', 'username', 'password', 'email'].every(k =>
+    fields.filter(field => new RegExp(`^${k}\\s*:\\s*data\\s*\\.\\s*${k}$`).test(field)).length === 1), 'CURRENT_FIVE_FIELD_PAYLOAD');
   check(navbar.includes('Cerrar sesión') && verify.includes('Email confirmado') && verify.includes('verify-success') && verify.includes('verify-error'), 'CURRENT_LOGOUT_VERIFY_SELECTORS');
   check(userController.includes("hasRole('ADMIN')") && userController.includes('CreationOrigin.ADMIN') && userController.includes('HttpStatus.CREATED')
     && creation.includes('user.setRole(RoleEnum.USER)') && creation.includes('user.setEnabled(true)') && creation.includes('user.setEmailVerified(false)'), 'CURRENT_NO_ESCALATION');

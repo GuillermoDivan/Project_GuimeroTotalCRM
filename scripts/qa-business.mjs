@@ -14,7 +14,7 @@ export const businessApiEntries = Object.freeze([
   Object.freeze({ id: 'BA11', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'companyUniquenessValidationAndDisabledWritesPreserveRows' }),
   Object.freeze({ id: 'BA12', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'clientUniquenessOptionalAndMissingDisabledRelationsAreReal' }),
   Object.freeze({ id: 'BA13', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'taskValidationMissingDisabledRelationsAndDeleteRemainConsistent' }),
-  Object.freeze({ id: 'BA14', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'userDeletesPreserveActiveHiddenAndConfirmationRelations' }),
+  Object.freeze({ id: 'BA14', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'userDeletesPreserveActiveAndHiddenRelationsAndRemoveConfirmation' }),
   Object.freeze({ id: 'BA15', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'pageCapsSearchAndResponsibleFilterUseFreshRows' }),
   Object.freeze({ id: 'CA01', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'concurrentEmailUniquenessPreservesSingleAccountAndToken' }),
   Object.freeze({ id: 'CA02', className: 'com.Guimero.GestionTotal.BusinessConstraintsMySqlIT', method: 'concurrentCuitUniquenessPreservesSingleCompany' }),

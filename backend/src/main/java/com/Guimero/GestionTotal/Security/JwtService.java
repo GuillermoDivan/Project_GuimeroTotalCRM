@@ -1,17 +1,20 @@
 package com.Guimero.GestionTotal.Security;
+
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Entities.User;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
+import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Date;
+import java.util.Objects;
+import java.util.UUID;
+import javax.crypto.SecretKey;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import javax.crypto.SecretKey;
-import java.nio.charset.StandardCharsets;
-import java.time.Instant;
-import java.time.Clock;
-import java.util.Date;
-import java.util.UUID;
 
 @Service
 public class JwtService {
@@ -31,7 +34,7 @@ public class JwtService {
         this(secret, accessTokenExpiration, refreshTokenExpiration, Clock.systemUTC());
     }
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired
     public JwtService(
             @Value("${security.jwt.secret}") String secret,
             @Value("${security.jwt.access-token-expiration}") long accessTokenExpiration,
@@ -41,7 +44,7 @@ public class JwtService {
         this.signingKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.accessTokenExpiration = accessTokenExpiration;
         this.refreshTokenExpiration = refreshTokenExpiration;
-        this.clock = java.util.Objects.requireNonNull(clock);
+        this.clock = Objects.requireNonNull(clock);
     }
 
     public AuthTokenResponseDTO issueTokens(User user) {

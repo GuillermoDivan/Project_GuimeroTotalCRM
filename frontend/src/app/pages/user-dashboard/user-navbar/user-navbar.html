@@ -10,7 +10,7 @@
           <i class="bi bi-person-badge"></i><span>Usuarios</span>
         </a>
         <a routerLink="contactos" routerLinkActive="active" class="topbar-link">
-           <i class="bi bi-envelope"></i><span>Contactos</span>
+          <i class="bi bi-envelope"></i><span>Contactos</span>
         </a>
       }
       <a routerLink="clientes" routerLinkActive="active" class="topbar-link">
@@ -25,7 +25,12 @@
     </div>
     <div class="topbar-actions">
       <app-theme-toggle></app-theme-toggle>
-      <button type="button" (click)="logout()" [disabled]="limits.remainingOperation('auth/logout') > 0" class="btn btn-outline-danger logout-btn">
+      <button
+        type="button"
+        (click)="logout()"
+        [disabled]="limits.remainingOperation('auth/logout') > 0"
+        class="btn btn-outline-danger logout-btn"
+      >
         <i class="bi bi-box-arrow-right"></i><span>Cerrar sesión</span>
       </button>
     </div>

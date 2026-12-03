@@ -1,19 +1,28 @@
 package com.Guimero.GestionTotal.Migrations;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.springframework.context.ConfigurableApplicationContext;
-import java.nio.file.*;
+import com.zaxxer.hikari.HikariDataSource;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.sql.Connection;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.context.ConfigurableApplicationContext;
 
 /** Only the directly launched migration JVM's handles. Never looks up or kills another process. */
 public final class MigrationFixtureControl {
     private static final Set<Connection> connections = ConcurrentHashMap.newKeySet();
     private static final Set<ConfigurableApplicationContext> contexts = ConcurrentHashMap.newKeySet();
-    private static final Set<com.zaxxer.hikari.HikariDataSource> pools = ConcurrentHashMap.newKeySet();
+    private static final Set<HikariDataSource> pools = ConcurrentHashMap.newKeySet();
     private static final Set<Thread> poolThreads = ConcurrentHashMap.newKeySet();
     private static final Set<OwnedMigrationMysql> databases = ConcurrentHashMap.newKeySet();
     private static final AtomicBoolean cancelled = new AtomicBoolean();
@@ -33,16 +42,16 @@ public final class MigrationFixtureControl {
     static void finishedOpening() { opening.decrementAndGet(); }
     static void closed(Connection connection) { connections.remove(connection); }
     static void context(ConfigurableApplicationContext context) { requireActive(); contexts.add(context); }
-    static void pool(com.zaxxer.hikari.HikariDataSource pool) { requireActive(); pools.add(pool); }
+    static void pool(HikariDataSource pool) { requireActive(); pools.add(pool); }
     static Thread poolThread(Runnable work) {
         var thread = new Thread(work, "crm051-hikari-owned-" + poolThreads.size()); thread.setDaemon(true); poolThreads.add(thread); return thread;
     }
     static boolean awaitPoolThreads() {
-        long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         for (var thread : List.copyOf(poolThreads)) {
             long remaining = until - System.nanoTime();
             if (remaining <= 0) break;
-            try { thread.join(Math.max(1, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(remaining))); }
+            try { thread.join(Math.max(1, TimeUnit.NANOSECONDS.toMillis(remaining))); }
             catch (InterruptedException error) { Thread.currentThread().interrupt(); return false; }
         }
         return poolThreads.stream().noneMatch(Thread::isAlive);
@@ -83,7 +92,7 @@ public final class MigrationFixtureControl {
             try { connection.abort(Runnable::run); connection.close(); connections.remove(connection); }
             catch (Exception error) { complete = false; inventoryErrors.add("connection-close:" + error.getClass().getSimpleName()); }
         }
-        long until = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
         while (opening.get() > 0 && System.nanoTime() < until) {
             try { Thread.sleep(50); } catch (InterruptedException error) { Thread.currentThread().interrupt(); complete = false; break; }
         }

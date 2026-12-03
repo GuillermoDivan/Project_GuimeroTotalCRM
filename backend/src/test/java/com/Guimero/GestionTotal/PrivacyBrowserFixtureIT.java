@@ -1,14 +1,35 @@
 package com.Guimero.GestionTotal;
 
-import org.junit.jupiter.api.Test;
-import java.io.*;
-import java.net.*;
-import java.net.http.*;
-import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.*;
-import java.util.concurrent.*;
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.node.ObjectNode;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketTimeoutException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.security.SecureRandom;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+import org.junit.jupiter.api.Test;
+
 import static com.Guimero.GestionTotal.BusinessAcceptanceFixture.check;
 
 /** PF00 is backend+broker readiness with a SAME-JVM Java TCP peer, not Node/Chromium/E2-B. */
@@ -91,7 +112,7 @@ class PrivacyBrowserFixtureIT {
         check(nowEpoch>=0&&end>nowEpoch&&end<=9_007_199_254_740_991L&&end-nowEpoch<=600000);
         long elapsed=nowNanos-preparationNanos;check(elapsed>=0&&elapsed<600_000_000_000L);
         long remaining=Math.min((end-nowEpoch)*1_000_000L,600_000_000_000L-elapsed);check(remaining>0);
-        var base=((com.fasterxml.jackson.databind.node.ObjectNode)node).deepCopy();base.remove("deadlineEpoch");
+        var base=((ObjectNode)node).deepCopy();base.remove("deadlineEpoch");
         return new PublicBootstrap(parseBootstrap(base,ids,"PUBLIC_AUTH_MAIL"),end,nowNanos+remaining);
     }
     static void preparePublic(InputStream input) throws Exception {
@@ -113,17 +134,17 @@ class PrivacyBrowserFixtureIT {
     /** Retained facts around the genuine bridge; test controls may pass an explicitly fake Activity/clock. */
     static final class PublicExchange {
         private final PrivacyPublicAuthMailBridge bridge;private final PrivacyPublicAuthMailBridge.Activity activity;
-        private final long deadline;private final java.util.function.LongSupplier clock;
+        private final long deadline;private final LongSupplier clock;
         private final int expectedDispatches;
         private boolean authenticated,authFlushed,firstRegistration=true,invalid;private int dispatched;
-        PublicExchange(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
+        PublicExchange(PrivacyPublicAuthMailBridge bridge,long deadline,LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
             this(bridge,deadline,clock,activity,false);
         }
         /** Source-fixed negative exchange; the legacy seven-dispatch constructor remains for positive controls. */
-        static PublicExchange withInvalid(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
+        static PublicExchange withInvalid(PrivacyPublicAuthMailBridge bridge,long deadline,LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity) {
             return new PublicExchange(bridge,deadline,clock,activity,true);
         }
-        private PublicExchange(PrivacyPublicAuthMailBridge bridge,long deadline,java.util.function.LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity,boolean withInvalid) {
+        private PublicExchange(PrivacyPublicAuthMailBridge bridge,long deadline,LongSupplier clock,PrivacyPublicAuthMailBridge.Activity activity,boolean withInvalid) {
             this.bridge=Objects.requireNonNull(bridge);this.deadline=deadline;this.clock=Objects.requireNonNull(clock);this.activity=Objects.requireNonNull(activity);
             expectedDispatches=withInvalid?9:7;
         }
@@ -169,7 +190,7 @@ class PrivacyBrowserFixtureIT {
         private final BusinessBrowserProtocol.PrivacyRegistration registration;
         private final String apiOrigin;
         private int inputs,acknowledgedInputs;
-        private final java.util.function.LongSupplier clock;
+        private final LongSupplier clock;
         @FunctionalInterface interface Activity {void check() throws Exception;}
         private final Activity activity;
         private final long deadline;
@@ -177,18 +198,18 @@ class PrivacyBrowserFixtureIT {
         BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin) {
             this(binding,registry,apiOrigin,System::nanoTime);
         }
-        BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin,java.util.function.LongSupplier clock) {
+        BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin,LongSupplier clock) {
             this(binding,registry,apiOrigin,clock,()->{});
         }
-        BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin,java.util.function.LongSupplier clock,Activity activity) {
+        BuildInputExchange(BusinessBrowserProtocol.Binding binding,PrivacyCanaries registry,String apiOrigin,LongSupplier clock,Activity activity) {
             this.binding=Objects.requireNonNull(binding);this.apiOrigin=loopbackOrigin(apiOrigin);
             this.clock=Objects.requireNonNull(clock);this.activity=Objects.requireNonNull(activity);deadline=clock.getAsLong()+600000000000L;
             registration=BusinessBrowserProtocol.privacyOperation(binding,registry,BusinessBrowserProtocol.PrivacyFlow.AUTH_MAIL,BusinessBrowserProtocol.PrivacyPhase.INPUTS);
         }
         // Called only after the corresponding ACK has actually been flushed to the retained socket.
-        private void requireActive() throws Exception {activity.check();if(deadline-clock.getAsLong()<=0)throw new java.net.SocketTimeoutException("PRIVACY_BUILD_DEADLINE");}
+        private void requireActive() throws Exception {activity.check();if(deadline-clock.getAsLong()<=0)throw new SocketTimeoutException("PRIVACY_BUILD_DEADLINE");}
         void inputAcknowledged() {try{requireActive();check(!invalid&&authenticated&&!tokens&&!eof&&acknowledgedInputs<3&&inputs==acknowledgedInputs+1);acknowledgedInputs++;}catch(Exception failure){throw rejected();}}
-        JsonNode readNext(InputStream input,java.net.Socket socket) throws Exception {
+        JsonNode readNext(InputStream input,Socket socket) throws Exception {
             try{requireActive();check(!invalid&&!eof);
                 var node=BusinessBrowserProtocol.readBuild(input,socket,authenticated&&inputs==3&&acknowledgedInputs==3&&!tokens,deadline,clock);
                 requireActive();return node; // The retained owner's STOP/deadline may have changed while blocked, including EOF.
@@ -397,7 +418,7 @@ class PrivacyBrowserFixtureIT {
         private boolean closed;
         Broker(BusinessAcceptanceFixture f) throws Exception {
             this.f=f;
-            byte[] nonce=new byte[32];new java.security.SecureRandom().nextBytes(nonce);
+            byte[] nonce=new byte[32];new SecureRandom().nextBytes(nonce);
             binding=new BusinessBrowserProtocol.Binding(f.owner.ids.run(),f.owner.ids.resource().toString(),f.owner.ids.operation().toString(),
                     UUID.randomUUID().toString(),Base64.getUrlEncoder().withoutPadding().encodeToString(nonce));
             f.owner.registry.register(PrivacyCanaries.Kind.PASSWORD,binding.nonce());

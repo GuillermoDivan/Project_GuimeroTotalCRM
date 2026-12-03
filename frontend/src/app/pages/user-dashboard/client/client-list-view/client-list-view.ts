@@ -26,7 +26,7 @@ import { RateLimitService } from '../../../../services/rate-limit.service';
     DataTable,
     TableTemplateDirective,
     HasRoleDirective,
-    DatePipe
+    DatePipe,
   ],
   templateUrl: './client-list-view.html',
   styleUrl: './client-list-view.css',
@@ -84,13 +84,17 @@ export class ClientListView implements OnInit {
     setTimeout(() => this.toastOpen.set(false), 5000);
   }
 
-  filteredClientList = computed(() => this.authService.isAdmin()
-    ? this.clientList()
-    : this.clientList().filter((client) => client.enabled));
+  filteredClientList = computed(() =>
+    this.authService.isAdmin()
+      ? this.clientList()
+      : this.clientList().filter((client) => client.enabled)
+  );
 
-  emptyMessage = computed(() => this.authService.isAdmin()
-    ? 'No se encontraron clientes.'
-    : 'No se encontraron clientes activos.');
+  emptyMessage = computed(() =>
+    this.authService.isAdmin()
+      ? 'No se encontraron clientes.'
+      : 'No se encontraron clientes activos.'
+  );
 
   responsibleDisplayName(client: Client): string {
     const fullName = [client.responsibleName, client.responsibleLastname]
@@ -109,32 +113,38 @@ export class ClientListView implements OnInit {
       return 'Sin empresa';
     }
 
-    return this.companies().find((company) => company.id === client.companyId)?.name
-      ?? 'Empresa no disponible';
+    return (
+      this.companies().find((company) => company.id === client.companyId)?.name ??
+      'Empresa no disponible'
+    );
   }
 
   ngOnInit(): void {
     this.loadCompanies();
     this.searchSubject
       .pipe(
-        switchMap(({ term, page }) => timer(100).pipe(switchMap(() => {
-          this.loadingClients.set(true);
-          const request = term
-            ? this.clientService.searchClients(term, page - 1, this.pageSize)
-            : this.clientService.getClientList(page - 1, this.pageSize);
-          return request.pipe(
-            finalize(() => this.loadingClients.set(false)),
-            catchError((error) => {
-              if (error.status === 429) return EMPTY;
-              console.error('No se pudo cargar la lista de clientes.');
-              this.showToast(
-                'No se pudo cargar la lista de clientes. Comuníquese con administración si el error persiste.',
-                'error'
+        switchMap(({ term, page }) =>
+          timer(100).pipe(
+            switchMap(() => {
+              this.loadingClients.set(true);
+              const request = term
+                ? this.clientService.searchClients(term, page - 1, this.pageSize)
+                : this.clientService.getClientList(page - 1, this.pageSize);
+              return request.pipe(
+                finalize(() => this.loadingClients.set(false)),
+                catchError((error) => {
+                  if (error.status === 429) return EMPTY;
+                  console.error('No se pudo cargar la lista de clientes.');
+                  this.showToast(
+                    'No se pudo cargar la lista de clientes. Comuníquese con administración si el error persiste.',
+                    'error'
+                  );
+                  return EMPTY;
+                })
               );
-              return EMPTY;
             })
-          );
-        }))),
+          )
+        ),
         takeUntil(this.destroy$)
       )
       .subscribe((response) => {
@@ -150,7 +160,10 @@ export class ClientListView implements OnInit {
       .pipe(takeUntil(this.destroy$))
       .subscribe({
         next: (companies) => this.companies.set(companies),
-        error: (error) => { if (error.status !== 429) this.showToast('No se pudo cargar el nombre de las empresas.', 'error'); },
+        error: (error) => {
+          if (error.status !== 429)
+            this.showToast('No se pudo cargar el nombre de las empresas.', 'error');
+        },
       });
   }
 

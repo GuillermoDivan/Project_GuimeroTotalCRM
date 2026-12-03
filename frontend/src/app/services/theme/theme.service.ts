@@ -9,12 +9,12 @@ export class ThemeService {
   readonly isDark = signal(false);
 
   constructor() {
-    const storedTheme = typeof localStorage !== 'undefined'
-      ? localStorage.getItem(this.storageKey)
-      : null;
-    const systemPrefersDark = typeof window !== 'undefined'
-      && typeof window.matchMedia === 'function'
-      && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const storedTheme =
+      typeof localStorage !== 'undefined' ? localStorage.getItem(this.storageKey) : null;
+    const systemPrefersDark =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: dark)').matches;
 
     this.setDark(storedTheme === 'dark' || (!storedTheme && systemPrefersDark), false);
   }

@@ -1032,9 +1032,20 @@ export async function runBusinessControls(javaHome, selector = 'fixture-controls
   if (!Object.hasOwn(businessNativeSelections, selector) || !selector.startsWith('fixture-')) throw new Error('BUSINESS_CONTROL_SELECTOR_REJECTED');
   return withReservation(release => runSelection(javaHome, selector, null, release));
 }
-export function runBusinessApi(javaHome,dockerOptions={}) {return runBusinessApiSelection(javaHome,dockerOptions,false);}
-export function runBusinessApiRest(javaHome,dockerOptions={}) {return runBusinessApiSelection(javaHome,dockerOptions,true);}
-async function runBusinessApiSelection(javaHome, dockerOptions,remaining) {
+const firstBusinessSelectors = Object.freeze(['business-api','business-session-api','business-confirmation-api','business-contact-users-api']);
+export function businessBatchPlan(selection) {
+  if (!['FULL','FIRST','REMAINDER'].includes(selection)) throw new Error('BUSINESS_BATCH_SELECTION_REJECTED');
+  const all = Object.keys(businessNativeSelections).filter(selector => selector.startsWith('business-') && selector.endsWith('api'));
+  if (!firstBusinessSelectors.every(selector => all.includes(selector))) throw new Error('BUSINESS_BATCH_INVENTORY_CHANGED');
+  const selectors = all.filter(selector => selection === 'FULL' || (selection === 'FIRST') === firstBusinessSelectors.includes(selector))
+    .sort((left,right)=>Number(left==='business-uniqueness-api')-Number(right==='business-uniqueness-api'));
+  return Object.freeze({ selection, selectors: Object.freeze(selectors) });
+}
+export function runBusinessApi(javaHome,dockerOptions={}) {return runBusinessApiSelection(javaHome,dockerOptions,'FULL');}
+export function runBusinessApiFirst(javaHome,dockerOptions={}) {return runBusinessApiSelection(javaHome,dockerOptions,'FIRST');}
+export function runBusinessApiRest(javaHome,dockerOptions={}) {return runBusinessApiSelection(javaHome,dockerOptions,'REMAINDER');}
+async function runBusinessApiSelection(javaHome, dockerOptions, selection) {
+  const plan = businessBatchPlan(selection);
   return withReservation(async release => {
     const controls = await runSelection(javaHome, 'fixture-controls', null, undefined, dockerOptions);
     if (!controls.passed) throw new Error('BUSINESS_NATIVE_CONTROLS_FAILED');
@@ -1046,9 +1057,7 @@ async function runBusinessApiSelection(javaHome, dockerOptions,remaining) {
     controls.restartStopRun = restartStop.run;
     // This receipt is the actual result of the closed child above, not a JSON/ready flag input.
     const groups = [];
-    const selectors = Object.keys(businessNativeSelections).filter(selector => selector.startsWith('business-') && selector.endsWith('api'))
-      .filter(selector=>!remaining||!['business-api','business-session-api','business-confirmation-api','business-contact-users-api'].includes(selector))
-      .sort((left,right)=>Number(left==='business-uniqueness-api')-Number(right==='business-uniqueness-api'));
+    const selectors = plan.selectors;
     for (const selector of selectors) {
       const evidence = await runSelection(javaHome, selector, controls, undefined, dockerOptions);
       groups.push(evidence);
@@ -1057,14 +1066,15 @@ async function runBusinessApiSelection(javaHome, dockerOptions,remaining) {
       if (!evidence.cleanup?.verified || !evidence.dockerCleanup?.verified || !evidence.privacy?.verified || !evidence.stable || evidence.cancelled) break;
     }
     await release(); // Do not persist an aggregate PASS before the batch reservation is released.
-    const aggregate = { schema: 1, scope: 'API_MYSQL_CLOSED_GROUPS_NOT_BROWSER_OR_GLOBAL_ACCEPTANCE',selection:remaining?'REMAINDER':'FULL', reservationReleased: true,
+    const aggregate = { schema: 1, scope: 'API_MYSQL_CLOSED_GROUPS_NOT_BROWSER_OR_GLOBAL_ACCEPTANCE',selection:plan.selection, reservationReleased: true,
       passed: groups.length === selectors.length && groups.every(group => group.passed),
       tests: groups.reduce((count, group) => count + (group.summary?.tests ?? 0), 0),
       groups: groups.map(group => ({ selector: group.selector, run: group.run, passed: group.passed, sourceSha256: group.source.sha256 })),
       controls: { run: controls.run, stopRun: controls.stopRun, restartStopRun: controls.restartStopRun } };
     const report = await owned(path.join(root, 'reports', 'crm054-api', `batch-${randomUUID()}.json`));
     await writeFile(report, JSON.stringify(aggregate, null, 2) + '\n', { flag: 'wx' });
-    console.log(`CRM-054 ${remaining?'business-api-rest':'business-api'} groups=${groups.length}/${selectors.length} tests=${aggregate.tests} result=${aggregate.passed ? 'PASS' : 'FAIL_OR_INCOMPLETE'} report=${path.relative(root, report)}`);
+    const command = selection === 'FIRST' ? 'business-api-first' : selection === 'REMAINDER' ? 'business-api-rest' : 'business-api';
+    console.log(`CRM-054 ${command} groups=${groups.length}/${selectors.length} tests=${aggregate.tests} result=${aggregate.passed ? 'PASS' : 'FAIL_OR_INCOMPLETE'} report=${path.relative(root, report)}`);
     return aggregate;
   });
 }

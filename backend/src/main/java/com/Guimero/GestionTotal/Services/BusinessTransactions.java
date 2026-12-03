@@ -1,9 +1,9 @@
 package com.Guimero.GestionTotal.Services;
 
+import java.util.function.Supplier;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
-import java.util.function.Supplier;
 
 /** Starts business work only after the non-transactional admission boundary has returned. */
 @Component

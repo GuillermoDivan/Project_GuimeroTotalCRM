@@ -1,12 +1,16 @@
 package com.Guimero.GestionTotal;
 
-import java.io.PrintStream;
+import com.github.dockerjava.api.exception.BadRequestException;
 import java.io.IOException;
+import java.io.PrintStream;
 import java.net.SocketException;
 import java.sql.SQLException;
-import java.util.*;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Objects;
 import java.util.concurrent.TimeoutException;
-import com.github.dockerjava.api.exception.BadRequestException;
+import java.util.regex.Pattern;
 import org.testcontainers.containers.ContainerLaunchException;
 
 /** Diagnostic projection only. Never retains a Throwable/message, performs I/O, or authorizes success. */
@@ -66,7 +70,7 @@ final class PrivacyRuntimeDiagnostics {
             for (int depth = 0; failure != null && depth < 16 && visited.add(failure); depth++, failure = failure.getCause()) {
                 String message = failure.getMessage(); if (message != null && message.length() > 4096) message = null;
                 if (failure instanceof BadRequestException) {
-                    if (message != null && java.util.regex.Pattern.compile("client version 1\\.[0-9]+ is too old\\. Minimum supported API version is 1\\.[0-9]+")
+                    if (message != null && Pattern.compile("client version 1\\.[0-9]+ is too old\\. Minimum supported API version is 1\\.[0-9]+")
                             .matcher(message).find()) return new Observation(stage, Code.DOCKER_API_INCOMPATIBLE, Type.DOCKER_BAD_REQUEST);
                     fallback = new Observation(stage, Code.DOCKER_BAD_REQUEST, Type.DOCKER_BAD_REQUEST);
                 } else if (failure instanceof SQLException) return new Observation(stage, Code.SQL_IDENTITY_REJECTED, Type.SQL);

@@ -19,7 +19,9 @@ describe('active CRUD forms', () => {
       updateClient: vi.fn(),
     };
     const companyService = { getCompanyOptions: vi.fn().mockReturnValue(of([])) };
-    const userService = { getUserOptions: vi.fn().mockReturnValue(of([{ id: 'u1', enabled: true }])) };
+    const userService = {
+      getUserOptions: vi.fn().mockReturnValue(of([{ id: 'u1', enabled: true }])),
+    };
     const fixture = createFixture(ClientForm, [
       { provide: ClientService, useValue: clientService },
       { provide: CompanyService, useValue: companyService },
@@ -29,22 +31,38 @@ describe('active CRUD forms', () => {
     const component = fixture.componentInstance;
     component.ngOnInit();
     component.form.setValue({
-      name: 'Ana', lastname: 'Lopez', email: 'ana@test.local', dni: '12345678',
-      dateOfBirth: '1990-01-01', phone: '1112223333', companyId: null,
-      responsibleUserId: 'u1', status: 'LEAD',
+      name: 'Ana',
+      lastname: 'Lopez',
+      email: 'ana@test.local',
+      dni: '12345678',
+      dateOfBirth: '1990-01-01',
+      phone: '1112223333',
+      companyId: null,
+      responsibleUserId: 'u1',
+      status: 'LEAD',
     });
     const saved = vi.fn();
     component.saved.subscribe(saved);
     component.submit();
-    expect(clientService.createClient).toHaveBeenCalledWith(expect.objectContaining({ name: 'Ana', dni: '12345678' }));
+    expect(clientService.createClient).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Ana', dni: '12345678' })
+    );
     expect(saved).toHaveBeenCalled();
     expect(component.isCreating()).toBe(false);
 
-    clientService.createClient.mockReturnValue(throwError(() => ({ error: { errors: { email: ['duplicate'] } } })));
+    clientService.createClient.mockReturnValue(
+      throwError(() => ({ error: { errors: { email: ['duplicate'] } } }))
+    );
     component.form.setValue({
-      name: 'Ana', lastname: 'Lopez', email: 'ana@test.local', dni: '12345678',
-      dateOfBirth: '1990-01-01', phone: '1112223333', companyId: null,
-      responsibleUserId: 'u1', status: 'LEAD',
+      name: 'Ana',
+      lastname: 'Lopez',
+      email: 'ana@test.local',
+      dni: '12345678',
+      dateOfBirth: '1990-01-01',
+      phone: '1112223333',
+      companyId: null,
+      responsibleUserId: 'u1',
+      status: 'LEAD',
     });
     component.submit();
     expect(component.serverError()).toContain('email ingresado ya está registrado');
@@ -52,11 +70,17 @@ describe('active CRUD forms', () => {
 
   it('updates an existing company and handles update failures', () => {
     const companyService = {
-      getCompanyById: vi.fn().mockReturnValue(of({ id: 'co1', name: 'Acme', cuit: '20-12345678-3', email: 'a@test.local', phone: null })),
+      getCompanyById: vi
+        .fn()
+        .mockReturnValue(
+          of({ id: 'co1', name: 'Acme', cuit: '20-12345678-3', email: 'a@test.local', phone: null })
+        ),
       createCompany: vi.fn(),
       updateCompany: vi.fn().mockReturnValue(of({ id: 'co1' })),
     };
-    const fixture = createFixture(CompanyForm, [{ provide: CompanyService, useValue: companyService }]);
+    const fixture = createFixture(CompanyForm, [
+      { provide: CompanyService, useValue: companyService },
+    ]);
     fixture.componentRef.setInput('companyIdInput', 'co1');
     const component = fixture.componentInstance;
     component.ngOnInit();
@@ -65,7 +89,10 @@ describe('active CRUD forms', () => {
     const saved = vi.fn();
     component.saved.subscribe(saved);
     component.submit();
-    expect(companyService.updateCompany).toHaveBeenCalledWith('co1', expect.objectContaining({ name: 'Acme' }));
+    expect(companyService.updateCompany).toHaveBeenCalledWith(
+      'co1',
+      expect.objectContaining({ name: 'Acme' })
+    );
     expect(saved).toHaveBeenCalled();
 
     companyService.updateCompany.mockReturnValue(throwError(() => new Error('unavailable')));
@@ -75,16 +102,37 @@ describe('active CRUD forms', () => {
 
   it('creates a user and omits an empty password when editing', () => {
     const userService = {
-      getUserById: vi.fn().mockReturnValue(of({ id: 'u1', name: 'Ana', lastname: 'Lopez', username: 'ana', email: 'a@test.local', role: 'USER', enabled: false })),
+      getUserById: vi.fn().mockReturnValue(
+        of({
+          id: 'u1',
+          name: 'Ana',
+          lastname: 'Lopez',
+          username: 'ana',
+          email: 'a@test.local',
+          role: 'USER',
+          enabled: false,
+        })
+      ),
       createUser: vi.fn().mockReturnValue(of({ id: 'u1' })),
       updateUser: vi.fn().mockReturnValue(of({ id: 'u1' })),
     };
-    const createFixtureInstance = createFixture(UserForm, [{ provide: UserService, useValue: userService }]);
+    const createFixtureInstance = createFixture(UserForm, [
+      { provide: UserService, useValue: userService },
+    ]);
     const create = createFixtureInstance.componentInstance;
     create.ngOnInit();
-    create.form.setValue({ username: 'ana', password: 'secret', name: 'Ana', lastname: 'Lopez', email: 'a@test.local', role: 'USER' });
+    create.form.setValue({
+      username: 'ana',
+      password: 'secret',
+      name: 'Ana',
+      lastname: 'Lopez',
+      email: 'a@test.local',
+      role: 'USER',
+    });
     create.saveUser();
-    expect(userService.createUser).toHaveBeenCalledWith(expect.objectContaining({ username: 'ana', password: 'secret' }));
+    expect(userService.createUser).toHaveBeenCalledWith(
+      expect.objectContaining({ username: 'ana', password: 'secret' })
+    );
 
     expect(create.form.controls.password.hasError('required')).toBe(true);
   });
@@ -95,11 +143,21 @@ describe('active CRUD forms', () => {
     };
     const fixture = createFixture(Contact, [{ provide: ContactService, useValue: contactService }]);
     const component = fixture.componentInstance;
-    component.formData = { name: ' Ana ', email: 'ana@test.local', company: ' Acme ', subject: ' Need help ', message: ' Details ' };
+    component.formData = {
+      name: ' Ana ',
+      email: 'ana@test.local',
+      company: ' Acme ',
+      subject: ' Need help ',
+      message: ' Details ',
+    };
     const form = { valid: true, resetForm: vi.fn() } as any;
     component.handleSubmit(form);
     expect(contactService.createContact).toHaveBeenCalledWith({
-      name: 'Ana', email: 'ana@test.local', company: 'Acme', subject: 'Need help', message: 'Details',
+      name: 'Ana',
+      email: 'ana@test.local',
+      company: 'Acme',
+      subject: 'Need help',
+      message: 'Details',
     });
     expect(form.resetForm).toHaveBeenCalled();
     expect(component.isSubmitting()).toBe(false);

@@ -12,7 +12,7 @@ export class Navbar {
   isMenuOpen = signal(false);
 
   toggleMenu() {
-    this.isMenuOpen.update(val => !val);
+    this.isMenuOpen.update((val) => !val);
   }
 
   scrollToSection(id: string) {

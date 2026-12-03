@@ -1,13 +1,35 @@
 package com.Guimero.GestionTotal;
 
+import java.lang.reflect.Method;
+import org.junit.platform.engine.TestExecutionResult;
+import org.junit.platform.engine.support.descriptor.MethodSource;
+import org.junit.platform.launcher.LauncherSession;
+import org.junit.platform.launcher.LauncherSessionListener;
+import org.junit.platform.launcher.TestExecutionListener;
+import org.junit.platform.launcher.TestIdentifier;
+
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import java.io.*;
-import java.time.*;
-import java.util.*;
-import java.util.concurrent.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
 
 /** Genuine Bridge/Oracle/registration/registry. Activity, clocks, streams, claims/HTTP/SQL/SMTP are all FAKE. */
 class PrivacySessionBridgeTest {
@@ -230,11 +252,11 @@ class PrivacySessionBridgeTest {
         var results=new LinkedHashMap<String,String>();var seen=new HashSet<String>();boolean[] unique={true};
         try{capture.installSystemStreams();need(args.length==0);var own=PrivacySessionBridgeTest.class.getProtectionDomain().getCodeSource().getLocation();
             privateCode=own.equals(PrivacySessionBridge.class.getProtectionDomain().getCodeSource().getLocation())&&own.equals(PrivacySessionOracle.class.getProtectionDomain().getCodeSource().getLocation());need(privateCode);
-            var actual=Arrays.stream(PrivacySessionBridgeTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(java.lang.reflect.Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
-            var tracker=new org.junit.platform.launcher.LauncherSessionListener(){public void launcherSessionOpened(org.junit.platform.launcher.LauncherSession session){session.getLauncher().registerTestExecutionListeners(new org.junit.platform.launcher.TestExecutionListener(){
-                public void executionFinished(org.junit.platform.launcher.TestIdentifier id,org.junit.platform.engine.TestExecutionResult result){if(!id.isTest())return;
-                    if(!(id.getSource().orElse(null) instanceof org.junit.platform.engine.support.descriptor.MethodSource source)||!source.getClassName().equals(PrivacySessionBridgeTest.class.getName())||!METHODS.contains(source.getMethodName())||!seen.add(source.getMethodName())){unique[0]=false;return;}
-                    results.put(source.getMethodName(),result.getStatus()==org.junit.platform.engine.TestExecutionResult.Status.SUCCESSFUL?"PASS":"FAIL");}
+            var actual=Arrays.stream(PrivacySessionBridgeTest.class.getDeclaredMethods()).filter(m->m.isAnnotationPresent(Test.class)).map(Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
+            var tracker=new LauncherSessionListener(){public void launcherSessionOpened(LauncherSession session){session.getLauncher().registerTestExecutionListeners(new TestExecutionListener(){
+                public void executionFinished(TestIdentifier id,TestExecutionResult result){if(!id.isTest())return;
+                    if(!(id.getSource().orElse(null) instanceof MethodSource source)||!source.getClassName().equals(PrivacySessionBridgeTest.class.getName())||!METHODS.contains(source.getMethodName())||!seen.add(source.getMethodName())){unique[0]=false;return;}
+                    results.put(source.getMethodName(),result.getStatus()==TestExecutionResult.Status.SUCCESSFUL?"PASS":"FAIL");}
             });}};
             outcome=PrivacyTestLauncher.execute(PrivacySessionBridgeTest.class,METHODS,tracker);identities=outcome.complete()&&unique[0]&&seen.equals(Set.copyOf(METHODS))&&results.size()==METHODS.size();
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}finally{try{capture.close();safe=capture.safeForPublication();}catch(Throwable failure){safe=false;}}

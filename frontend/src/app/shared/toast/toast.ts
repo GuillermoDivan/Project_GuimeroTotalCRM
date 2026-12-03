@@ -20,9 +20,7 @@ export class Toast {
   });
 
   iconClass = computed(() =>
-    this.type() === 'success'
-      ? 'bi-check-circle-fill'
-      : 'bi-exclamation-triangle-fill'
+    this.type() === 'success' ? 'bi-check-circle-fill' : 'bi-exclamation-triangle-fill'
   );
 
   onClose() {

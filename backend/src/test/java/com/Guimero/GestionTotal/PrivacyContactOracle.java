@@ -1,15 +1,26 @@
 package com.Guimero.GestionTotal;
 
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+
 import com.fasterxml.jackson.databind.JsonNode;
+import jakarta.mail.Address;
 import jakarta.mail.Message;
+import jakarta.mail.Session;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
-import java.util.*;
-import java.util.concurrent.*;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionStage;
 
 /** CONTACT-only SQL6/MIME/AUX oracle. Prepared source adapter, not a selector, resource factory or Root verdict. */
 final class PrivacyContactOracle {
@@ -80,14 +91,14 @@ final class PrivacyContactOracle {
         require(created.mail.dataAttempts()==initial.mail.dataAttempts()+1&&created.mail.last()!=initial.mail.last());mime(created.mail.last());return null;
     });}
     private void mime(LoopbackSmtpFixture.Attempt original) throws Exception {
-        require(original.payload()!=null);var m=new MimeMessage(jakarta.mail.Session.getInstance(new Properties()),new ByteArrayInputStream(original.payload().getBytes(StandardCharsets.UTF_8)));
+        require(original.payload()!=null);var m=new MimeMessage(Session.getInstance(new Properties()),new ByteArrayInputStream(original.payload().getBytes(StandardCharsets.UTF_8)));
         require(m.getAllRecipients()!=null&&m.getAllRecipients().length==1&&m.getRecipients(Message.RecipientType.TO).length==1&&address(m.getRecipients(Message.RecipientType.TO)[0]).equals("recipient@example.invalid")
                 &&m.getRecipients(Message.RecipientType.CC)==null&&m.getRecipients(Message.RecipientType.BCC)==null&&m.getFrom()!=null&&m.getFrom().length==1&&address(m.getFrom()[0]).equals("fixture@example.invalid")
                 &&m.getReplyTo()!=null&&m.getReplyTo().length==1&&address(m.getReplyTo()[0]).equals(contact.get("email"))&&("Nuevo mensaje de contacto: "+contact.get("subject")).equals(m.getSubject()));
         String expected="Se recibió un nuevo mensaje desde el formulario de contacto.\n\nNombre: "+contact.get("name")+"\nEmail: "+contact.get("email")+"\nEmpresa: "+contact.get("company")+"\nAsunto: "+contact.get("subject")+"\n\nMensaje:\n"+contact.get("message")+"\n";
         require(m.getContent() instanceof String text&&text.replace("\r\n","\n").equals(expected));
     }
-    private static String address(jakarta.mail.Address value){require(value instanceof InternetAddress);return ((InternetAddress)value).getAddress();}
+    private static String address(Address value){require(value instanceof InternetAddress);return ((InternetAddress)value).getAddress();}
     private void dto(JsonNode node){BusinessBrowserProtocol.fields(node,Set.of("id","name","email","company","subject","message","createdAt"));
         require(node.path("id").isTextual()&&row.id.equals(node.path("id").textValue()));for(var e:contact.entrySet())require(node.path(e.getKey()).isTextual()&&e.getValue().equals(node.path(e.getKey()).textValue()));
         require(node.path("createdAt").isTextual()&&LocalDateTime.parse(node.path("createdAt").textValue()).equals(row.createdAt));}

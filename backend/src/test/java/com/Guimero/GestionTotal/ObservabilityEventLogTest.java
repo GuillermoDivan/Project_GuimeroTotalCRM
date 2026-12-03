@@ -1,19 +1,43 @@
 package com.Guimero.GestionTotal;
 
-import com.Guimero.GestionTotal.Observability.*;
+import com.Guimero.GestionTotal.Observability.OperationalEventLog;
+import com.Guimero.GestionTotal.Observability.OperationalObservabilityConfiguration;
+import com.Guimero.GestionTotal.Observability.PrivateLogFiles;
+import jakarta.servlet.DispatcherType;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.EnumSet;
+import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
-import jakarta.servlet.DispatcherType;
-import java.nio.file.*;
-import java.time.*;
-import java.util.*;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicReference;
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 class ObservabilityEventLogTest {
     @TempDir Path temporary;
@@ -86,6 +110,8 @@ class ObservabilityEventLogTest {
         var actualProbe=new AtomicReference<Path>();
         try(var sink=new OperationalEventLog(true,root,clock)){
             sink.completed(ID,"GET",200,0,false);assertEquals(1,lines(root));
+            // Initialise Mockito's agent before starting the timed concurrency barrier.
+            try(var warmup=mockStatic(Files.class, invocation -> invocation.callRealMethod())) { }
             // Existing Mockito static instrumentation is thread-scoped only to the contender's getOwner.
             // Production creates the real probe; no handcrafted foreign file substitutes for that constructor.
             var contender=new Thread(()->{
@@ -93,7 +119,7 @@ class ObservabilityEventLogTest {
                     if(invocation.getMethod().getName().equals("getOwner")&&invocation.getArgument(0) instanceof Path candidate
                             &&candidate.getFileName().toString().matches("\\.owner-[a-f0-9-]{36}")){
                         actualProbe.set(candidate);
-                        probeVisible.countDown();if(!releaseProbe.await(5,TimeUnit.SECONDS))throw new java.io.IOException("fixture barrier timeout");
+                        probeVisible.countDown();if(!releaseProbe.await(5,TimeUnit.SECONDS))throw new IOException("fixture barrier timeout");
                     }
                     return invocation.callRealMethod();
                 })){
@@ -107,9 +133,13 @@ class ObservabilityEventLogTest {
                 assertFalse(actualProbe.get().startsWith(root),"contender must not add its probe to the live store inventory");
                 sink.completed(ID,"POST",201,0,false);
             }
-            finally{releaseProbe.countDown();contender.join(5000);}
-            assertFalse(contender.isAlive(),"own contender thread did not terminate");assertNotNull(maintenanceFailure.get());
-            assertInstanceOf(java.io.IOException.class,maintenanceFailure.get());
+            finally{
+                releaseProbe.countDown();contender.join(5000);
+                if(contender.isAlive()){contender.interrupt();contender.join(5000);}
+                assertFalse(contender.isAlive(),"own contender thread did not terminate");
+            }
+            assertNotNull(maintenanceFailure.get());
+            assertInstanceOf(IOException.class,maintenanceFailure.get());
             assertEquals("PRIVATE_OPERATIONAL_LOG_STORAGE_UNSAFE",maintenanceFailure.get().getMessage());
             assertFalse(Files.exists(actualProbe.get(),LinkOption.NOFOLLOW_LINKS));
             assertFalse(Files.exists(actualProbe.get().getParent(),LinkOption.NOFOLLOW_LINKS));

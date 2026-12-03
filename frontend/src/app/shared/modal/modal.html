@@ -10,28 +10,27 @@
     [cdkTrapFocusAutoCapture]="true"
     (click)="onClose()"
   >
-    
-    <div class="modal-dialog modal-dialog-centered" 
-         [class.modal-lg]="size() === 'lg'" 
-         [class.modal-sm]="size() === 'sm'"
-         (click)="$event.stopPropagation()">
-      
+    <div
+      class="modal-dialog modal-dialog-centered"
+      [class.modal-lg]="size() === 'lg'"
+      [class.modal-sm]="size() === 'sm'"
+      (click)="$event.stopPropagation()"
+    >
       <div class="modal-content border-0 shadow-lg">
-        
         <!-- Header -->
         <div class="modal-header border-bottom-0 py-3 px-4">
           <h5 class="modal-title fw-bold" [id]="titleId">{{ title() }}</h5>
-          <button type="button" 
-                  class="btn-close shadow-none" 
-                  aria-label="Close" 
-                  (click)="onClose()">
-          </button>
+          <button
+            type="button"
+            class="btn-close shadow-none"
+            aria-label="Close"
+            (click)="onClose()"
+          ></button>
         </div>
 
         <div class="modal-body px-4 pb-4">
           <ng-content></ng-content>
         </div>
-
       </div>
     </div>
   </div>

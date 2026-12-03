@@ -14,7 +14,12 @@ import { UserService } from '../../../../services/users/user-service';
 import { ClientService } from '../../../../services/client/client-service';
 import { User } from '../../../../model/user.model';
 import { Client } from '../../../../model/client.model';
-import { CreateTaskRequest, Task, TaskStatus, UpdateTaskRequest } from '../../../../model/task.model';
+import {
+  CreateTaskRequest,
+  Task,
+  TaskStatus,
+  UpdateTaskRequest,
+} from '../../../../model/task.model';
 import { notBlankValidator } from '../../../../validators/not-blank.validator';
 import { RateLimitService } from '../../../../services/rate-limit.service';
 
@@ -82,9 +87,11 @@ export class TasksForm implements OnInit {
   ngOnInit(): void {
     this.loadUsers();
     this.loadClients();
-    this.form.controls.status.valueChanges.pipe(takeUntilDestroyed(this.destroyRef)).subscribe(() => {
-      this.form.controls.dueDate.updateValueAndValidity();
-    });
+    this.form.controls.status.valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        this.form.controls.dueDate.updateValueAndValidity();
+      });
 
     const taskId = this.taskIdInput();
     if (taskId !== null) {
@@ -93,53 +100,64 @@ export class TasksForm implements OnInit {
   }
 
   loadUsers(): void {
-    this.userService.getUserOptions().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (data: User[]) => {
-        this.users.set(data);
-        this.usersLoaded = true;
-        this.loadCurrentUserOption();
-      },
-      error: (error) => {
-        if (error.status !== 429) this.serverError.set('No se pudieron cargar los usuarios disponibles.');
-      },
-    });
+    this.userService
+      .getUserOptions()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (data: User[]) => {
+          this.users.set(data);
+          this.usersLoaded = true;
+          this.loadCurrentUserOption();
+        },
+        error: (error) => {
+          if (error.status !== 429)
+            this.serverError.set('No se pudieron cargar los usuarios disponibles.');
+        },
+      });
   }
 
   loadClients(): void {
-    this.clientService.getClientOptions().pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (data: Client[]) => {
-        this.clients.set(data);
-        this.clientsLoaded = true;
-        this.loadCurrentClientOption();
-      },
-      error: (error) => {
-        if (error.status !== 429) this.serverError.set('No se pudieron cargar los clientes disponibles.');
-      },
-    });
+    this.clientService
+      .getClientOptions()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (data: Client[]) => {
+          this.clients.set(data);
+          this.clientsLoaded = true;
+          this.loadCurrentClientOption();
+        },
+        error: (error) => {
+          if (error.status !== 429)
+            this.serverError.set('No se pudieron cargar los clientes disponibles.');
+        },
+      });
   }
 
   loadTask(id: string): void {
-    this.taskService.getTaskById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (task: Task) => {
-        this.form.patchValue({
-          title: task.title,
-          description: task.description,
-          dueDate: task.dueDate,
-          status: task.status,
-          assignedUserId: task.assignedUserId,
-          clientId: task.clientId,
-        });
-        this.editingEnabled.set(task.enabled);
-        this.relationsLoaded.set(true);
-        this.form.controls.dueDate.updateValueAndValidity();
-        this.loadCurrentUserOption();
-        this.loadCurrentClientOption();
-      },
-      error: (error) => {
-        if (error.status === 429) return;
-        this.serverError.set('No se pudo cargar la tarea. Intentá de nuevo.');
-      },
-    });
+    this.taskService
+      .getTaskById(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (task: Task) => {
+          this.form.patchValue({
+            title: task.title,
+            description: task.description,
+            dueDate: task.dueDate,
+            status: task.status,
+            assignedUserId: task.assignedUserId,
+            clientId: task.clientId,
+          });
+          this.editingEnabled.set(task.enabled);
+          this.relationsLoaded.set(true);
+          this.form.controls.dueDate.updateValueAndValidity();
+          this.loadCurrentUserOption();
+          this.loadCurrentClientOption();
+        },
+        error: (error) => {
+          if (error.status === 429) return;
+          this.serverError.set('No se pudo cargar la tarea. Intentá de nuevo.');
+        },
+      });
   }
 
   hasUserOption(id: string): boolean {
@@ -165,34 +183,49 @@ export class TasksForm implements OnInit {
   private loadCurrentUserOption(): void {
     const id = this.form.controls.assignedUserId.value;
     if (!this.usersLoaded || !id || this.hasUserOption(id)) return;
-    this.userService.getUserById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (user) => this.users.update((options) =>
-        options.some((option) => option.id === user.id) ? options : [...options, user]),
-      // A denied lookup leaves the current ID visible, but does not prove it is disabled.
-      error: (error) => {
-        if (error.status !== 429 && this.form.controls.assignedUserId.value === id) {
-          this.serverError.set('No se pudo verificar el usuario asignado actual. Elegí un usuario habilitado.');
-        }
-      },
-    });
+    this.userService
+      .getUserById(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (user) =>
+          this.users.update((options) =>
+            options.some((option) => option.id === user.id) ? options : [...options, user]
+          ),
+        // A denied lookup leaves the current ID visible, but does not prove it is disabled.
+        error: (error) => {
+          if (error.status !== 429 && this.form.controls.assignedUserId.value === id) {
+            this.serverError.set(
+              'No se pudo verificar el usuario asignado actual. Elegí un usuario habilitado.'
+            );
+          }
+        },
+      });
   }
 
   private loadCurrentClientOption(): void {
     const id = this.form.controls.clientId.value;
     if (!this.clientsLoaded || !id || this.hasClientOption(id)) return;
-    this.clientService.getClientById(id).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: (client) => this.clients.update((options) =>
-        options.some((option) => option.id === client.id) ? options : [...options, client]),
-      error: (error) => {
-        if (error.status !== 429 && this.form.controls.clientId.value === id) {
-          this.serverError.set('No se pudo verificar el cliente actual. Elegí un cliente habilitado.');
-        }
-      },
-    });
+    this.clientService
+      .getClientById(id)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (client) =>
+          this.clients.update((options) =>
+            options.some((option) => option.id === client.id) ? options : [...options, client]
+          ),
+        error: (error) => {
+          if (error.status !== 429 && this.form.controls.clientId.value === id) {
+            this.serverError.set(
+              'No se pudo verificar el cliente actual. Elegí un cliente habilitado.'
+            );
+          }
+        },
+      });
   }
 
   saveTask(): void {
-    if (this.limits.remainingOperation(this.taskIdInput() ? 'tasks/update' : 'tasks/create')) return;
+    if (this.limits.remainingOperation(this.taskIdInput() ? 'tasks/update' : 'tasks/create'))
+      return;
     this.serverError.set('');
 
     if (this.form.invalid) {
@@ -201,7 +234,9 @@ export class TasksForm implements OnInit {
     }
 
     if (!this.assignedUserEligible() || !this.clientEligible()) {
-      this.serverError.set('Revisá las relaciones no disponibles: elegí un usuario y un cliente habilitados.');
+      this.serverError.set(
+        'Revisá las relaciones no disponibles: elegí un usuario y un cliente habilitados.'
+      );
       return;
     }
 
@@ -222,39 +257,53 @@ export class TasksForm implements OnInit {
         status: data.status,
         enabled: this.editingEnabled(),
       };
-      this.taskService.updateTask(taskId, updateData).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-        next: () => {
-          this.saved.emit();
-          this.isCreating.set(false);
-        },
-        error: (error) => {
-          if (error.status === 429) { this.isCreating.set(false); return; }
-          this.serverError.set('No se pudo actualizar la tarea. Verificá los datos e intentá de nuevo.');
-          this.isCreating.set(false);
-        },
-      });
+      this.taskService
+        .updateTask(taskId, updateData)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe({
+          next: () => {
+            this.saved.emit();
+            this.isCreating.set(false);
+          },
+          error: (error) => {
+            if (error.status === 429) {
+              this.isCreating.set(false);
+              return;
+            }
+            this.serverError.set(
+              'No se pudo actualizar la tarea. Verificá los datos e intentá de nuevo.'
+            );
+            this.isCreating.set(false);
+          },
+        });
       return;
     }
 
-    this.taskService.createTask(createData).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => {
-        this.saved.emit();
-        this.form.reset({
-          title: '',
-          description: '',
-          dueDate: '',
-          status: 'PENDING',
-          assignedUserId: '',
-          clientId: '',
-        });
-        this.isCreating.set(false);
-      },
-      error: (error) => {
-        if (error.status === 429) { this.isCreating.set(false); return; }
-        this.serverError.set('No se pudo crear la tarea. Verificá los datos e intentá de nuevo.');
-        this.isCreating.set(false);
-      },
-    });
+    this.taskService
+      .createTask(createData)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.saved.emit();
+          this.form.reset({
+            title: '',
+            description: '',
+            dueDate: '',
+            status: 'PENDING',
+            assignedUserId: '',
+            clientId: '',
+          });
+          this.isCreating.set(false);
+        },
+        error: (error) => {
+          if (error.status === 429) {
+            this.isCreating.set(false);
+            return;
+          }
+          this.serverError.set('No se pudo crear la tarea. Verificá los datos e intentá de nuevo.');
+          this.isCreating.set(false);
+        },
+      });
   }
 
   onCancel(): void {

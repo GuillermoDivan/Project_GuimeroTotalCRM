@@ -1,10 +1,14 @@
 package com.Guimero.GestionTotal;
 
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.io.IOException;
 import java.io.InputStream;
-import java.util.*;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Pure closed inventory/gate for CRM-054. Neither a fixture capability nor an executable suite.
  * Business methods must still be implemented and discovered by a controlled launcher.
@@ -25,7 +29,7 @@ final class BusinessApiContract {
             new Selection("BA11", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "companyUniquenessValidationAndDisabledWritesPreserveRows"),
             new Selection("BA12", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "clientUniquenessOptionalAndMissingDisabledRelationsAreReal"),
             new Selection("BA13", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "taskValidationMissingDisabledRelationsAndDeleteRemainConsistent"),
-            new Selection("BA14", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "userDeletesPreserveActiveHiddenAndConfirmationRelations"),
+            new Selection("BA14", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "userDeletesPreserveActiveAndHiddenRelationsAndRemoveConfirmation"),
             new Selection("BA15", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "pageCapsSearchAndResponsibleFilterUseFreshRows"),
             new Selection("CA01", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "concurrentEmailUniquenessPreservesSingleAccountAndToken"),
             new Selection("CA02", "com.Guimero.GestionTotal.BusinessConstraintsMySqlIT", "concurrentCuitUniquenessPreservesSingleCompany"),
@@ -52,10 +56,10 @@ final class BusinessApiContract {
         boolean accepted() { return complete && failed == 0 && skipped == 0; }
     }
 
-    static List<Selection> manifest(InputStream stream) throws java.io.IOException {
+    static List<Selection> manifest(InputStream stream) throws IOException {
         require(stream != null, "BUSINESS_MANIFEST_MISSING");
         var mapper = new ObjectMapper().enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION)
-                .enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+                .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
         JsonNode root = mapper.readTree(stream);
         require(fields(root, Set.of("schema", "business-api")) && root.get("schema").isInt()
                 && root.get("schema").intValue() == 1, "BUSINESS_MANIFEST_INVALID");

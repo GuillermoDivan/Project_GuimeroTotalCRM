@@ -1,14 +1,30 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.platform.engine.DiscoverySelector;
+
 import java.io.PrintStream;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.ServiceLoader;
+import java.util.Set;
 import org.junit.platform.engine.TestExecutionResult;
 import org.junit.platform.engine.support.descriptor.MethodSource;
-import org.junit.platform.launcher.*;
-import org.junit.platform.launcher.core.*;
+import org.junit.platform.launcher.EngineFilter;
+import org.junit.platform.launcher.LauncherSession;
+import org.junit.platform.launcher.LauncherSessionListener;
+import org.junit.platform.launcher.TestExecutionListener;
+import org.junit.platform.launcher.TestIdentifier;
+import org.junit.platform.launcher.TestPlan;
+import org.junit.platform.launcher.core.LauncherConfig;
+import org.junit.platform.launcher.core.LauncherDiscoveryRequestBuilder;
+import org.junit.platform.launcher.core.LauncherFactory;
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectClass;
 import static org.junit.platform.engine.discovery.DiscoverySelectors.selectMethod;
-import static com.Guimero.GestionTotal.PrivacyCanaries.Sink.*;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink.STDOUT;
 
 /** Closed, test-only JUnit boundary. No native XML/TXT reporters and no Throwable crosses this boundary. */
 public final class PrivacyTestLauncher {
@@ -119,7 +135,7 @@ public final class PrivacyTestLauncher {
         boolean perimeter = mode.equals("perimeter-config") || mode.equals("perimeter-mvc") || mode.equals("perimeter-body-unit") || mode.equals("perimeter-policy-mvc") || isWire(mode);
         if (!perimeter && !Set.of("auth-mail", "regression", "conflicts", "capture-controls", "wire-components", "wire-framing", "runtime-admission", "runtime-diagnostics").contains(mode)) throw new IllegalArgumentException("CLOSED_SELECTOR_ONLY");
         try (var stream = PrivacyTestLauncher.class.getResourceAsStream("/privacy-selectors.json")) {
-            var node = new com.fasterxml.jackson.databind.ObjectMapper().readTree(stream).get(mode.equals("conflicts") ? "auth-mail" : mode.equals("wire-framing") ? "wire-components" : mode);
+            var node = new ObjectMapper().readTree(stream).get(mode.equals("conflicts") ? "auth-mail" : mode.equals("wire-framing") ? "wire-components" : mode);
             var list = new ArrayList<Selection>();
             for (var entry : node) {
                 if (perimeter && (entry.size() != 3 || !entry.has("id") || !entry.has("className") || !entry.has("method"))) throw new IllegalArgumentException("CLOSED_MANIFEST_FIELDS_CHANGED");
@@ -250,8 +266,8 @@ public final class PrivacyTestLauncher {
                 }
             });
             try (var session = LauncherFactory.openSession(config.build())) {
-                var selectors = brokenDiscovery ? List.<org.junit.platform.engine.DiscoverySelector>of(selectClass("com.Guimero.GestionTotal.MissingPrivacyDiscoveryControl"))
-                        : selections.stream().<org.junit.platform.engine.DiscoverySelector>map(selection -> selectMethod(selection.className(), selection.method())).toList();
+                var selectors = brokenDiscovery ? List.<DiscoverySelector>of(selectClass("com.Guimero.GestionTotal.MissingPrivacyDiscoveryControl"))
+                        : selections.stream().<DiscoverySelector>map(selection -> selectMethod(selection.className(), selection.method())).toList();
                 var request = LauncherDiscoveryRequestBuilder.request().selectors(selectors)
                         .filters(EngineFilter.includeEngines("junit-jupiter"))
                         .configurationParameter("junit.jupiter.execution.parallel.enabled", "false")
@@ -333,7 +349,7 @@ public final class PrivacyTestLauncher {
                     && (mode.equals("perimeter-mvc") ? Integer.valueOf(35).equals(stats.get("performed")) : Integer.valueOf(52).equals(stats.get("performed")));
             summary.put("passed", passed);
         }
-        try { output.println(new com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(summary)); }
+        try { output.println(new ObjectMapper().writeValueAsString(summary)); }
         catch (Throwable failure) { output.println("{\"schema\":1,\"passed\":false}"); passed = false; }
         System.exit(passed ? 0 : 1);
     }

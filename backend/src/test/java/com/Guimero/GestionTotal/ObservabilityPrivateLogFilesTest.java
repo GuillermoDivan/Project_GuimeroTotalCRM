@@ -2,14 +2,38 @@ package com.Guimero.GestionTotal;
 
 import com.Guimero.GestionTotal.Observability.PrivateLogFiles;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
-import java.nio.file.*;
-import java.nio.file.attribute.*;
-import java.time.*;
-import java.util.*;
-import static org.junit.jupiter.api.Assertions.*;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.EnumSet;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Real own filesystem/clock. No provider capability is converted to a synthetic native PASS. */
 class ObservabilityPrivateLogFilesTest {
@@ -24,7 +48,7 @@ class ObservabilityPrivateLogFilesTest {
     }
     private static List<Path> segments(Path root)throws IOException{try(var stream=Files.list(root)){return stream.filter(p->p.getFileName().toString().startsWith("events-")).sorted().toList();}}
     private static String records(Path root)throws IOException{var text=new StringBuilder();for(var path:segments(root))text.append(Files.readString(path));return text.toString();}
-    private static void unsafe(org.junit.jupiter.api.function.Executable action){var error=assertThrows(IOException.class,action);assertEquals("PRIVATE_OPERATIONAL_LOG_STORAGE_UNSAFE",error.getMessage());}
+    private static void unsafe(Executable action){var error=assertThrows(IOException.class,action);assertEquals("PRIVATE_OPERATIONAL_LOG_STORAGE_UNSAFE",error.getMessage());}
     private Path root(String name){return temporary.resolve(name);}
     private static void privatePermissions(Path path,boolean directory)throws IOException{
         if(Files.getFileStore(path).supportsFileAttributeView(PosixFileAttributeView.class)){
@@ -152,6 +176,63 @@ class ObservabilityPrivateLogFilesTest {
                 finally{view.setAcl(original);}
             }
             assertEquals(1,records(root).lines().count());privatePermissions(root,true);
+        }
+    }
+
+    @Test void replacementOfOpenStoreIsBlockedOrRejectedWithoutWritingToReplacement() throws Exception {
+        Path root = root("root-replacement");
+        Path parked = temporary.resolve("parked-store");
+        try (var store = new PrivateLogFiles(root, new MutableClock(START), true)) {
+            store.appendHttp(FIRST, "GET", 200, 0, false);
+            String originalRecords = records(root);
+            var posix = Files.getFileStore(root).supportsFileAttributeView(PosixFileAttributeView.class);
+            var acl = posix ? null : Files.getFileAttributeView(root, AclFileAttributeView.class).getAcl();
+            try {
+                Files.move(root, parked);
+            } catch (IOException blocked) {
+                assertTrue(Files.isDirectory(root));
+                store.appendHttp(SECOND, "GET", 200, 0, false);
+                assertEquals(2, records(root).lines().count());
+                return;
+            }
+            Files.createDirectory(root);
+            if (posix) Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"));
+            else Files.getFileAttributeView(root, AclFileAttributeView.class).setAcl(acl);
+            Path sentinel = root.resolve("synthetic-sentinel");
+            Files.writeString(sentinel, "unchanged");
+            unsafe(() -> store.appendHttp(SECOND, "GET", 200, 0, false));
+            assertEquals("unchanged", Files.readString(sentinel));
+            try (var entries = Files.list(root)) {
+                assertEquals(Set.of("synthetic-sentinel"), entries.map(path -> path.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
+            }
+            assertEquals(originalRecords, records(parked));
+        }
+    }
+
+    @Test void replacementOfOpenSegmentByHardLinkIsBlockedOrRejected() throws Exception {
+        Path root = root("segment-replacement");
+        try (var store = new PrivateLogFiles(root, new MutableClock(START), true)) {
+            store.appendHttp(FIRST, "GET", 200, 0, false);
+            Path segment = segments(root).getFirst();
+            var posix = Files.getFileStore(segment).supportsFileAttributeView(PosixFileAttributeView.class);
+            var acl = posix ? null : Files.getFileAttributeView(segment, AclFileAttributeView.class).getAcl();
+            Path parked = temporary.resolve("parked-segment");
+            try {
+                Files.move(segment, parked);
+            } catch (IOException blocked) {
+                assertTrue(Files.isRegularFile(segment));
+                store.appendHttp(SECOND, "GET", 200, 0, false);
+                assertEquals(2, records(root).lines().count());
+                return;
+            }
+            Path foreign = temporary.resolve("foreign-segment");
+            Files.writeString(foreign, "synthetic-foreign\n");
+            if (posix) Files.setPosixFilePermissions(foreign, PosixFilePermissions.fromString("rw-------"));
+            else Files.getFileAttributeView(foreign, AclFileAttributeView.class).setAcl(acl);
+            Files.createLink(segment, foreign);
+            unsafe(() -> store.appendHttp(SECOND, "GET", 200, 0, false));
+            assertEquals("synthetic-foreign\n", Files.readString(foreign));
+            assertEquals(1, Files.readAllLines(parked).size());
         }
     }
 }

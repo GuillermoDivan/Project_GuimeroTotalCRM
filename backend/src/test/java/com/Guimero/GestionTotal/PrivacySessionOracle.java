@@ -2,11 +2,24 @@ package com.Guimero.GestionTotal;
 
 import com.Guimero.GestionTotal.Security.JwtService;
 import com.fasterxml.jackson.databind.JsonNode;
-import java.time.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
 import org.springframework.security.oauth2.jwt.JwtValidationException;
+
 import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
 
 /** Prepared SESSION oracle only. No dispatcher, selector, socket, UI observation, ownership or privacy verdict. */
@@ -144,7 +157,7 @@ final class PrivacySessionOracle {
     }
     synchronized void oldRefreshRejectedUnchanged(){action(2,()->{rotation();rejectedRefresh(refresh1,beforeExpiry,firstRefresh);});}
     synchronized void logoutRefreshRejectedUnchanged(){action(3,()->{var r=rotation();rejectedRefresh(refresh2,afterExpiry,r);});}
-    private static String hash(String value) throws Exception {return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(value.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
+    private static String hash(String value) throws Exception {return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
     static final class Bundle {
         private final PrivacySessionOracle oracle;private final Map<String,Object> account;private final String invalidPassword,verification,apiOrigin;
         private Bundle(PrivacySessionOracle oracle,Map<String,Object> account,String invalidPassword,String verification,String apiOrigin){this.oracle=oracle;this.account=Map.copyOf(account);this.invalidPassword=invalidPassword;this.verification=verification;this.apiOrigin=apiOrigin;}

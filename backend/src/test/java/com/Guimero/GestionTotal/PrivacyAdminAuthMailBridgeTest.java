@@ -1,9 +1,22 @@
 package com.Guimero.GestionTotal;
 
-import java.io.*;
-import java.util.*;
+import java.lang.reflect.Method;
+import org.junit.platform.launcher.LauncherSessionListener;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
 
 /** Real bridge/Oracle/registration/registry, explicit inherited Data/SQL/SMTP fakes. No fixture/network bootstrap. */
 class PrivacyAdminAuthMailBridgeTest {
@@ -330,9 +343,9 @@ class PrivacyAdminAuthMailBridgeTest {
                     &&own.equals(PrivacyAdminAuthMailOracle.class.getProtectionDomain().getCodeSource().getLocation())
                     &&own.equals(PrivacyAdminAuthMailOracleTest.FakeData.class.getProtectionDomain().getCodeSource().getLocation());need(privateCode);
             var actual=Arrays.stream(PrivacyAdminAuthMailBridgeTest.class.getDeclaredMethods()).filter(method->method.isAnnotationPresent(Test.class))
-                    .map(java.lang.reflect.Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
+                    .map(Method::getName).toList();need(actual.size()==METHODS.size()&&Set.copyOf(actual).equals(Set.copyOf(METHODS)));
             var selections=METHODS.stream().map(name->new PrivacyTestLauncher.Selection(name,PrivacyAdminAuthMailBridgeTest.class.getName(),name)).toList();
-            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,org.junit.platform.launcher.LauncherSessionListener.class,boolean.class,Map.class);
+            var execute=PrivacyTestLauncher.class.getDeclaredMethod("executeSelections",List.class,LauncherSessionListener.class,boolean.class,Map.class);
             execute.setAccessible(true);outcome=(PrivacyTestLauncher.Outcome)execute.invoke(null,selections,null,false,results);
             identities=results.size()==METHODS.size()&&METHODS.stream().allMatch(results::containsKey);
         }catch(Throwable failure){outcome=new PrivacyTestLauncher.Outcome(0,1,0,false,false);}

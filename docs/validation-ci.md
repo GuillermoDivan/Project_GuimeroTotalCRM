@@ -9,6 +9,9 @@ GitHub-hosted **ubuntu-24.04 x64** and **windows-2025 x64**. There are no push/P
 triggers, deployment credentials, `pull_request_target`, branch protection changes
 or automatic publication. GitHub's dispatch UI requires the workflow to exist on
 the default branch. A source file is not a remotely executed check or merge rule.
+Only one run of this workflow per reference remains active: a new dispatch cancels
+an earlier run on the same reference. Group names are case-insensitive. The
+configuration retains the two-platform matrix and its checks.
 
 Both the workflow and a prepared local checkout use the same closed adapter:
 
@@ -19,7 +22,7 @@ node scripts/ci.mjs verify
 
 `run` is an **execution command**, not a configuration check: it explicitly prepares
 dependencies, then invokes existing producers, tests and builds. Select an existing
-full **Temurin21.0.12+8**, **Node24.14.1/npm11.11.0** in process JAVA_HOME/PATH first.
+full **Temurin21.0.12+8**, **Node24.14.1/npm11.11.0** in process JAVA_HOME/PATH first. The GitHub setup action selects this build with Adoptium’s exact metadata version `21.0.12+8.0.LTS`.
 No host-global tool installation or environment reset occurs. Missing/mismatched
 tools fail, not silently upgrade. Preparation downloads the existing Maven3.9.16
 wrapper archives with their current checksum contract, runs locked `npm ci`, and
@@ -46,7 +49,8 @@ The adapter calls `scripts/qa.mjs` for backend/default, MySQL-IT, frontend unit,
 mock/H2 browser, privacy backend and the existing business API/browser commands.
 It does not reproduce their tests, supply arbitrary commands/flags or unhold their
 source phase. Node controls select all current `scripts/*.test.mjs`, with no
-omissions added for CI. Defaults still include the existing observability/refresh
+omissions added for CI. Test files run one at a time to limit resource contention;
+the adapter still rejects failures, cancellations and skips. Defaults still include the existing observability/refresh
 tests; this workflow does not repair or accept their failures.
 
 | Layer | Linux | Windows | Required gate |
@@ -73,8 +77,15 @@ node --check scripts/ci-validation.mjs
 
 Source-held layers are BLOCKED **before effects**; they remain required. In this
 source version frontend/browser/MySQL-IT legacy holds prevent a complete green
-matrix. Frontend/browser receipts additionally fail closed if the phase changes
-without an exact admitted consumer. A failed/incomplete resource cleanup stops
+matrix. The frontend unit receipt consumer checks run identity, unique passing cases,
+coverage, build, privacy and cleanup; it has not yet been validated with an admitted
+native frontend run. The producer checks the dependency installation before the run;
+the adapter does not independently hash it again afterwards. Browser receipt checks
+bind cases, browser identity and fixture cleanup, but have only synthetic tests so far;
+they have not been validated against an admitted native browser run.
+The readiness marker is associated with the child stream that emitted it; it is not,
+by itself, proof that the child owns the listening port.
+A failed/incomplete resource cleanup stops
 subsequent native test layers; independent static results remain visible. Existing
 business commands use their own closed controls; CI adds no control bypass.
 Zero tests, required skips, missing coverage or coverage below81% never become PASS.
@@ -128,9 +139,13 @@ GitHub-hosted **Ubuntu24.04x64/Windows2025x64**, permisos `contents: read` y che
 sin credenciales persistidas. No activa push/PR, despliegues, administración remota
 ni protección de ramas. La UI de GitHub requiere el archivo en la rama default;
 tenerlo localmente no acredita corrida remota ni bloqueo de merge.
+Solo permanece activa una ejecución de este workflow por referencia: una solicitud
+nueva cancela la anterior en la misma referencia. Los nombres de los grupos no
+distinguen mayúsculas. La configuración mantiene la matriz de ambas plataformas
+y sus comprobaciones.
 
 Los dos comandos anteriores son compartidos local/CI. **`run` ejecuta** preparación,
-tests y builds; no usarlo como supuesto parser. Seleccionar Temurin21.0.12+8,
+tests y builds; no usarlo como supuesto parser. En GitHub la acción selecciona esa compilación con la versión exacta de metadatos `21.0.12+8.0.LTS`. Seleccionar Temurin21.0.12+8,
 Node24.14.1/npm11.11.0 existentes por proceso. Preparación explícita: Mavenwrapper
 3.9.16 verificado, `npm ci` del lock, imagenMySQL8.0.36 con digest existente sólo
 Linux y portableGitleaks8.30.1 verificado sóloWindows. No installs globales, cambios
@@ -144,10 +159,17 @@ sin borrar/adoptar reservas activas. Cancelación abrupta no certifica cleanup.
 
 La tabla anterior distingue requeridas y N/A por plataforma. DockerMySQL sóloLinux;
 no H2fallback ni skips exitosos enWindows. Se consumen los comandos actuales048/054/052
-y los testsNode completos, sin flags para levantar holds. Los holdsfrontend/browser/
+y los testsNode completos, con archivos ejecutados de a uno y sin flags para levantar holds. Los holdsfrontend/browser/
 MySQL-IT legacy siguen **BLOCKED y requeridos**; scannerLinux también permanece
-BLOCKED por falta de productor052 portable aprobado. Un cambio futuro de fase exige
-consumidor exacto de sus recibos, no aceptación genérica de un manifest. Las capas
+BLOCKED por falta de productor052 portable aprobado. El consumidor unitario de frontend
+comprueba ejecución, casos únicos, cobertura, build, privacidad y cierre, pero aún no
+se validó con una ejecución nativa admitida. El productor comprueba la instalación
+de dependencias antes de la ejecución; el adaptador no recalcula su hash al final.
+Las comprobaciones de recibos de browser vinculan casos, navegador y cierre del
+fixture, pero solo cuentan con pruebas sintéticas; falta validarlas con una ejecución
+nativa admitida. El aviso de disponibilidad se asocia al proceso del que se leyó;
+por sí solo no prueba que ese proceso sea dueño del puerto. Un cambio de fase no
+admite manifests genéricos. Las capas
 default conservan todos sus casos y thresholds81%; este archivo no corrige ni acepta
 fallas anteriores. Cierre nativo incompleto detiene capas con recursos dependientes,
 no oculta resultados estáticos independientes. No `continue-on-error`; matrix sin

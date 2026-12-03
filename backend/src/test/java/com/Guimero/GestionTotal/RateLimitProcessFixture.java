@@ -1,10 +1,12 @@
 package com.Guimero.GestionTotal;
 
-import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
+import java.time.LocalDateTime;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.web.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 /** Test-only JVM entrypoint. Every datasource/server option is supplied by the owning test. */
@@ -24,8 +26,8 @@ public final class RateLimitProcessFixture {
         user.setRole(RoleEnum.ADMIN); user.setEnabled(true); user.setEmailVerified(true);
         var saved = users.saveAndFlush(user);
         // Only this ephemeral H2 fixture: stable security version permits isolating loss of refresh IDs on restart.
-        context.getBean(org.springframework.jdbc.core.JdbcTemplate.class).update(
-                "update usuarios set updatedAt = ? where id = ?", java.time.LocalDateTime.of(2026, 1, 1, 0, 0), saved.getId());
+        context.getBean(JdbcTemplate.class).update(
+                "update usuarios set updatedAt = ? where id = ?", LocalDateTime.of(2026, 1, 1, 0, 0), saved.getId());
         System.out.println("CRM_QA_READY run=" + QaBoundary.runId() + " pid=" + ProcessHandle.current().pid() + " java=21 profile=ddos-process-qa db=H2");
         System.out.println("DDOS_FIXTURE_PORT=" + context.getWebServer().getPort()); // Never tokens or data.
     }

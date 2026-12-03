@@ -1,7 +1,18 @@
 package com.Guimero.GestionTotal;
 
 import java.io.PrintStream;
-import java.util.*;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.locks.LockSupport;
+import org.springframework.beans.BeansException;
+import org.springframework.beans.factory.BeanCreationException;
+import org.springframework.beans.factory.NoSuchBeanDefinitionException;
 
 /** Closed business bootstrap: capture first, bound control next, actual JUnit session last. */
 public final class BusinessFixtureMain {
@@ -65,16 +76,16 @@ public final class BusinessFixtureMain {
             if (Set.of("BeanCreationException", "NoSuchBeanDefinitionException", "UnsatisfiedDependencyException", "BeanDefinitionOverrideException",
                     "ConfigurationPropertiesBindException", "BindException", "IllegalStateException", "IllegalArgumentException", "PersistenceException",
                     "AnnotationException", "MappingException", "SchemaManagementException", "FlywayException", "SQLException", "ClassNotFoundException").contains(type)) failureType = type;
-            if (item instanceof org.springframework.beans.factory.BeanCreationException bean) {
+            if (item instanceof BeanCreationException bean) {
                 String name = bean.getBeanName();
                 if (name != null && Set.of("entityManagerFactory", "flyway", "flywayInitializer", "dataSource", "mailSender", "jwtService", "securityConfig",
                         "jwtDecoder", "authService", "emailVerificationService", "migrationEnvironmentGate", "checkedMysqlMigration").contains(name)) failureBean = name;
             }
-            if (item instanceof org.springframework.beans.factory.NoSuchBeanDefinitionException missing && missing.getBeanType() != null
+            if (item instanceof NoSuchBeanDefinitionException missing && missing.getBeanType() != null
                     && Set.of("DataSourceProperties", "JpaProperties", "EntityManagerFactory", "JavaMailSender", "Clock").contains(missing.getBeanType().getSimpleName())) failureCode = "MISSING_" + missing.getBeanType().getSimpleName();
             if (item.getMessage() != null && item.getMessage().contains("Could not resolve placeholder")) failureCode = "UNRESOLVED_PLACEHOLDER";
-            if (item instanceof java.sql.SQLException) failureCategory = 2;
-            else if (failureCategory == 0 && item instanceof org.springframework.beans.BeansException) failureCategory = 3;
+            if (item instanceof SQLException) failureCategory = 2;
+            else if (failureCategory == 0 && item instanceof BeansException) failureCategory = 3;
             for (var frame : item.getStackTrace()) {
                 if (frame.getClassName().startsWith("com.Guimero.GestionTotal.") && !frame.getMethodName().equals("check") && failureLine == 0)
                     failureLine = Math.max(0, Math.min(frame.getLineNumber(), 10000));
@@ -196,7 +207,7 @@ public final class BusinessFixtureMain {
                 + ",\"cases\":{" + cases + "},\"passed\":" + passed + "}");
         if(privacyReady) {
             if(!privacyMayExit(resourcesClosed,privacyBootstrapSettled,privacyOutputSettled)) {
-                for(;;)java.util.concurrent.locks.LockSupport.parkNanos(1_000_000_000L); // Keep UNKNOWN refs/captures alive; no fabricated EOF/forced exit.
+                for(;;)LockSupport.parkNanos(1_000_000_000L); // Keep UNKNOWN refs/captures alive; no fabricated EOF/forced exit.
             }
             return; // Natural JVM lifetime only; passed/captureSafe remain independent of exit0 (including a known content failure).
         }

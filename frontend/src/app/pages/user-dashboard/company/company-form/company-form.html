@@ -8,7 +8,7 @@
         placeholder="Empresa S.A."
         class="form-control"
         [class.is-invalid]="form.get('name')?.touched && form.get('name')?.invalid"
-      [class.is-valid]="form.controls.name.touched && form.controls.name.valid"
+        [class.is-valid]="form.controls.name.touched && form.controls.name.valid"
       />
       @if (form.controls.name.touched && form.controls.name.invalid) {
         <small class="text-danger d-block mt-1">
@@ -16,7 +16,7 @@
             Este campo es requerido.
           }
           @if (form.controls.name.errors?.['maxlength']) {
-             Máximo 20 caracteres.
+            Máximo 20 caracteres.
           }
         </small>
       }
@@ -82,16 +82,23 @@
       />
       @if (form.controls.phone.touched && form.controls.phone.invalid) {
         <small class="text-danger d-block mt-1">
-           @if (form.controls.phone.errors?.['pattern']) {
-             Caracter inválido. Ingrese solo números.
-           }
+          @if (form.controls.phone.errors?.['pattern']) {
+            Caracter inválido. Ingrese solo números.
+          }
         </small>
       }
     </div>
 
     <div class="col-12 mt-4 d-flex gap-2">
       <button type="button" class="btn btn-light w-100" (click)="onCancel()">Cancelar</button>
-      <button type="submit" class="btn btn-purple w-100" [disabled]="isCreating() || limits.remainingOperation(isEditMode ? 'companies/update' : 'companies/create') > 0">
+      <button
+        type="submit"
+        class="btn btn-purple w-100"
+        [disabled]="
+          isCreating() ||
+          limits.remainingOperation(isEditMode ? 'companies/update' : 'companies/create') > 0
+        "
+      >
         @if (isCreating()) {
           <span class="spinner-border spinner-border-sm me-1" role="status"></span>
           Guardando...

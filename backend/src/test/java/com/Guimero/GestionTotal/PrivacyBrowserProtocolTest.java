@@ -1,11 +1,36 @@
 package com.Guimero.GestionTotal;
 
+import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.net.URLEncoder;
+
 import org.junit.jupiter.api.Test;
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
-import static com.Guimero.GestionTotal.PrivacyCanaries.*;
-import static com.Guimero.GestionTotal.BusinessBrowserProtocol.*;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Capture;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Kind;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.Binding;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.JSON;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.PrivacyFlow;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.PrivacyPhase;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.PrivacyRegistration;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.privacyOperation;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.read;
+import static com.Guimero.GestionTotal.BusinessBrowserProtocol.write;
 
 /** Pure protocol/registry controls. No application, SQL, browser, fixture admission or resource ownership claim. */
 class PrivacyBrowserProtocolTest {
@@ -49,7 +74,7 @@ class PrivacyBrowserProtocolTest {
                     && ack.get("seq").equals(sequence) && ack.get("kind").equals(kind.name()) && ((Map<?,?>)ack.get("counts")).size() == 6);
             String projected = JSON.writeValueAsString(ack); require(!projected.contains(raw) && !projected.contains(encoded)
                     && !projected.contains(Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8))));
-            require(diagnostic(java.net.URLEncoder.encode(raw, StandardCharsets.UTF_8)).evaluate(registry).state() == State.LEAK);
+            require(diagnostic(URLEncoder.encode(raw, StandardCharsets.UTF_8)).evaluate(registry).state() == State.LEAK);
         }
         registration.closeRegistration(); require(diagnostic("ordinary nonempty diagnostic").evaluate(registry).state() == State.CLEAN);
     }
@@ -226,7 +251,7 @@ class PrivacyBrowserProtocolTest {
             try{buildDispatch(exchange,frame);}catch(IllegalStateException failure){failed=true;}require(failed&&!exchange.observedIncomplete());}
     }
     /** Fake clock/socket timeouts, real SUT framing/exchange/registry; never sleeps600s or starts a fixture. */
-    private static final class BudgetSocket extends java.net.Socket {
+    private static final class BudgetSocket extends Socket {
         final List<Integer> waits=new ArrayList<>();
         @Override public void setSoTimeout(int timeout){waits.add(timeout);}
     }
@@ -246,7 +271,7 @@ class PrivacyBrowserProtocolTest {
         buildDispatch(exchange,milestone());readBudget(exchange,180000); // TOKENS is not BUILD.
         now[0]=599999000000L;readBudget(exchange,1);
         now[0]=600000000000L;boolean expired=false;
-        try{exchange.readNext(new ByteArrayInputStream(new byte[0]),new BudgetSocket());}catch(java.net.SocketTimeoutException failure){expired=true;}
+        try{exchange.readNext(new ByteArrayInputStream(new byte[0]),new BudgetSocket());}catch(SocketTimeoutException failure){expired=true;}
         require(expired&&!exchange.observedIncomplete());boolean sticky=false;try{exchange.expectedEof(null);}catch(IllegalStateException failure){sticky=true;}require(sticky);
     }
     private static PrivacyBrowserFixtureIT.BuildInputExchange waitingBuild(long[] now) throws Exception {
@@ -260,12 +285,12 @@ class PrivacyBrowserProtocolTest {
             long[] now={0};var exchange=waitingBuild(now);if(absolute)now[0]=599999000000L;
             var partial=new InputStream(){int reads;
                 @Override public int read(){if(reads++>0)now[0]+=absolute?2000000L:3000000000L;return 0;}};
-            boolean expired=false;try{exchange.readNext(partial,new BudgetSocket());}catch(java.net.SocketTimeoutException failure){expired=true;}
+            boolean expired=false;try{exchange.readNext(partial,new BudgetSocket());}catch(SocketTimeoutException failure){expired=true;}
             require(expired&&!exchange.observedIncomplete());
         }
         long[] now={0};var stopped=waitingBuild(now);var socket=new BudgetSocket();socket.close();
-        boolean stop=false;try{stopped.readNext(new InputStream(){@Override public int read() throws IOException {throw new java.net.SocketException("FAKE_RETAINED_SOCKET_CLOSED");}},socket);}
-        catch(java.net.SocketException failure){stop=true;}require(stop&&!stopped.observedIncomplete());
+        boolean stop=false;try{stopped.readNext(new InputStream(){@Override public int read() throws IOException {throw new SocketException("FAKE_RETAINED_SOCKET_CLOSED");}},socket);}
+        catch(SocketException failure){stop=true;}require(stop&&!stopped.observedIncomplete());
         var early=waitingBuild(now);require(early.readNext(new ByteArrayInputStream(new byte[0]),new BudgetSocket())==null);
         boolean denied=false;try{early.expectedEof(null);}catch(IllegalStateException failure){denied=true;}require(denied);
         var complete=waitingBuild(now);buildDispatch(complete,milestone());

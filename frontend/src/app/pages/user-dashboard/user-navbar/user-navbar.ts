@@ -31,7 +31,9 @@ export class UserNavbar {
 
     this.auth.revokeRefreshToken(refresh).subscribe({
       next: finishLogout,
-      error: (error) => { if (error.status !== 429) finishLogout(); },
+      error: (error) => {
+        if (error.status !== 429) finishLogout();
+      },
     });
   }
 }

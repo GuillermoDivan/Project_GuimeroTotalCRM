@@ -109,7 +109,7 @@ export async function pureJava(mode, javaHome, evidence = {}) {
 }
 export function options(args) {
   const result = { command: args.shift() ?? 'preflight', javaHome: process.env.JAVA_HOME, downloads: false };
-  if (!['preflight', 'prepare', 'backend', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'all', 'snapshot', 'docker-probe', 'tooling-tests', 'privacy-backend', 'privacy-frontend', 'business-api','business-api-rest','business-browser'].includes(result.command)) throw new Error('Unknown closed layer');
+  if (!['preflight', 'prepare', 'backend', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'all', 'snapshot', 'docker-probe', 'tooling-tests', 'privacy-backend', 'privacy-frontend', 'business-api','business-api-first','business-api-rest','business-browser'].includes(result.command)) throw new Error('Unknown closed layer');
   if (result.command === 'privacy-frontend' && args.length) throw new Error('privacy-frontend accepts no selector, tool, skip or unhold flags');
   while (args.length) {
     const option = args.shift();
@@ -735,13 +735,13 @@ export async function main(args = process.argv.slice(2)) {
     const { runPrivacyFrontend } = await import('./qa-privacy-frontend.mjs');
     return runPrivacyFrontend(); // Dedicated native admission; legacy phase/Angular/browser holds below remain unchanged.
   }
-  if (['business-api','business-api-rest','business-browser'].includes(config.command)) {
+  if (['business-api','business-api-first','business-api-rest','business-browser'].includes(config.command)) {
     parseBusinessManifest(await readFile(path.join(backend, 'src', 'test', 'resources', 'business-selectors.json'), 'utf8'));
     if (!config.javaHome) requireBusinessApiRuntime(); // Unbound call still rejects before reservation/tools.
     // Dedicated closed path: native controls -> actual bound JUnit/fixture -> closed BA inventory -> post-exit gates.
     // Never fall through the legacy layer loop, which has no business selector implementation.
-    const { runBusinessApi,runBusinessApiRest,runBusinessBrowser } = await import('./qa-business-runtime.mjs');
-    return (await (config.command==='business-browser'?runBusinessBrowser:config.command==='business-api-rest'?runBusinessApiRest:runBusinessApi)(config.javaHome, { hostAlias: config.dockerHostAlias, socketOverride: config.dockerSocket })).passed ? 0 : 1;
+    const { runBusinessApi,runBusinessApiFirst,runBusinessApiRest,runBusinessBrowser } = await import('./qa-business-runtime.mjs');
+    return (await (config.command==='business-browser'?runBusinessBrowser:config.command==='business-api-first'?runBusinessApiFirst:config.command==='business-api-rest'?runBusinessApiRest:runBusinessApi)(config.javaHome, { hostAlias: config.dockerHostAlias, socketOverride: config.dockerSocket })).passed ? 0 : 1;
   }
   requireRunnerPhase(config.command); // Before control binding, reservation, files, tools or application effects.
   const parentControl = process.env.CRM_QA_CONTROL_RESOURCE ? await nodeControl() : null;

@@ -5,13 +5,13 @@ import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.TestFixtures;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
-import org.junit.jupiter.api.Test;
-
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Date;
+import org.junit.jupiter.api.Test;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class JwtServiceTest {
 

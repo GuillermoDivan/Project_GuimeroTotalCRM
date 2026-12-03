@@ -1,12 +1,34 @@
 package com.Guimero.GestionTotal;
 
-import org.springframework.mail.javamail.JavaMailSenderImpl;
-import java.net.*;
-import java.io.*;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStreamWriter;
+import java.io.PrintStream;
+import java.io.PrintWriter;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
-import java.util.*;
-import java.util.concurrent.*;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
 
 /** Real SMTP wire protocol, loopback ephemeral port only; messages never printed or written to disk. */
 final class LoopbackSmtpFixture implements AutoCloseable {
@@ -117,10 +139,10 @@ final class LoopbackSmtpFixture implements AutoCloseable {
         }
         byte[] data = bytes.toByteArray(); int length = data.length;
         if (length > 0 && data[length - 1] == '\r') length--;
-        try { String line = StandardCharsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                .decode(java.nio.ByteBuffer.wrap(data, 0, length)).toString();
+        try { String line = StandardCharsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(data, 0, length)).toString();
             synchronized(observation) { if(line.equals("DATA"))dataPending=true;framingPending = false; } return line; }
-        catch (java.nio.charset.CharacterCodingException failure) {
+        catch (CharacterCodingException failure) {
             failSource(); // Publish under the same lock BEFORE exception unwind can close the peer and expose EOF.
             throw new IOException("SMTP_UTF8_INVALID");
         }

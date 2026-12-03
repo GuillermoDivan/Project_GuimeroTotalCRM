@@ -17,14 +17,17 @@ import com.Guimero.GestionTotal.Entities.Enum.TaskStatusEnum;
 import com.Guimero.GestionTotal.Entities.Task;
 import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.TestFixtures;
-import org.junit.jupiter.api.Test;
-import org.mapstruct.factory.Mappers;
-
 import java.time.LocalDate;
 import java.util.Date;
 import java.util.UUID;
+import org.junit.jupiter.api.Test;
+import org.mapstruct.factory.Mappers;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 
 class MapperTest {
 

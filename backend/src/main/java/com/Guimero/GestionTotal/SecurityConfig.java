@@ -1,57 +1,65 @@
 package com.Guimero.GestionTotal;
 
+import com.Guimero.GestionTotal.Exceptions.ApiErrorResponse;
+import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.DatabaseUserDetailsService;
-import com.Guimero.GestionTotal.Security.JwtService;
-import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterHeaders;
 import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterConfiguration;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterHeaders;
+import com.Guimero.GestionTotal.Security.JwtService;
 import com.Guimero.GestionTotal.Security.RateLimiting.AuthenticatedRateLimitFilter;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitFilter;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitRouteResolver;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService;
-import com.Guimero.GestionTotal.Repositories.UserRepository;
-import com.Guimero.GestionTotal.Exceptions.ApiErrorResponse;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.time.Clock;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
-import org.springframework.security.authentication.ProviderManager;
 import org.springframework.security.authentication.BadCredentialsException;
+import org.springframework.security.authentication.ProviderManager;
 import org.springframework.security.authentication.dao.DaoAuthenticationProvider;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.method.configuration.EnableMethodSecurity;
+import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
+import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.oauth2.server.resource.web.BearerTokenResolver;
 import org.springframework.security.oauth2.server.resource.web.DefaultBearerTokenResolver;
 import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
-import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.AuthenticationEntryPoint;
+import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
-import java.util.List;
-import java.util.Objects;
-import java.util.UUID;
-
 @Configuration
 @EnableMethodSecurity
-@org.springframework.context.annotation.Import(HttpPerimeterConfiguration.class)
+@Import(HttpPerimeterConfiguration.class)
 public class SecurityConfig {
 
     @Bean
-    @org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean(java.time.Clock.class)
-    public java.time.Clock applicationClock() { return java.time.Clock.systemUTC(); }
+    @ConditionalOnMissingBean(Clock.class)
+    public Clock applicationClock() { return Clock.systemUTC(); }
 
     @Bean
     public PasswordEncoder passwordEncoder() {
@@ -73,15 +81,15 @@ public class SecurityConfig {
         var decoder = NimbusJwtDecoder.withSecretKey(jwtService.getSigningKey())
                 .macAlgorithm(MacAlgorithm.HS256)
                 .build();
-        var timestamps = new org.springframework.security.oauth2.jwt.JwtTimestampValidator();
+        var timestamps = new JwtTimestampValidator();
         timestamps.setClock(jwtService.getClock());
-        decoder.setJwtValidator(org.springframework.security.oauth2.jwt.JwtValidators.createDefaultWithValidators(timestamps));
+        decoder.setJwtValidator(JwtValidators.createDefaultWithValidators(timestamps));
         return decoder;
     }
 
     @Bean
     public SecurityFilterChain securityFilterChain(
-            org.springframework.security.config.annotation.web.builders.HttpSecurity http,
+            HttpSecurity http,
             JwtAuthenticationConverter jwtAuthenticationConverter,
             BearerTokenResolver bearerTokenResolver,
             ObjectMapper objectMapper,
@@ -164,16 +172,16 @@ public class SecurityConfig {
     }
 
     private void writeSecurityError(
-            jakarta.servlet.http.HttpServletResponse response,
+            HttpServletResponse response,
             ObjectMapper objectMapper,
             int status,
             String code,
             String message
-    ) throws java.io.IOException {
+    ) throws IOException {
         response.setStatus(status);
         response.setContentType("application/json");
         objectMapper.writeValue(response.getOutputStream(),
-                new ApiErrorResponse(status, code, message, java.util.Map.of()));
+                new ApiErrorResponse(status, code, message, Map.of()));
     }
 
     @Bean

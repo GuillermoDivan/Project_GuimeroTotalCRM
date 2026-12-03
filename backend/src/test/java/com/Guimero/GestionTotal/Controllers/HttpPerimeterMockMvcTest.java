@@ -1,51 +1,114 @@
 package com.Guimero.GestionTotal.Controllers;
 
-import com.Guimero.GestionTotal.*;
+import com.Guimero.GestionTotal.PaginationConfig;
+import com.Guimero.GestionTotal.PrivacyCanaries;
+import com.Guimero.GestionTotal.PrivacyCase;
+import com.Guimero.GestionTotal.SecurityConfig;
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Contact.ContactResponseDTO;
 import com.Guimero.GestionTotal.Dtos.PageResponseDTO;
-import com.Guimero.GestionTotal.Exceptions.*;
+import com.Guimero.GestionTotal.Exceptions.GlobalExceptionHandler;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
-import com.Guimero.GestionTotal.Security.*;
-import com.Guimero.GestionTotal.Security.HttpPerimeter.*;
-import com.Guimero.GestionTotal.Security.RateLimiting.*;
-import com.Guimero.GestionTotal.Services.*;
-import com.Guimero.GestionTotal.Services.Interfaces.*;
+import com.Guimero.GestionTotal.Security.DatabaseUserDetailsService;
+import com.Guimero.GestionTotal.Security.JwtService;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterFilter;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterHeaders;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterPaths;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.ReplayParserSettings;
+import com.Guimero.GestionTotal.Security.RateLimiting.AuthenticatedRateLimitFilter;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitExceededException;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitFilter;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitRouteResolver;
+import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService;
+import com.Guimero.GestionTotal.Services.AuthService;
+import com.Guimero.GestionTotal.Services.EmailVerificationService;
+import com.Guimero.GestionTotal.Services.Interfaces.IClientService;
+import com.Guimero.GestionTotal.Services.Interfaces.IContactService;
+import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.EntityNotFoundException;
-import org.junit.jupiter.api.*;
-import org.springframework.beans.factory.annotation.Autowired;
+import jakarta.servlet.Filter;
+import jakarta.servlet.MultipartConfigElement;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
+import org.apache.catalina.connector.Connector;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
-import org.springframework.test.context.junit.jupiter.SpringExtension;
-import org.springframework.test.context.ContextConfiguration;
-import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.web.WebAppConfiguration;
-import org.springframework.context.annotation.Configuration;
-import org.springframework.context.annotation.Bean;
-import org.springframework.web.servlet.config.annotation.EnableWebMvc;
-import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
-import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.TestComponent;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.boot.web.servlet.filter.OrderedFormContentFilter;
+import org.springframework.boot.web.servlet.server.ServletWebServerFactory;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.Lifecycle;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.context.support.PropertySourcesPlaceholderConfigurer;
+import org.springframework.data.web.config.EnableSpringDataWebSupport;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.scheduling.TaskScheduler;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.oauth2.jwt.BadJwtException;
+import org.springframework.security.oauth2.jwt.JwtDecoder;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers;
 import org.springframework.security.web.FilterChainProxy;
 import org.springframework.security.web.access.intercept.AuthorizationFilter;
 import org.springframework.security.web.header.HeaderWriterFilter;
-import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
+import org.springframework.test.context.ContextConfiguration;
+import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
-import org.springframework.test.web.servlet.*;
+import org.springframework.test.context.junit.jupiter.SpringExtension;
+import org.springframework.test.context.web.WebAppConfiguration;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.cors.DefaultCorsProcessor;
 import org.springframework.web.filter.CorsFilter;
 import org.springframework.web.method.HandlerMethod;
-import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
-import static org.mockito.Mockito.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import org.springframework.web.servlet.config.annotation.EnableWebMvc;
+
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyInt;
+import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mockingDetails;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.request;
 
 /** MVC/security component with mock I/O. Docs/metrics/health are AUTHORIZATION SEAMS, not endpoint-presence evidence. */
 @ExtendWith(SpringExtension.class)
@@ -54,15 +117,15 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 @TestPropertySource(locations = "classpath:/application.properties", properties = {
         "security.cors.allowed-origin=http://configured.example.invalid:4300", "server.forward-headers-strategy=none"})
 public class HttpPerimeterMockMvcTest {
-    @org.springframework.boot.test.context.TestConfiguration(proxyBeanMethods = false)
+    @TestConfiguration(proxyBeanMethods = false)
     @EnableWebMvc
     @EnableWebSecurity
-    @org.springframework.data.web.config.EnableSpringDataWebSupport
+    @EnableSpringDataWebSupport
     @Import({SecurityConfig.class, PaginationConfig.class, RateLimitProperties.class, RateLimitRouteResolver.class, GlobalExceptionHandler.class,
             AuthController.class, UserController.class, ClientController.class, ContactController.class, MappingSeams.class})
     static class ClosedSlice {
         @Bean ObjectMapper objectMapper() { return new ObjectMapper(); }
-        @Bean static org.springframework.context.support.PropertySourcesPlaceholderConfigurer placeholders() { return new org.springframework.context.support.PropertySourcesPlaceholderConfigurer(); }
+        @Bean static PropertySourcesPlaceholderConfigurer placeholders() { return new PropertySourcesPlaceholderConfigurer(); }
     }
     private static final String ORIGIN = "http://configured.example.invalid:4300";
     private static final UUID ID = UUID.fromString("11111111-1111-1111-1111-111111111111");
@@ -80,7 +143,7 @@ public class HttpPerimeterMockMvcTest {
     @Autowired ObjectMapper json;
     @Autowired ConfigurableApplicationContext context;
     @Autowired FilterChainProxy security;
-    @Autowired org.springframework.boot.web.servlet.FilterRegistrationBean<HttpPerimeterFilter> httpPerimeterRegistration;
+    @Autowired FilterRegistrationBean<HttpPerimeterFilter> httpPerimeterRegistration;
     @Autowired CorsFilter corsFilter;
     @MockitoBean AuthService auth;
     @MockitoBean EmailVerificationService verification;
@@ -93,18 +156,18 @@ public class HttpPerimeterMockMvcTest {
     @MockitoBean UserRepository userRepository;
     @MockitoBean RateLimitService limiter;
     private PrivacyCase c;
-    @org.springframework.boot.test.context.TestComponent
+    @TestComponent
     @RestController
     public static class MappingSeams {
         static final AtomicInteger calls = new AtomicInteger();
         static Map<String, String[]> expectedParameters = Map.of();
         @RequestMapping(value = {"/swagger-ui/index.html", "/swagger-ui.html", "/v3/api-docs", "/v3/api-docs/fixture", "/actuator/metrics", "/actuator/metrics/fixture", "/actuator/health"},
                 method = {RequestMethod.GET, RequestMethod.OPTIONS})
-        public org.springframework.http.ResponseEntity<Void> seam() {
-            calls.incrementAndGet(); return org.springframework.http.ResponseEntity.noContent().header("X-CRM-Test-Layer", "MOCKMVC_AUTHORIZATION_SEAM").build();
+        public ResponseEntity<Void> seam() {
+            calls.incrementAndGet(); return ResponseEntity.noContent().header("X-CRM-Test-Layer", "MOCKMVC_AUTHORIZATION_SEAM").build();
         }
         @RequestMapping(value = "/api/auth/login/replay", method = {RequestMethod.POST, RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE})
-        public org.springframework.http.ResponseEntity<Void> replay(jakarta.servlet.http.HttpServletRequest request) throws Exception {
+        public ResponseEntity<Void> replay(HttpServletRequest request) throws Exception {
             policyReplayMask = 0;
             var same = request.getParameterValues("same");
             if (same != null) for (var value : same) {
@@ -118,22 +181,22 @@ public class HttpPerimeterMockMvcTest {
             if (Objects.toString(request.getContentType(), "").startsWith("multipart/")) {
                 require(request.getParts().size() == 2 && request.getPart("file").getSize() == 5);
             }
-            return org.springframework.http.ResponseEntity.noContent().header("X-CRM-Test-Layer", "SERVLET_REPLAY_SEAM").build();
+            return ResponseEntity.noContent().header("X-CRM-Test-Layer", "SERVLET_REPLAY_SEAM").build();
         }
     }
     @BeforeEach void setup() {
         point = "SETUP";
         c = new PrivacyCase();
-        mvc = MockMvcBuilders.webAppContextSetup((org.springframework.web.context.WebApplicationContext) context)
-                .addFilters(httpPerimeterRegistration.getFilter(), new org.springframework.boot.web.servlet.filter.OrderedFormContentFilter())
-                .apply(org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity()).build();
+        mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) context)
+                .addFilters(httpPerimeterRegistration.getFilter(), new OrderedFormContentFilter())
+                .apply(SecurityMockMvcConfigurers.springSecurity()).build();
         require("classpath:/application.properties".equals(System.getProperty("spring.config.location")));
         observed = context; MappingSeams.calls.set(0);
-        require(context.getBeansOfType(javax.sql.DataSource.class).isEmpty() && context.getBeansOfType(jakarta.persistence.EntityManagerFactory.class).isEmpty()
-                && context.getBeansOfType(org.springframework.mail.javamail.JavaMailSender.class).isEmpty()
-                && context.getBeansOfType(org.springframework.boot.web.servlet.server.ServletWebServerFactory.class).isEmpty());
+        require(context.getBeansOfType(DataSource.class).isEmpty() && context.getBeansOfType(EntityManagerFactory.class).isEmpty()
+                && context.getBeansOfType(JavaMailSender.class).isEmpty()
+                && context.getBeansOfType(ServletWebServerFactory.class).isEmpty());
         ioAbsent = true;
-        schedulers = context.getBeansOfType(org.springframework.scheduling.TaskScheduler.class).values().stream()
+        schedulers = context.getBeansOfType(TaskScheduler.class).values().stream()
                 .map(value -> { require(value instanceof Lifecycle); return (Lifecycle) value; }).toList();
         for (Object mock : List.of(auth, verification, users, clients, contacts, jwt, decoder, details, userRepository, limiter)) require(mockingDetails(mock).isMock());
         when(limiter.modeFor("application")).thenReturn(RateLimitProperties.Mode.ENFORCE);
@@ -148,7 +211,7 @@ public class HttpPerimeterMockMvcTest {
             require(chain.get(cors) == corsFilter && httpPerimeterRegistration.getFilter().corsFilter() == corsFilter);
         }
     }
-    private int position(List<jakarta.servlet.Filter> chain, Class<?> type) {
+    private int position(List<Filter> chain, Class<?> type) {
         require(chain.stream().filter(type::isInstance).count() == 1);
         for (int i = 0; i < chain.size(); i++) if (type.isInstance(chain.get(i))) return i;
         throw new AssertionError("PERIMETER_CHAIN_MISSING");
@@ -176,7 +239,7 @@ public class HttpPerimeterMockMvcTest {
                 if (failure instanceof AssertionError) policyFailureCategory = 1;
                 else if (failure instanceof IllegalStateException) policyFailureCategory = 2;
                 else if (failure instanceof NullPointerException) policyFailureCategory = 3;
-                else if (failure instanceof jakarta.servlet.ServletException) policyFailureCategory = 4;
+                else if (failure instanceof ServletException) policyFailureCategory = 4;
                 else policyFailureCategory = 5;
                 for (var frame : failure.getStackTrace()) if (frame.getClassName().startsWith("com.Guimero.GestionTotal.") && !frame.getMethodName().equals("require")) { policyFailureLine = Math.max(0, frame.getLineNumber()); break; }
             }
@@ -188,17 +251,17 @@ public class HttpPerimeterMockMvcTest {
         var paths = List.of("/api/auth/register", "/api/auth/login", "/api/auth/login/", "/api/auth/refresh", "/api/auth/logout", "/api/auth/verify-email", "/api/auth/resend-verification",
                 "/api/users", "/api/companies", "/api/clients", "/api/tasks", "/api/contact-message", "/api/users/fixture", "/api/companies/fixture", "/api/clients/fixture", "/api/tasks/fixture", "/api/unknown");
         var types = Arrays.asList(null, "application/json", "application/problem+json", "application/x-www-form-urlencoded", "multipart/form-data; boundary=fixture", "application/octet-stream", "text/plain");
-        var payload = (c.body + "x".repeat(262144)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        var payload = (c.body + "x".repeat(262144)).getBytes(StandardCharsets.UTF_8);
         for (int i = 0; i < paths.size(); i++) {
-            var request = request(i < 12 ? org.springframework.http.HttpMethod.POST : org.springframework.http.HttpMethod.PUT, paths.get(i)).content(payload);
+            var request = request(i < 12 ? HttpMethod.POST : HttpMethod.PUT, paths.get(i)).content(payload);
             if (types.get(i % types.size()) != null) request.contentType(types.get(i % types.size()));
             policy(role(request, i % 3 == 0 ? null : i % 3 == 1 ? "USER" : "ADMIN"), 413);
         }
-        for (String method : List.of("GET", "DELETE", "PATCH", "HEAD")) policy(request(org.springframework.http.HttpMethod.valueOf(method), "/api/unknown").content(payload), 413);
+        for (String method : List.of("GET", "DELETE", "PATCH", "HEAD")) policy(request(HttpMethod.valueOf(method), "/api/unknown").content(payload), 413);
         noAdmissionCollaborators();
     }
     @Test void b05CorsAndAdmissionPrecedenceIsExplicit() throws Exception {
-        var processed = new AtomicInteger(); var processor = new org.springframework.web.cors.DefaultCorsProcessor();
+        var processed = new AtomicInteger(); var processor = new DefaultCorsProcessor();
         corsFilter.setCorsProcessor((configuration, request, response) -> { processed.incrementAndGet(); return processor.processRequest(configuration, request, response); });
         try {
             var payload = new byte[262145];
@@ -210,7 +273,7 @@ public class HttpPerimeterMockMvcTest {
             require(processed.get() == 5); noAdmissionCollaborators();
             for (String role : Arrays.asList(null, "USER", "ADMIN")) policy(role(options("/actuator/metrics").content(payload), role), role == null ? 401 : role.equals("USER") ? 403 : 204);
             require(processed.get() == 8); noAdmissionCollaborators();
-        } finally { corsFilter.setCorsProcessor(new org.springframework.web.cors.DefaultCorsProcessor()); }
+        } finally { corsFilter.setCorsProcessor(new DefaultCorsProcessor()); }
     }
     @Test void b06OversizeStopsBeforeRateAuthenticationAndBusiness() throws Exception {
         doThrow(new RateLimitExceededException(7)).when(limiter).checkGlobal("application-global");
@@ -225,12 +288,12 @@ public class HttpPerimeterMockMvcTest {
     }
     @Test void b08RealFormFilterCannotReadBeyondBudgetBeforeSecurity() throws Exception {
         for (String method : List.of("POST", "PUT", "PATCH", "DELETE")) {
-            policy(request(org.springframework.http.HttpMethod.valueOf(method), "/api/auth/login/replay").contentType("application/x-www-form-urlencoded").content(new byte[262145]), 413);
+            policy(request(HttpMethod.valueOf(method), "/api/auth/login/replay").contentType("application/x-www-form-urlencoded").content(new byte[262145]), 413);
         }
         policy(post("/api/auth/login/replay").contentType("multipart/form-data; boundary=fixture").content(new byte[262145]), 413); noAdmissionCollaborators();
         MappingSeams.expectedParameters = Map.of("same", new String[]{"query", "body", "second"}, "encoded", new String[]{"é"});
         for (String method : List.of("POST", "PUT", "PATCH", "DELETE")) {
-            var r = policy(role(request(org.springframework.http.HttpMethod.valueOf(method), "/api/auth/login/replay?same=query").contentType("application/x-www-form-urlencoded").characterEncoding("UTF-8").content("same=body&same=second&encoded=%C3%A9")
+            var r = policy(role(request(HttpMethod.valueOf(method), "/api/auth/login/replay?same=query").contentType("application/x-www-form-urlencoded").characterEncoding("UTF-8").content("same=body&same=second&encoded=%C3%A9")
                     .with(value -> {
                         // Builder parses form eagerly. A drained native Tomcat request exposes query only.
                         require(Arrays.equals(value.getParameterValues("same"), new String[]{"query", "body", "second"}));
@@ -360,7 +423,7 @@ public class HttpPerimeterMockMvcTest {
         }
         verify(users, times(2)).getAll(any());
     }
-    private static void parserSettings(jakarta.servlet.http.HttpServletRequest request) {
-        ReplayParserSettings.from(new org.apache.catalina.connector.Connector(), new jakarta.servlet.MultipartConfigElement("", 1048576, 10485760, 0)).attach(request);
+    private static void parserSettings(HttpServletRequest request) {
+        ReplayParserSettings.from(new Connector(), new MultipartConfigElement("", 1048576, 10485760, 0)).attach(request);
     }
 }

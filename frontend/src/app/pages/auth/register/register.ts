@@ -14,7 +14,7 @@ import { RateLimitService } from '../../../services/rate-limit.service';
   selector: 'app-register',
   imports: [CommonModule, ReactiveFormsModule, Toast, RouterLink, ThemeToggle],
   templateUrl: './register.html',
-  styleUrl: './register.css'
+  styleUrl: './register.css',
 })
 export class Register {
   readonly limits = inject(RateLimitService);
@@ -29,14 +29,32 @@ export class Register {
   toastMessage = signal('');
   toastType = signal<'success' | 'error' | 'info' | 'danger'>('success');
 
-  registerForm = this.fb.nonNullable.group({
-    name: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
-    lastname: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
-    username: ['', [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)]],
-    email: ['', [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(50)]],
-    password: ['', [Validators.required, notBlankValidator, Validators.minLength(6), Validators.maxLength(50)]],
-    confirmPassword: ['', [Validators.required, notBlankValidator]]
-  }, { validators: this.passwordsMatch });
+  registerForm = this.fb.nonNullable.group(
+    {
+      name: [
+        '',
+        [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)],
+      ],
+      lastname: [
+        '',
+        [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)],
+      ],
+      username: [
+        '',
+        [Validators.required, notBlankValidator, Validators.minLength(3), Validators.maxLength(20)],
+      ],
+      email: [
+        '',
+        [Validators.required, notBlankValidator, Validators.email, Validators.maxLength(50)],
+      ],
+      password: [
+        '',
+        [Validators.required, notBlankValidator, Validators.minLength(6), Validators.maxLength(50)],
+      ],
+      confirmPassword: ['', [Validators.required, notBlankValidator]],
+    },
+    { validators: this.passwordsMatch }
+  );
 
   private passwordsMatch(group: AbstractControl) {
     const password = group.get('password')?.value;
@@ -66,9 +84,9 @@ export class Register {
     this.authService.register({ name, lastname, username, email, password }).subscribe({
       next: () => {
         this.loading.set(false);
-         this.toastMessage.set('Cuenta creada. Revisá tu correo para confirmar la dirección.');
-         this.toastType.set('success');
-         this.toastOpen.set(true);
+        this.toastMessage.set('Cuenta creada. Revisá tu correo para confirmar la dirección.');
+        this.toastType.set('success');
+        this.toastOpen.set(true);
       },
       error: (err: HttpErrorResponse) => {
         this.loading.set(false);
@@ -86,7 +104,7 @@ export class Register {
         this.toastMessage.set(message);
         this.toastType.set('danger');
         this.toastOpen.set(true);
-      }
+      },
     });
   }
 }

@@ -22,11 +22,7 @@ export class ContactService {
     });
   }
 
-  searchContacts(
-    query: string,
-    page = 0,
-    size = 10
-  ): Observable<PageResponse<Contact>> {
+  searchContacts(query: string, page = 0, size = 10): Observable<PageResponse<Contact>> {
     return this.http.get<PageResponse<Contact>>(`${this.baseUrl}/search`, {
       params: { query, page, size },
     });

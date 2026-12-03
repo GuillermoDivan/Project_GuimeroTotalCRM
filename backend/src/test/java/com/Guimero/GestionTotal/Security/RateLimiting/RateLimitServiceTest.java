@@ -1,13 +1,25 @@
 package com.Guimero.GestionTotal.Security.RateLimiting;
 
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
-import java.time.Duration;
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
+
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class RateLimitServiceTest {
     private final RateLimitProperties properties = new RateLimitProperties();
@@ -89,7 +101,7 @@ class RateLimitServiceTest {
     @Test void slowStoreIsMeasuredAndAggregatedAlertsCannotLeakExceptionContent() {
         var faulty = mock(RateLimitBucketStore.class);
         var limiter = new RateLimitService(properties, faulty, meters);
-        var logger = (ch.qos.logback.classic.Logger) org.slf4j.LoggerFactory.getLogger(RateLimitService.class);
+        var logger = (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(RateLimitService.class);
         var logs = new ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent>();
         logs.start();
         logger.addAppender(logs);
@@ -97,7 +109,7 @@ class RateLimitServiceTest {
             doAnswer(invocation -> { Thread.sleep(5); throw new IllegalStateException("PRIVATE_SYNTHETIC_TOKEN_EMAIL_BODY"); })
                     .when(faulty).consume(anyString(), anyString());
             for (int i = 0; i < 10; i++) limiter.checkEmail("contact-email", "synthetic@example.test");
-            assertTrue(meters.get("crm.rate.limit.store.latency").timer().totalTime(java.util.concurrent.TimeUnit.MILLISECONDS) >= 50);
+            assertTrue(meters.get("crm.rate.limit.store.latency").timer().totalTime(TimeUnit.MILLISECONDS) >= 50);
             assertEquals(1, logs.list.size());
             assertFalse(logs.list.getFirst().getFormattedMessage().contains("PRIVATE_SYNTHETIC"));
             assertNull(logs.list.getFirst().getThrowableProxy());

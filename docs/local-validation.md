@@ -19,6 +19,10 @@ node scripts/qa.mjs pure-java-test --java-home "<existing JDK21>"
 
 These bounded wrapper commands select JDK21 and own settings/cache/tmp without launching apps/DB. Compile uses test-compile with skipTests: build success is not a test PASS. Test uses only QaProcessCloseTest (10), QaJavaArgumentsTest (2), QaReportGateTest (5), and the two runtime/hold-only QaBoundaryTest methods (2): 19 helpers, no native ProcessBuilder, Spring bootstrap or Testcontainers. Existing application boundary tests are preserved but excluded from this fixed selector while held. Runtime/dotenv validation is separate from the immutable fixture guard; empty JUnit finalization is effect-free. Neither command verifies the default 81% coverage gate.
 
+### Business API batches
+
+The dedicated business supervisor offers `node scripts/qa.mjs business-api-first --java-home "<JDK21>"` for BA01–BA10 and `business-api-rest` for the remaining ten cases. Each command performs its own native controls and uses an isolated reservation. Its aggregate identifies the selected batch; the complete `business-api` command remains the full selection.
+
 ### Controlled native safety only
 
 ```text
@@ -113,11 +117,15 @@ Clock/inventario global quedan diagnósticos: before/consulta/after y duración 
 
 `pure-java-compile` usa test-compile/skipTests y no declara PASS de tests. `pure-java-test` usa selector fijo de 19 helpers: 10 QaProcessCloseTest, 2 QaJavaArgumentsTest, 5 QaReportGateTest y 2 métodos runtime/hold de QaBoundaryTest. Sin ProcessBuilder nativo, bootstrap Spring ni Testcontainers. Los criterios originales de Boundary se conservan pero no se ejecutan durante hold. Runtime21/dotenv se separa del guard inmutable de fixtures; finalizar una sesión JUnit vacía no abre efectos. Ninguno verifica default ni cobertura81%. Ambos usan wrapper/JDK21 seleccionados y settings/cache/tmp propios, no cambios globales.
 
+### Tandas de API de negocio
+
+El supervisor de negocio ofrece `node scripts/qa.mjs business-api-first --java-home "<JDK21>"` para BA01–BA10 y `business-api-rest` para los diez casos restantes. Cada comando ejecuta sus controles nativos y usa una reserva aislada. El agregado identifica la tanda seleccionada; `business-api` conserva la selección completa.
+
 ### Seguridad nativa controlada, sin negocio
 
 `node scripts/qa.mjs native-safety --java-home "<JDK21 existente>"` tiene alcance separado: exige los19 helpers actuales, genera classpath completo sin dotenv y lanza sólo receptor Node de qa.mjs y main dummy fija QaDirectShutdown. No baja holds generales ni admite ejecutable/main/argumentos arbitrarios. Usa factories/FD/canales/parsers/eventos de creación reales. Matriz finita: BOUND/STOP/CLOSED/exit/stream, pre-BOUND/partial/frame inválido, sustitución/sentinel, raíz salida, forgeries, receiver A/B, startup/setup/FD dispuesto y factory ProcessBuilder propia. Negativos conservan closure INCOMPLETO: criterio negativo PASS no significa cleanup PASS de ese actor. Dummies acotan su propia duración; incertidumbre informa PID propio capturado, nunca un kill por descubrimiento.
 
-JDK21 interpreta argfile completo con charset nativo estricto, repitiendo bloques completos sólo para stress >=65497 caracteres, y publica longitud/hash del classpath real y hash de opción representable seleccionada, no payload. Compilación/pure19/metadata no sustituyen parse/launch. Raíz/classpath/cwd permanecen completos; sólo temporales generados tienen namespace compacto propio para evitar el fallo medido del launcher -jar JDK21 ante spelling Windows \\?\ del booter. pure-java-diagnose conserva diagnóstico/booter del selector fijo, sin reetiquetar fallo como PASS. Sin LongPaths global, upgrades ni host/permisos.
+JDK21 interpreta argfile completo con charset nativo estricto, repitiendo bloques completos sólo para stress >=65497 caracteres, y publica longitud/hash del classpath real y hash de opción representable seleccionada, no payload. Compilación/pure19/metadata no sustituyen parse/launch. Raíz/classpath/cwd permanecen completos; los temporales generados usan un namespace compacto propio compatible con el launcher JDK21. pure-java-diagnose conserva diagnóstico/booter del selector fijo, sin reetiquetar fallo como PASS. Sin LongPaths global, upgrades ni host/permisos.
 
 Root de control capturado por factory y contrastado con origen físico de clase Java, independiente de cwdbackend. CLOSED Java debe coincidir con primer BOUND. BuilderRun.stop se espera una sola vez en finally, pero Angular sigue held. Evidencia nativa en reports/native-safety/, atada al sourceSHA y counters reales; apps/pools/browser/MySQL/Linux y aceptación completa siguen fases separadas. No Docker start ni modificación del remount H2 por inferencia.
 

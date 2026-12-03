@@ -1,11 +1,25 @@
 package com.Guimero.GestionTotal;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
+
 import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.*;
-import static org.junit.jupiter.api.Assertions.*;
-import static com.Guimero.GestionTotal.BusinessApiContract.*;
+import java.util.ArrayList;
+import java.util.List;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static com.Guimero.GestionTotal.BusinessApiContract.Execution;
+import static com.Guimero.GestionTotal.BusinessApiContract.SELECTIONS;
+import static com.Guimero.GestionTotal.BusinessApiContract.Selection;
+import static com.Guimero.GestionTotal.BusinessApiContract.Status;
+import static com.Guimero.GestionTotal.BusinessApiContract.assess;
+import static com.Guimero.GestionTotal.BusinessApiContract.manifest;
+import static com.Guimero.GestionTotal.BusinessApiContract.selection;
 
 /** Synthetic controls only: no business methods, fixture, DB, SMTP or application. */
 class BusinessApiContractTest {
@@ -42,8 +56,8 @@ class BusinessApiContractTest {
                 original.replace("\"id\": \"BA01\"", "\"extra\": true, \"id\": \"BA01\""))) {
             assertThrows(Exception.class, () -> read(changed));
         }
-        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
-        var tree = mapper.readTree(original); var rows = (com.fasterxml.jackson.databind.node.ArrayNode) tree.get("business-api");
+        var mapper = new ObjectMapper();
+        var tree = mapper.readTree(original); var rows = (ArrayNode) tree.get("business-api");
         var first = rows.remove(0); rows.add(first);
         assertThrows(IllegalStateException.class, () -> read(tree.toString()));
     }
@@ -52,9 +66,9 @@ class BusinessApiContractTest {
         assertThrows(IllegalStateException.class, () -> manifest(null));
         assertThrows(Exception.class, () -> read(original + " {}"));
         assertThrows(Exception.class, () -> read(original.replace("\"schema\": 1", "\"schema\": 1, \"schema\": 1")));
-        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var mapper = new ObjectMapper();
         for (int variant = 0; variant < 3; variant++) {
-            var tree = mapper.readTree(original); var rows = (com.fasterxml.jackson.databind.node.ArrayNode) tree.get("business-api");
+            var tree = mapper.readTree(original); var rows = (ArrayNode) tree.get("business-api");
             if (variant == 0) rows.remove(0);
             if (variant == 1) rows.add(rows.get(0).deepCopy());
             if (variant == 2) rows.set(1, rows.get(0).deepCopy());

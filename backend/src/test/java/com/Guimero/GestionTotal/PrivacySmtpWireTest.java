@@ -1,6 +1,16 @@
 package com.Guimero.GestionTotal;
 
-import org.junit.jupiter.api.*;
+import java.io.ByteArrayInputStream;
+import java.io.OutputStream;
+import java.lang.reflect.InvocationTargetException;
+import java.net.ServerSocket;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Future;
+import org.springframework.mail.javamail.JavaMailSenderImpl;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.springframework.mail.MailException;
 import org.springframework.mail.SimpleMailMessage;
 import java.io.PrintStream;
@@ -16,8 +26,12 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Predicate;
-import static com.Guimero.GestionTotal.PrivacyCase.*;
-import static com.Guimero.GestionTotal.PrivacyCanaries.*;
+import static com.Guimero.GestionTotal.PrivacyCase.expect;
+import static com.Guimero.GestionTotal.PrivacyCase.require;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Capture;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Kind;
+import static com.Guimero.GestionTotal.PrivacyCanaries.Sink;
+import static com.Guimero.GestionTotal.PrivacyCanaries.State;
 
 /** Real loopback SMTP component, not HTTP+MySQL acceptance. One send attempt per wire case. */
 public class PrivacySmtpWireTest {
@@ -38,7 +52,7 @@ public class PrivacySmtpWireTest {
         var mail = new SimpleMailMessage(); mail.setFrom("fixture@example.invalid"); mail.setTo(c.email);
         mail.setSubject("Prueba local"); mail.setText(c.body); return mail;
     }
-    private org.springframework.mail.javamail.JavaMailSenderImpl sender(LoopbackSmtpFixture fixture) {
+    private JavaMailSenderImpl sender(LoopbackSmtpFixture fixture) {
         var sender = fixture.privacySender(debugOutput);
         c.registry.register(Kind.EMAIL, sender.getUsername()); c.registry.register(Kind.PASSWORD, sender.getPassword());
         return sender; // Register effective dummy credentials too, not only the message canaries.
@@ -153,7 +167,7 @@ public class PrivacySmtpWireTest {
         final LoopbackSmtpFixture fixture = new LoopbackSmtpFixture(LoopbackSmtpFixture.Mode.ACCEPT);
         final Socket socket = new Socket(); // Retain before connect/handshake can fail.
         InputStream input;
-        java.io.OutputStream output;
+        OutputStream output;
         boolean sourceFailureExpected;
         ObservationWire() throws Exception {
             try {
@@ -387,13 +401,13 @@ public class PrivacySmtpWireTest {
         try {
             var baseline = fixture.observation();
             var read = LoopbackSmtpFixture.class.getDeclaredMethod("readLine", InputStream.class, int.class); read.setAccessible(true);
-            observed("NOOP".equals(read.invoke(fixture,new java.io.ByteArrayInputStream(new byte[]{'N','O','O','P','\r','\n'}),512)));
-            observed(String.valueOf((char)241).equals(read.invoke(fixture,new java.io.ByteArrayInputStream(new byte[]{(byte)0xc3,(byte)0xb1,'\n'}),512)));
-            observed(((String)read.invoke(fixture,new java.io.ByteArrayInputStream(("x".repeat(512)+"\n").getBytes(StandardCharsets.UTF_8)),512)).length()==512);
+            observed("NOOP".equals(read.invoke(fixture,new ByteArrayInputStream(new byte[]{'N','O','O','P','\r','\n'}),512)));
+            observed(String.valueOf((char)241).equals(read.invoke(fixture,new ByteArrayInputStream(new byte[]{(byte)0xc3,(byte)0xb1,'\n'}),512)));
+            observed(((String)read.invoke(fixture,new ByteArrayInputStream(("x".repeat(512)+"\n").getBytes(StandardCharsets.UTF_8)),512)).length()==512);
             observed(fixture.observation().equals(baseline)); // Valid CRLF/UTF8/exact bound must not change source health or publication.
             Throwable caught = null;
-            try { read.invoke(fixture, new java.io.ByteArrayInputStream(new byte[]{(byte)0xc3,(byte)'\n'}), 512); }
-            catch (java.lang.reflect.InvocationTargetException failure) { caught = failure.getCause(); }
+            try { read.invoke(fixture, new ByteArrayInputStream(new byte[]{(byte)0xc3,(byte)'\n'}), 512); }
+            catch (InvocationTargetException failure) { caught = failure.getCause(); }
             observed(caught instanceof IOException && "SMTP_UTF8_INVALID".equals(caught.getMessage()) && caught.getCause() == null);
             var failed = fixture.observation(); // Synchronous: decoder returned its error, no fixture/socket unwind or close occurred.
             observed(failed.failed());
@@ -417,8 +431,8 @@ public class PrivacySmtpWireTest {
         var worker = type.getDeclaredField("worker"); worker.setAccessible(true);
         var task = type.getDeclaredField("task"); task.setAccessible(true);
         var active = type.getDeclaredField("active"); active.setAccessible(true);
-        return ((java.net.ServerSocket)server.get(fixture)).isClosed()
-                && ((java.util.concurrent.ExecutorService)worker.get(fixture)).isTerminated()
-                && ((java.util.concurrent.Future<?>)task.get(fixture)).isDone() && active.get(fixture) == null;
+        return ((ServerSocket)server.get(fixture)).isClosed()
+                && ((ExecutorService)worker.get(fixture)).isTerminated()
+                && ((Future<?>)task.get(fixture)).isDone() && active.get(fixture) == null;
     }
 }

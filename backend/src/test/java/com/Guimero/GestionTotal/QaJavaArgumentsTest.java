@@ -1,8 +1,14 @@
 package com.Guimero.GestionTotal;
 
-import org.junit.jupiter.api.Test;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
-import static org.junit.jupiter.api.Assertions.*;
+import java.util.Map;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** Pure argument construction; runtime parsing/long command launch remains a separate held native check. */
 class QaJavaArgumentsTest {
@@ -19,14 +25,14 @@ class QaJavaArgumentsTest {
                     QaJavaArguments.launcherCharset(charset)));
         }
         var unicode = List.of("-Doption=á/界/😀", "-cp", cp, "Main");
-        assertEquals(QaJavaArguments.encode(unicode), new String(QaJavaArguments.argumentBytes(unicode, "UTF-8"), java.nio.charset.StandardCharsets.UTF_8));
+        assertEquals(QaJavaArguments.encode(unicode), new String(QaJavaArguments.argumentBytes(unicode, "UTF-8"), StandardCharsets.UTF_8));
         assertArrayEquals(new byte[] {(byte) 0xe1, (byte) 0x80}, QaJavaArguments.strictBytes("á€", "Cp1252"));
         assertEquals("á€", new String(QaJavaArguments.strictBytes("á€", "Cp1252"), QaJavaArguments.launcherCharset("Cp1252")));
-        var inherited = java.util.Map.of("LANG", "es_ES.UTF-8", "LC_ALL", "C.UTF-8", "LC_CTYPE", "en_US.UTF-8", "PATH", "tools",
+        var inherited = Map.of("LANG", "es_ES.UTF-8", "LC_ALL", "C.UTF-8", "LC_CTYPE", "en_US.UTF-8", "PATH", "tools",
                 "JAVA_TOOL_OPTIONS", "external", "JDK_JAVA_OPTIONS", "external", "_JAVA_OPTIONS", "external",
                 "SPRING_DATASOURCE_URL", "sentinel", "CRM_QA_STOP_FILE", "foreign");
         var environment = QaJavaArguments.processEnvironment(inherited);
-        assertEquals(java.util.Map.of("LANG", "es_ES.UTF-8", "LC_ALL", "C.UTF-8", "LC_CTYPE", "en_US.UTF-8", "PATH", "tools"), environment);
+        assertEquals(Map.of("LANG", "es_ES.UTF-8", "LC_ALL", "C.UTF-8", "LC_CTYPE", "en_US.UTF-8", "PATH", "tools"), environment);
         for (String locale : List.of("LANG", "LC_ALL", "LC_CTYPE")) assertEquals(System.getenv(locale), QaJavaArguments.processEnvironment(System.getenv()).get(locale));
     }
     @Test void rejectsNullCharacterAndEscapesQuotesBackslashes() {

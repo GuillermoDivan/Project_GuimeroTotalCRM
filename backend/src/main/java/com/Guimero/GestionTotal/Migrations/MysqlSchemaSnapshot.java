@@ -1,7 +1,12 @@
 package com.Guimero.GestionTotal.Migrations;
 
-import java.sql.*;
-import java.util.*;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.SortedMap;
+import java.util.TreeMap;
 
 /** Exact six-table MySQL metadata, without data, statistics, timestamps or schema-specific IDs. */
 public final class MysqlSchemaSnapshot {

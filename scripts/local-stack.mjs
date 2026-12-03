@@ -12,6 +12,15 @@ import {OriginalOutputCapture} from './qa-runtime.mjs';
 const root=path.resolve(fileURLToPath(new URL('../',import.meta.url)));
 const home=path.join(root,'reports','local-stack');
 const compose=path.join(root,'compose.local.yaml');
+const lowMemoryOverride=[
+  'services:', '  secret-init:', '    mem_limit: 192m', '    environment:', '      JAVA_TOOL_OPTIONS: "-Xmx64m"',
+  '  mysql:', '    mem_limit: 512m', '    healthcheck:', '      test:', '        - CMD-SHELL', '        - |',
+  '          umask 077', '          f=$$(mktemp /dev/shm/crm-health.XXXXXX) || exit 1',
+  `          trap 'rm -f "$$f"' EXIT`, '          cp /run/secrets/mysql-health "$$f" || exit 1',
+  `          test "$$(mysql --defaults-extra-file="$$f" --connect-timeout=3 --batch --skip-column-names --execute='SELECT 1' 2>/dev/null)" = 1`,
+  '  mail:', '    mem_limit: 256m', '    environment:', '      JAVA_TOOL_OPTIONS: "-Xmx64m"',
+  '  api:', '    mem_limit: 768m', '    environment:', '      JAVA_TOOL_OPTIONS: "-Xmx256m"', ''
+].join('\n');
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 let current,currentHttp,cancelled=false;
 const commandCapture={commands:0,stdoutBytes:0,stderrBytes:0,diagnosticCommands:0,last:null};
@@ -71,7 +80,8 @@ async function persist(state){
   const file=await safe(path.join(home,state.run,'manifest.json')),temporary=await safe(path.join(home,state.run,`manifest-${randomUUID()}.tmp`));
   await writeFile(temporary,JSON.stringify(state,null,2)+'\n',{flag:'wx',mode:0o600});await rename(temporary,file);
 }
-function composeArgs(state,...args){return ['compose','--project-name',state.project,'--env-file',path.join(home,state.run,'runtime.env'),'-f',compose,...(state.dbPort?['-f',path.join(home,state.run,'db-port.yaml')]:[]),...args];}
+function composeArgs(state,...args){return ['compose','--project-name',state.project,'--env-file',path.join(home,state.run,'runtime.env'),'-f',compose,...(state.dbPort?['-f',path.join(home,state.run,'db-port.yaml')]:[]),...(state.lowMemory?['-f',path.join(home,state.run,'low-memory.yaml')]:[]),...args];}
+async function verifyLowMemoryProfile(state,action){if(action==='up'&&state.lowMemory&&await readFile(await safe(path.join(home,state.run,'low-memory.yaml')),'utf8')!==lowMemoryOverride)fail('LOW_MEMORY_PROFILE_CHANGED');}
 const filters=s=>['--filter',`label=crm.local.run=${s.run}`,'--filter',`label=crm.local.owner=${s.owner}`,'--filter',`label=com.docker.compose.project=${s.project}`];
 async function ids(kind,state){const result=await docker(kind==='container'?['ps','-aq','--no-trunc',...filters(state)]:kind==='network'?['network','ls','-q','--no-trunc',...filters(state)]:[kind,'ls','-q',...filters(state)]);return result.split(/\r?\n/).filter(Boolean);}
 async function exists(kind,id){
@@ -261,7 +271,7 @@ async function purgeLogs(state){
     }catch(error){if(primary)primary.secondaryMaintenanceCode=error.code||'LOG_MAINTENANCE_CLEANUP_UNCONFIRMED';else throw error;}
   }
 }
-async function createState(dbPort,daemonIdentity){
+async function createState(dbPort,daemonIdentity,lowMemory=false){
   const run=randomUUID(),owner=randomUUID(),project='crm057-'+run.replaceAll('-',''),schema='crm057_'+run.replaceAll('-','');
   const directory=await safe(path.join(home,run));if(/['\r\n\x00]/.test(directory))fail('UNSUPPORTED_STATE_PATH');await mkdir(directory,{recursive:true,mode:0o700});await mkdir(path.join(directory,'secrets'),{mode:0o700});
   const password=randomBytes(24).toString('hex'),rootPassword=randomBytes(24).toString('hex'),jwt=randomBytes(32).toString('hex');
@@ -269,28 +279,31 @@ async function createState(dbPort,daemonIdentity){
   const publicEnv={CRM_RUN_ID:run,CRM_OWNER:owner,CRM_PROJECT:project,CRM_SCHEMA:schema,CRM_STATE_DIR:directory.replaceAll('\\','/')};
   await writeFile(path.join(directory,'runtime.env'),Object.entries(publicEnv).map(([key,value])=>`${key}='${value}'`).join('\n')+'\n',{flag:'wx',mode:0o600});
   if(dbPort)await writeFile(path.join(directory,'db-port.yaml'),`services:\n  mysql:\n    ports:\n      - "127.0.0.1:${dbPort}:3306"\n`,{flag:'wx'});
+  if(lowMemory)await writeFile(path.join(directory,'low-memory.yaml'),lowMemoryOverride,{flag:'wx',mode:0o600});
   const files=['Dockerfile','compose.local.yaml','ops/local/local.properties','ops/local/HealthProbe.java','ops/local/MailCapture.java','ops/local/SecretMaterializer.java',
     'backend/src/main/java/com/Guimero/GestionTotal/Observability/PrivateLogFiles.java','backend/src/main/java/com/Guimero/GestionTotal/Observability/OperationalLogMaintenance.java','scripts/local-stack.mjs'];
   const hashes={};for(const file of files)hashes[file]=createHash('sha256').update(await readFile(path.join(root,file))).digest('hex');
-  const state={schema:2,scope:'LOCAL_ONLY_NOT_QA_PASS',networkPolicy:'LOCAL_BRIDGE_EGRESS',run,owner,project,database:schema,dbPort:dbPort??null,daemon:daemonIdentity,versions:{operator:2,node:process.versions.node,java:'21.0.12_8',maven:'3.9.16',mysql:'8.0.36',mailCapture:'1-local',secretInit:'2-local',operationalRetentionHours:168},phase:'PREPARED',createdAt:new Date().toISOString(),sources:hashes,containers:[],networks:[],volumes:[]};
+  const state={schema:2,scope:'LOCAL_ONLY_NOT_QA_PASS',networkPolicy:'LOCAL_BRIDGE_EGRESS',run,owner,project,database:schema,dbPort:dbPort??null,lowMemory,daemon:daemonIdentity,versions:{operator:2,node:process.versions.node,java:'21.0.12_8',maven:'3.9.16',mysql:'8.0.36',mailCapture:'1-local',secretInit:'2-local',operationalRetentionHours:168},phase:'PREPARED',createdAt:new Date().toISOString(),sources:hashes,containers:[],networks:[],volumes:[]};
   await persist(state);return state;
 }
+function parseUpOptions(args){let dbPort,lowMemory=false;while(args.length){const option=args.shift();if(option==='--low-memory'&&!lowMemory)lowMemory=true;else if(option==='--db-port'&&dbPort===undefined&&/^\d+$/.test(args[0]||'')){dbPort=+args.shift();if(dbPort<1024||dbPort>65535||[3306,4200,8025,8080].includes(dbPort))fail('INVALID_DB_PORT');}else fail('INVALID_UP_OPTION');}return {dbPort,lowMemory};}
 async function main(){
   if(process.versions.node!=='24.14.1')fail('NODE_24_14_1_REQUIRED');
   if(['NODE_OPTIONS','NODE_DEBUG','DEBUG'].some(key=>process.env[key]))fail('AMBIENT_NODE_DEBUG_OPTIONS_UNSUPPORTED');
   const args=process.argv.slice(2),action=args.shift();if(!['up','status','down','reset','purge-logs'].includes(action))fail('USAGE_up_OR_status_down_reset_purge-logs_RUN_UUID');
-  let run,dbPort;if(action==='up'){if(args.length){if(args.shift()!=='--db-port'||args.length!==1||!/^\d+$/.test(args[0]))fail('INVALID_DB_PORT');dbPort=+args.shift();if(dbPort<1024||dbPort>65535||[3306,4200,8025,8080].includes(dbPort))fail('INVALID_DB_PORT');}}
+  let run,dbPort,lowMemory=false;if(action==='up'){({dbPort,lowMemory}=parseUpOptions(args));}
   else {run=args.shift();if(!uuid.test(run||'')||args.length)fail('RUN_UUID_REQUIRED');}
   if(args.length)fail('UNKNOWN_OPTION');await safe(home);await mkdir(home,{recursive:true});const identity=await daemon();let state;
   if(action==='up'){
     // No adoption of occupied API/UI/mail ports, even if another CRM happens to answer there.
     for(const port of [8080,4200,8025,...(dbPort?[dbPort]:[])])await free(port);
-    state=await createState(dbPort,identity);
+    state=await createState(dbPort,identity,lowMemory);
   }else{
     state=JSON.parse(await readFile(await safe(path.join(home,run,'manifest.json')),'utf8'));
     if(state.schema!==2||state.networkPolicy!=='LOCAL_BRIDGE_EGRESS'||state.versions?.operator!==2)fail('RUN_NETWORK_POLICY_VERSION_UNSUPPORTED');
     if(state.run!==run||!uuid.test(state.owner)||state.project!=='crm057-'+run.replaceAll('-','')||state.daemon.id!==identity.id)fail('RUN_OR_DAEMON_CHANGED');
   }
+  await verifyLowMemoryProfile(state,action);
   const lock=await open(await safe(path.join(home,state.run,'operation.lock')),'wx');
   const lockIdentity=await lock.stat();let primary=null,secondary=null;
   try {
@@ -301,13 +314,13 @@ async function main(){
       }
       state.phase='CREATING';state.creationRequested=true;await persist(state);
       console.log(`LOCAL run=${state.run} phase=BUILD_CREATE estimated=2-10min (no services started yet)`);
-      await docker(composeArgs(state,'create','--build'),{timeout:900000});
+      await verifyLowMemoryProfile(state,'up');await docker(composeArgs(state,'create','--build'),{timeout:900000});
       // Inventory IDs, labels, images, bindings and volume ownership BEFORE first SQL/start.
       const found=await remember(state);await persist(state);
       if(found.containers.length!==4)fail('SERVICE_INVENTORY_INCOMPLETE');
       await verifyPublication(state,false);
-      state.phase='MATERIALIZING_SECRETS';await persist(state);console.log(`LOCAL run=${state.run} phase=${state.phase} estimated=up-to-30s`);await docker(composeArgs(state,'start','secret-init'));await waitSecretInit(state);
-      for(const service of ['mysql','mail','api']){if(cancelled)fail('CANCELLED');state.phase='STARTING_'+service.toUpperCase();await persist(state);console.log(`LOCAL run=${state.run} phase=${state.phase} estimated=up-to-180s`);await docker(composeArgs(state,'start',service));if(service==='mysql')await verifyPublication(state,true);await waitHealthy(state,service,180);}
+      state.phase='MATERIALIZING_SECRETS';await persist(state);console.log(`LOCAL run=${state.run} phase=${state.phase} estimated=up-to-30s`);await verifyLowMemoryProfile(state,'up');await docker(composeArgs(state,'start','secret-init'));await waitSecretInit(state);
+      for(const service of ['mysql','mail','api']){if(cancelled)fail('CANCELLED');state.phase='STARTING_'+service.toUpperCase();await persist(state);console.log(`LOCAL run=${state.run} phase=${state.phase} estimated=up-to-180s`);await verifyLowMemoryProfile(state,'up');await docker(composeArgs(state,'start',service));if(service==='mysql')await verifyPublication(state,true);await waitHealthy(state,service,180);}
       state.phase='VERIFYING_HOST_PUBLICATION';await persist(state);await verifyPublication(state,true);
       state.phase='VERIFYING_HOST_API';await persist(state);const apiHost=await publishedHttp('api');
       state.phase='VERIFYING_HOST_MAIL';await persist(state);const mailHost=await publishedHttp('mail');

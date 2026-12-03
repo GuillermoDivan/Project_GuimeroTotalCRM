@@ -7,24 +7,40 @@ import com.Guimero.GestionTotal.Exceptions.EmailVerificationException;
 import com.Guimero.GestionTotal.Repositories.EmailVerificationTokenRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.TestFixtures;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import java.time.Instant;
-import java.util.Optional;
-
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class EmailVerificationServiceTest {
@@ -33,8 +49,8 @@ class EmailVerificationServiceTest {
     @Mock UserRepository userRepository;
     @Mock JavaMailSender mailSender;
     @Mock com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService rateLimitService;
-    @org.mockito.Spy BusinessTransactions transactions = TestTransactions.create();
-    @Mock java.time.Clock clock;
+    @Spy BusinessTransactions transactions = TestTransactions.create();
+    @Mock Clock clock;
     @InjectMocks EmailVerificationService service;
 
     private User user;
@@ -158,7 +174,7 @@ class EmailVerificationServiceTest {
     @Test
     void suppliedClockSetsCreationAndExpiryAndCooldownOpensExactlyAtItsBoundary() {
         var start = Instant.parse("2030-01-01T00:00:00Z");
-        var now = new java.util.concurrent.atomic.AtomicReference<>(start);
+        var now = new AtomicReference<>(start);
         when(clock.instant()).thenAnswer(ignored -> now.get());
         var existing = token(start.plusSeconds(86400)); existing.setCreatedAt(start);
         when(userRepository.findByEmailIgnoreCase(user.getEmail())).thenReturn(Optional.of(user));
@@ -177,7 +193,7 @@ class EmailVerificationServiceTest {
     @Test
     void confirmationUsesClockAtExpiryAndRejectsAfterItWithoutSavingOrConsuming() {
         var expires = Instant.parse("2030-01-02T00:00:00Z");
-        var now = new java.util.concurrent.atomic.AtomicReference<>(expires.plusMillis(1));
+        var now = new AtomicReference<>(expires.plusMillis(1));
         when(clock.instant()).thenAnswer(ignored -> now.get());
         var existing = token(expires);
         when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(existing));

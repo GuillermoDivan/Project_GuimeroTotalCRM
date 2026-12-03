@@ -3,6 +3,12 @@ package com.Guimero.GestionTotal.Security.RateLimiting;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletOutputStream;
+import jakarta.servlet.WriteListener;
+import java.io.IOException;
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -11,12 +17,11 @@ import org.springframework.security.authentication.UsernamePasswordAuthenticatio
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 
-import java.io.IOException;
-import java.time.Duration;
-import java.util.List;
-import java.util.concurrent.atomic.AtomicInteger;
-
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /** Independent QA cases: real limiter/filter decisions, not a JWT or database substitute. */
 class RateLimitQaAcceptanceTest {
@@ -101,11 +106,11 @@ class RateLimitQaAcceptanceTest {
         outer.doFilter(request("GET", "clients"), new MockHttpServletResponse(),
                 (req, res) -> identity.doFilter(req, res, (r, s) -> { }));
         var broken = new MockHttpServletResponse() {
-            @Override public jakarta.servlet.ServletOutputStream getOutputStream() {
-                return new jakarta.servlet.ServletOutputStream() {
+            @Override public ServletOutputStream getOutputStream() {
+                return new ServletOutputStream() {
                     @Override public void write(int value) throws IOException { throw new IOException("synthetic-output-failure"); }
                     @Override public boolean isReady() { return true; }
-                    @Override public void setWriteListener(jakarta.servlet.WriteListener listener) { }
+                    @Override public void setWriteListener(WriteListener listener) { }
                 };
             }
         };

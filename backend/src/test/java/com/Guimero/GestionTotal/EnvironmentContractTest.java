@@ -1,5 +1,13 @@
 package com.Guimero.GestionTotal;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Properties;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.xpath.XPathFactory;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.MutablePropertySources;
@@ -7,15 +15,10 @@ import org.springframework.core.env.PropertiesPropertySource;
 import org.springframework.core.env.PropertySourcesPropertyResolver;
 import org.w3c.dom.Document;
 
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.xpath.XPathFactory;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.util.Map;
-import java.util.Properties;
-
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /** Explicit public sources only; no StandardEnvironment, Spring context, DB or SMTP. */
 class EnvironmentContractTest {
@@ -23,7 +26,7 @@ class EnvironmentContractTest {
     @Test
     void mainFrontendUrlResolvesBothConsumersWithExistingLocalFallbackAndLocalOverride() throws IOException {
         Properties main = properties("src/main/resources/application.properties");
-        for (Map<String, Object> variables : java.util.List.of(Map.<String, Object>of(),
+        for (Map<String, Object> variables : List.of(Map.<String, Object>of(),
                 Map.<String, Object>of("FRONTEND_URL", "http://localhost:4300"))) {
             MutablePropertySources sources = new MutablePropertySources();
             sources.addLast(new MapPropertySource("explicit-local-variables", variables));

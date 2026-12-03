@@ -1,18 +1,39 @@
 package com.Guimero.GestionTotal;
 
-import com.Guimero.GestionTotal.Security.HttpPerimeter.*;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterFilter;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterHeaders;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterPaths;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.HttpPerimeterProperties;
+import com.Guimero.GestionTotal.Security.HttpPerimeter.ReplayParserSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.servlet.*;
-import jakarta.servlet.http.*;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.MultipartConfigElement;
+import jakarta.servlet.ReadListener;
+import jakarta.servlet.ServletInputStream;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.catalina.connector.Connector;
 import org.junit.jupiter.api.Test;
-import org.springframework.mock.web.*;
+import org.springframework.boot.context.properties.bind.BindException;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.web.filter.CorsFilter;
-import java.io.*;
-import java.nio.charset.StandardCharsets;
-import java.util.*;
-import java.util.concurrent.atomic.AtomicInteger;
-import static com.Guimero.GestionTotal.PrivacyCase.*;
+
+import static com.Guimero.GestionTotal.PrivacyCase.expect;
+import static com.Guimero.GestionTotal.PrivacyCase.require;
 
 /** Closed synchronous Servlet component. Original bytes and responses remain in RAM. */
 public class HttpPerimeterAdmissionTest {
@@ -41,7 +62,7 @@ public class HttpPerimeterAdmissionTest {
                 require(result.getStatus() == 400 && input.obtained == 0);
             }
             var cors = new CorsFilter(new SecurityConfig().corsConfigurationSource("http://localhost:4200"));
-            cors.setCorsProcessor((configuration, request, response) -> { response.setStatus(202); response.flushBuffer(); throw new org.springframework.security.web.firewall.RequestRejectedException("Fixture rejected after commit"); });
+            cors.setCorsProcessor((configuration, request, response) -> { response.setStatus(202); response.flushBuffer(); throw new RequestRejectedException("Fixture rejected after commit"); });
             var response = new MockHttpServletResponse();
             new HttpPerimeterFilter(new HttpPerimeterProperties(), cors, new HttpPerimeterHeaders(), JSON).doFilter(new Input(new byte[0], 0, 1), response, (request, output) -> { throw new AssertionError("DOWNSTREAM"); });
             require(response.isCommitted() && response.getStatus() == 202);
@@ -195,11 +216,11 @@ public class HttpPerimeterAdmissionTest {
             var properties = new HttpPerimeterProperties(); require(properties.getMaxRequestSize() == N);
             for (long value : List.of(1L, 1048576L, Integer.MAX_VALUE - 1L)) { properties.setMaxRequestSize(value); require(properties.getMaxRequestSize() == value); }
             for (long value : List.of(0L, -1L, (long) Integer.MAX_VALUE, Long.MAX_VALUE)) expect(IllegalArgumentException.class, () -> properties.setMaxRequestSize(value));
-            var binder = new org.springframework.boot.context.properties.bind.Binder(new org.springframework.boot.context.properties.source.MapConfigurationPropertySource(Map.of("security.body.max-request-size", "4096")));
-            require(binder.bind("security.body", org.springframework.boot.context.properties.bind.Bindable.of(HttpPerimeterProperties.class)).get().getMaxRequestSize() == 4096);
+            var binder = new Binder(new MapConfigurationPropertySource(Map.of("security.body.max-request-size", "4096")));
+            require(binder.bind("security.body", Bindable.of(HttpPerimeterProperties.class)).get().getMaxRequestSize() == 4096);
             for (String value : List.of("0", "-1", "2147483647", "9223372036854775808", "bad", "1.5")) {
-                var invalid = new org.springframework.boot.context.properties.bind.Binder(new org.springframework.boot.context.properties.source.MapConfigurationPropertySource(Map.of("security.body.max-request-size", value)));
-                expect(org.springframework.boot.context.properties.bind.BindException.class, () -> invalid.bind("security.body", org.springframework.boot.context.properties.bind.Bindable.of(HttpPerimeterProperties.class)));
+                var invalid = new Binder(new MapConfigurationPropertySource(Map.of("security.body.max-request-size", value)));
+                expect(BindException.class, () -> invalid.bind("security.body", Bindable.of(HttpPerimeterProperties.class)));
             }
         }
     }

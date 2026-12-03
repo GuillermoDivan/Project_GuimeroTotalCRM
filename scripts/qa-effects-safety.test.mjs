@@ -174,6 +174,7 @@ test('actual cleanup with fake registered roots checks closure/pools/listener ad
   const result = await f.manager.cleanup();
   assert.equal(result.verified, true); assert.equal(result.registeredResourcesClosed, true); assert.equal(result.listenerCheck, 'CLOSED'); assert.equal(checked, 1);
   assert.equal(result.diagnosticScope, 'registered-direct-resources-only'); assert.equal(f.disposed(), true);
+  assert.equal(result.resources[0].disposed, true);
   assert.doesNotThrow(() => validateEvidence(result));
   assert.throws(() => validateEvidence({ disposed: 'claimed' }), error => error.code === 'EVIDENCE_DISPOSAL_INVALID');
 });

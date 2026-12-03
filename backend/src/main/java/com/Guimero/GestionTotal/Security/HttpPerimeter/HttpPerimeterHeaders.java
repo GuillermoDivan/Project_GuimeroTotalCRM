@@ -2,10 +2,14 @@ package com.Guimero.GestionTotal.Security.HttpPerimeter;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.security.web.header.HeaderWriter;
-import org.springframework.security.web.header.writers.*;
-import org.springframework.security.web.header.writers.frameoptions.XFrameOptionsHeaderWriter;
 import java.util.List;
+import org.apache.catalina.connector.Response;
+import org.springframework.security.web.header.HeaderWriter;
+import org.springframework.security.web.header.writers.CacheControlHeadersWriter;
+import org.springframework.security.web.header.writers.HstsHeaderWriter;
+import org.springframework.security.web.header.writers.XContentTypeOptionsHeaderWriter;
+import org.springframework.security.web.header.writers.XXssProtectionHeaderWriter;
+import org.springframework.security.web.header.writers.frameoptions.XFrameOptionsHeaderWriter;
 
 /** Public framework defaults, also usable before the Security chain is reached. */
 public final class HttpPerimeterHeaders implements HeaderWriter {
@@ -13,7 +17,7 @@ public final class HttpPerimeterHeaders implements HeaderWriter {
     private static final String OWN_CSP = HttpPerimeterHeaders.class.getName() + ".csp";
     private static final String DISPATCH_SCOPE = HttpPerimeterHeaders.class.getName() + ".dispatchScope";
     private static final String NATIVE_CSP_REMOVAL = HttpPerimeterHeaders.class.getName() + ".nativeCspRemoval";
-    private record NativeCspRemoval(org.apache.catalina.connector.Response response) {
+    private record NativeCspRemoval(Response response) {
         void remove() {
             if (!response.isCommitted()) {
                 var headers=response.getCoyoteResponse().getMimeHeaders();
@@ -24,7 +28,7 @@ public final class HttpPerimeterHeaders implements HeaderWriter {
         }
     }
     // ERROR dispatch may occur after the context Valve returns. Native request.recycle clears this binding.
-    static void bindResponse(HttpServletRequest request, org.apache.catalina.connector.Response response) {
+    static void bindResponse(HttpServletRequest request, Response response) {
         request.setAttribute(NATIVE_CSP_REMOVAL, new NativeCspRemoval(response));
     }
     private final List<HeaderWriter> defaults = List.of(new XContentTypeOptionsHeaderWriter(),

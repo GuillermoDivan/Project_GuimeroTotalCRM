@@ -4,21 +4,34 @@ import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitProperties;
 import com.Guimero.GestionTotal.Services.Interfaces.IUserService;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.Set;
+import java.util.UUID;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
-import java.util.UUID;
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.Mockito.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @SpringBootTest(properties = {"spring.datasource.url=jdbc:h2:mem:gestiontotal-ddos-qa;MODE=MySQL;DB_CLOSE_DELAY=-1",
         "spring.jpa.open-in-view=false", "server.forward-headers-strategy=none",
@@ -30,7 +43,7 @@ public class RateLimitIntegrationTest {
     @Autowired UserRepository users;
     @Autowired RateLimitProperties properties;
     @MockitoBean JavaMailSender mail;
-    @org.springframework.test.context.bean.override.mockito.MockitoSpyBean com.Guimero.GestionTotal.Mappers.UserMapper userMapper;
+    @MockitoSpyBean com.Guimero.GestionTotal.Mappers.UserMapper userMapper;
     @Autowired IUserService userService;
     @Autowired io.micrometer.core.instrument.MeterRegistry meters;
 
@@ -51,10 +64,10 @@ public class RateLimitIntegrationTest {
                             .content("{\"email\":\"" + email + "\",\"password\":\"secret123\"}"))
                     .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("EMAIL_NOT_VERIFIED"));
         }
-        var captor = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
+        var captor = ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mail, times(2)).send(captor.capture());
-        assertEquals(java.util.Set.of(publicEmail, adminEmail), captor.getAllValues().stream()
-                .map(message -> message.getTo()[0]).collect(java.util.stream.Collectors.toSet()));
+        assertEquals(Set.of(publicEmail, adminEmail), captor.getAllValues().stream()
+                .map(message -> message.getTo()[0]).collect(Collectors.toSet()));
         for (var message : captor.getAllValues()) {
             String raw = message.getText().split("token=", 2)[1].split("\\s", 2)[0];
             mvc.perform(post("/api/auth/verify-email").contentType("application/json").content("{\"token\":\"" + raw + "\"}"))
@@ -110,7 +123,7 @@ public class RateLimitIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "rollback" + suffix + "@example.test";
         doThrow(new IllegalStateException("synthetic mapping failure"))
-                .when(userMapper).toResponseDTO(org.mockito.ArgumentMatchers.argThat(user -> email.equals(user.getEmail())));
+                .when(userMapper).toResponseDTO(ArgumentMatchers.argThat(user -> email.equals(user.getEmail())));
         assertThrows(IllegalStateException.class, () -> userService.create(
                 new com.Guimero.GestionTotal.Dtos.User.CreateUserDTO("Ana", "Gomez", "rollback" + suffix, email, "secret123"),
                 IUserService.CreationOrigin.PUBLIC));

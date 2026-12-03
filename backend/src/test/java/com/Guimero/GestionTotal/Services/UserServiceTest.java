@@ -5,44 +5,58 @@ import com.Guimero.GestionTotal.Dtos.User.CreateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UpdateUserDTO;
 import com.Guimero.GestionTotal.Dtos.User.UserResponseDTO;
 import com.Guimero.GestionTotal.Entities.Enum.RoleEnum;
+import com.Guimero.GestionTotal.Entities.EmailVerificationToken;
 import com.Guimero.GestionTotal.Entities.User;
 import com.Guimero.GestionTotal.Exceptions.BusinessConflictException;
 import com.Guimero.GestionTotal.Mappers.UserMapper;
 import com.Guimero.GestionTotal.Repositories.ClientRepository;
+import com.Guimero.GestionTotal.Repositories.EmailVerificationTokenRepository;
 import com.Guimero.GestionTotal.Repositories.TaskRepository;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.TestFixtures;
 import jakarta.persistence.EntityNotFoundException;
+import java.util.List;
+import java.util.NoSuchElementException;
+import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
-import java.util.List;
-import java.util.Optional;
-import java.util.UUID;
-
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.any;
+import static org.mockito.Mockito.anyString;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
 class UserServiceTest {
 
     @Mock UserRepository userRepository;
     @Mock ClientRepository clientRepository;
+    @Mock EmailVerificationTokenRepository tokenRepository;
     @Mock TaskRepository taskRepository;
     @Mock UserMapper userMapper;
     @Mock PasswordEncoder passwordEncoder;
     @Mock AuthService authService;
     @Mock EmailVerificationService emailVerificationService;
     @Mock com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService rateLimitService;
-    @org.mockito.Spy BusinessTransactions transactions = TestTransactions.create();
+    @Spy BusinessTransactions transactions = TestTransactions.create();
     @InjectMocks UserService service;
 
     private final User user = TestFixtures.user(RoleEnum.USER, true);
@@ -199,7 +213,7 @@ class UserServiceTest {
         when(userRepository.findById(id)).thenReturn(Optional.of(user));
         when(authService.currentUserEmail()).thenReturn(user.getEmail());
         when(userRepository.findByEmail(user.getEmail())).thenReturn(Optional.empty());
-        assertThrows(java.util.NoSuchElementException.class, () -> service.getById(id));
+        assertThrows(NoSuchElementException.class, () -> service.getById(id));
     }
 
     @Test
@@ -220,6 +234,23 @@ class UserServiceTest {
         when(clientRepository.existsByResponsibleUserId(id)).thenReturn(false);
         service.delete(id, true);
         verify(userRepository).delete(user);
+    }
+
+    @Test
+    void hardDeleteRemovesConfirmationBeforeUserAndSoftDeletePreservesIt() {
+        var token = new EmailVerificationToken();
+        when(userRepository.findById(id)).thenReturn(Optional.of(user));
+        when(tokenRepository.findByUser(user)).thenReturn(Optional.of(token));
+
+        service.delete(id, false);
+        verifyNoInteractions(tokenRepository);
+        service.delete(id, true);
+
+        var order = inOrder(tokenRepository, userRepository);
+        order.verify(tokenRepository).findByUser(user);
+        order.verify(tokenRepository).delete(token);
+        order.verify(tokenRepository).flush();
+        order.verify(userRepository).delete(user);
     }
 
     private UserResponseDTO response(User value) {

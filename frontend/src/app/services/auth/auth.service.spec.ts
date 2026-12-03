@@ -38,7 +38,6 @@ describe('AuthService', () => {
     service.logout();
     expect(service.isAdmin()).toBe(false);
     expect(service.isAuthenticated()).toBe(false);
-
   });
 
   it('initializes the admin signal from an existing role', () => {

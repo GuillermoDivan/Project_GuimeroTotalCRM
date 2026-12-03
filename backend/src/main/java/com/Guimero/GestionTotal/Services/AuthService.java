@@ -3,13 +3,19 @@ package com.Guimero.GestionTotal.Services;
 import com.Guimero.GestionTotal.Dtos.Auth.AuthTokenResponseDTO;
 import com.Guimero.GestionTotal.Dtos.Auth.LoginRequestDTO;
 import com.Guimero.GestionTotal.Dtos.Auth.RefreshTokenRequestDTO;
+import com.Guimero.GestionTotal.Exceptions.EmailNotVerifiedException;
 import com.Guimero.GestionTotal.Repositories.UserRepository;
 import com.Guimero.GestionTotal.Security.JwtService;
 import com.Guimero.GestionTotal.Security.RateLimiting.RateLimitService;
-import com.Guimero.GestionTotal.Exceptions.EmailNotVerifiedException;
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.JwtException;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.AuthenticationManager;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -17,24 +23,19 @@ import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 
-import java.time.Instant;
-import java.util.Map;
-import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
-
 @Service
-@RequiredArgsConstructor(onConstructor_ = @org.springframework.beans.factory.annotation.Autowired)
+@RequiredArgsConstructor(onConstructor_ = @Autowired)
 public class AuthService {
 
     private final AuthenticationManager authenticationManager;
     private final UserRepository userRepository;
     private final JwtService jwtService;
     private final RateLimitService rateLimitService;
-    @lombok.NonNull private final java.time.Clock clock;
+    @lombok.NonNull private final Clock clock;
     private final Map<String, Instant> activeRefreshTokens = new ConcurrentHashMap<>();
 
     public AuthService(AuthenticationManager authenticationManager, UserRepository userRepository, JwtService jwtService, RateLimitService rateLimitService) {
-        this(authenticationManager, userRepository, jwtService, rateLimitService, java.time.Clock.systemUTC());
+        this(authenticationManager, userRepository, jwtService, rateLimitService, Clock.systemUTC());
     }
 
     public AuthTokenResponseDTO login(LoginRequestDTO dto) {
