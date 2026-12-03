@@ -9,6 +9,9 @@ GitHub-hosted **ubuntu-24.04 x64** and **windows-2025 x64**. There are no push/P
 triggers, deployment credentials, `pull_request_target`, branch protection changes
 or automatic publication. GitHub's dispatch UI requires the workflow to exist on
 the default branch. A source file is not a remotely executed check or merge rule.
+Only one run of this workflow per reference remains active: a new dispatch cancels
+an earlier run on the same reference. Group names are case-insensitive. The
+configuration retains the two-platform matrix and its checks.
 
 Both the workflow and a prepared local checkout use the same closed adapter:
 
@@ -136,6 +139,10 @@ GitHub-hosted **Ubuntu24.04x64/Windows2025x64**, permisos `contents: read` y che
 sin credenciales persistidas. No activa push/PR, despliegues, administración remota
 ni protección de ramas. La UI de GitHub requiere el archivo en la rama default;
 tenerlo localmente no acredita corrida remota ni bloqueo de merge.
+Solo permanece activa una ejecución de este workflow por referencia: una solicitud
+nueva cancela la anterior en la misma referencia. Los nombres de los grupos no
+distinguen mayúsculas. La configuración mantiene la matriz de ambas plataformas
+y sus comprobaciones.
 
 Los dos comandos anteriores son compartidos local/CI. **`run` ejecuta** preparación,
 tests y builds; no usarlo como supuesto parser. En GitHub la acción selecciona esa compilación con la versión exacta de metadatos `21.0.12+8.0.LTS`. Seleccionar Temurin21.0.12+8,

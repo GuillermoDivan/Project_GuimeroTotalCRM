@@ -2,7 +2,9 @@
 
 ## English
 
-CRM with clients, users, companies and tasks, built with Angular and a Spring Boot REST API backed by MySQL.
+Gestion Total helps a team keep its clients, companies, users, tasks and contact messages together. Team members can assign work, track its progress and search for records; administrators manage user access.
+
+The application uses Angular, a Spring Boot REST API and MySQL.
 
 See the [demonstration and screenshots](docs/portfolio/README.md), recorded locally with fictional data.
 
@@ -36,7 +38,9 @@ Frontend: `http://localhost:4200`; API: `http://localhost:8080/api`; Swagger: `/
 
 ## Español
 
-Aplicación CRM compuesta por un frontend Angular y una API REST Spring Boot con persistencia MySQL.
+Gestión Total ayuda a un equipo a reunir clientes, empresas, usuarios, tareas y mensajes de contacto en un mismo lugar. Permite asignar trabajo, seguir su estado y buscar registros; las personas administradoras gestionan los accesos.
+
+La aplicación utiliza Angular, una API REST con Spring Boot y MySQL.
 
 Consultá la [demostración y las capturas](docs/portfolio/README.md), grabadas localmente con datos ficticios.
 
