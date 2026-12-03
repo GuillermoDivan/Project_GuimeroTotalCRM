@@ -178,4 +178,61 @@ class ObservabilityPrivateLogFilesTest {
             assertEquals(1,records(root).lines().count());privatePermissions(root,true);
         }
     }
+
+    @Test void replacementOfOpenStoreIsBlockedOrRejectedWithoutWritingToReplacement() throws Exception {
+        Path root = root("root-replacement");
+        Path parked = temporary.resolve("parked-store");
+        try (var store = new PrivateLogFiles(root, new MutableClock(START), true)) {
+            store.appendHttp(FIRST, "GET", 200, 0, false);
+            String originalRecords = records(root);
+            var posix = Files.getFileStore(root).supportsFileAttributeView(PosixFileAttributeView.class);
+            var acl = posix ? null : Files.getFileAttributeView(root, AclFileAttributeView.class).getAcl();
+            try {
+                Files.move(root, parked);
+            } catch (IOException blocked) {
+                assertTrue(Files.isDirectory(root));
+                store.appendHttp(SECOND, "GET", 200, 0, false);
+                assertEquals(2, records(root).lines().count());
+                return;
+            }
+            Files.createDirectory(root);
+            if (posix) Files.setPosixFilePermissions(root, PosixFilePermissions.fromString("rwx------"));
+            else Files.getFileAttributeView(root, AclFileAttributeView.class).setAcl(acl);
+            Path sentinel = root.resolve("synthetic-sentinel");
+            Files.writeString(sentinel, "unchanged");
+            unsafe(() -> store.appendHttp(SECOND, "GET", 200, 0, false));
+            assertEquals("unchanged", Files.readString(sentinel));
+            try (var entries = Files.list(root)) {
+                assertEquals(Set.of("synthetic-sentinel"), entries.map(path -> path.getFileName().toString()).collect(java.util.stream.Collectors.toSet()));
+            }
+            assertEquals(originalRecords, records(parked));
+        }
+    }
+
+    @Test void replacementOfOpenSegmentByHardLinkIsBlockedOrRejected() throws Exception {
+        Path root = root("segment-replacement");
+        try (var store = new PrivateLogFiles(root, new MutableClock(START), true)) {
+            store.appendHttp(FIRST, "GET", 200, 0, false);
+            Path segment = segments(root).getFirst();
+            var posix = Files.getFileStore(segment).supportsFileAttributeView(PosixFileAttributeView.class);
+            var acl = posix ? null : Files.getFileAttributeView(segment, AclFileAttributeView.class).getAcl();
+            Path parked = temporary.resolve("parked-segment");
+            try {
+                Files.move(segment, parked);
+            } catch (IOException blocked) {
+                assertTrue(Files.isRegularFile(segment));
+                store.appendHttp(SECOND, "GET", 200, 0, false);
+                assertEquals(2, records(root).lines().count());
+                return;
+            }
+            Path foreign = temporary.resolve("foreign-segment");
+            Files.writeString(foreign, "synthetic-foreign\n");
+            if (posix) Files.setPosixFilePermissions(foreign, PosixFilePermissions.fromString("rw-------"));
+            else Files.getFileAttributeView(foreign, AclFileAttributeView.class).setAcl(acl);
+            Files.createLink(segment, foreign);
+            unsafe(() -> store.appendHttp(SECOND, "GET", 200, 0, false));
+            assertEquals("synthetic-foreign\n", Files.readString(foreign));
+            assertEquals(1, Files.readAllLines(parked).size());
+        }
+    }
 }

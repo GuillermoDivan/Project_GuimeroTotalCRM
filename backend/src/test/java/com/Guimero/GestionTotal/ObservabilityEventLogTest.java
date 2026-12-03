@@ -110,6 +110,8 @@ class ObservabilityEventLogTest {
         var actualProbe=new AtomicReference<Path>();
         try(var sink=new OperationalEventLog(true,root,clock)){
             sink.completed(ID,"GET",200,0,false);assertEquals(1,lines(root));
+            // Initialise Mockito's agent before starting the timed concurrency barrier.
+            try(var warmup=mockStatic(Files.class, invocation -> invocation.callRealMethod())) { }
             // Existing Mockito static instrumentation is thread-scoped only to the contender's getOwner.
             // Production creates the real probe; no handcrafted foreign file substitutes for that constructor.
             var contender=new Thread(()->{
@@ -131,8 +133,12 @@ class ObservabilityEventLogTest {
                 assertFalse(actualProbe.get().startsWith(root),"contender must not add its probe to the live store inventory");
                 sink.completed(ID,"POST",201,0,false);
             }
-            finally{releaseProbe.countDown();contender.join(5000);}
-            assertFalse(contender.isAlive(),"own contender thread did not terminate");assertNotNull(maintenanceFailure.get());
+            finally{
+                releaseProbe.countDown();contender.join(5000);
+                if(contender.isAlive()){contender.interrupt();contender.join(5000);}
+                assertFalse(contender.isAlive(),"own contender thread did not terminate");
+            }
+            assertNotNull(maintenanceFailure.get());
             assertInstanceOf(IOException.class,maintenanceFailure.get());
             assertEquals("PRIVATE_OPERATIONAL_LOG_STORAGE_UNSAFE",maintenanceFailure.get().getMessage());
             assertFalse(Files.exists(actualProbe.get(),LinkOption.NOFOLLOW_LINKS));
