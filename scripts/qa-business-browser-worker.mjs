@@ -176,6 +176,24 @@ async function run() {
   const logout=async()=>{await page.getByRole('button',{name:/Cerrar sesión/}).click();await expect(page).toHaveURL(/\/iniciar-sesion$/);};
   const modal=title=>page.getByRole('dialog').filter({hasText:title});
   const rows=()=>page.locator('app-data-table tbody tr').filter({has:page.locator('button')});
+  const editRecord = async (entity, route, field, original, replacement, submit) => {
+    const row = rows().filter({ hasText: original });
+    await expect(row).toHaveCount(1);
+    await row.getByRole('button').nth(1).click();
+    const edit = modal('Editar ' + entity);
+    // The dialog opens before the GET populates the controls.
+    const input = edit.locator(`[formcontrolname="${field}"]`);
+    await expect(input).toHaveValue(original);
+    await input.fill(replacement);
+    if (route === 'tasks') await edit.locator('[formcontrolname="status"]').selectOption('DONE');
+    const [updated] = await Promise.all([
+      page.waitForResponse(r => r.request().method() === 'PUT'
+        && new URL(r.url()).pathname.startsWith('/api/' + route + '/')),
+      edit.getByRole('button', { name: submit }).click(),
+    ]);
+    check(updated.status() === 200);
+    await expect(edit).not.toBeVisible();
+  };
   const createClient=async()=>{
     await page.goto('/dashboard/clientes');await page.getByRole('button',{name:'Nuevo Cliente'}).click();const form=modal('Crear Cliente');
     await fill(form,{name:'Browser',lastname:'Cliente',email:'browsercl@example.invalid',dni:'12345678',dateOfBirth:'1990-01-01',phone:'1234567890'});
@@ -209,18 +227,37 @@ async function run() {
         let timer;try{await Promise.race([stopped,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('BOUND_BROWSER_STOP_TIMEOUT')),5000);})]);}finally{clearTimeout(timer);}
         throw new Error('BOUND_BROWSER_CANCELLED');
       }
-      await rows().first().getByRole('button').nth(1).click();const edit=modal('Editar Empresa');await fill(edit,{name:'BrowserEditada'});await edit.getByRole('button',{name:'Guardar cambios'}).click();await expect(edit).not.toBeVisible();
-      await page.reload();await expect(rows().first()).toContainText('BrowserEditada');await response('/companies/search','GET',200,()=>page.getByPlaceholder('Buscar empresas...').fill('BrowserEditada'));await expect(rows()).toHaveCount(1);await sql('company','updated');await erase('company','companies',false);await erase('company','companies',true);
+      await editRecord('Empresa', 'companies', 'name', 'BrowserEmpresa', 'BrowserEditada', 'Guardar cambios');
+      await page.reload();
+      await expect(rows().first()).toContainText('BrowserEditada');
+      await response('/companies/search','GET',200,()=>page.getByPlaceholder('Buscar empresas...').fill('BrowserEditada'));
+      await expect(rows()).toHaveCount(1);
+      await sql('company','updated');
+      await erase('company','companies',false);
+      await erase('company','companies',true);
     } else {
       await createClient();if(config.caseId==='B4') {
-        await sql('client','created');await rows().first().getByRole('button').nth(1).click();const edit=modal('Editar Cliente');await fill(edit,{lastname:'Editado'});await edit.getByRole('button',{name:'Guardar cambios'}).click();await expect(edit).not.toBeVisible();await page.reload();
-        await expect(rows().first()).toContainText('Editado');await response('/clients/search','GET',200,()=>page.getByPlaceholder(/Buscar por cliente/).fill('Editado'));await expect(rows()).toHaveCount(1);await sql('client','updated');await erase('client','clients',false);await erase('client','clients',true);
+        await sql('client','created');
+        await editRecord('Cliente', 'clients', 'lastname', 'Cliente', 'Editado', 'Guardar cambios');
+        await page.reload();
+        await expect(rows().first()).toContainText('Editado');
+        await response('/clients/search','GET',200,()=>page.getByPlaceholder(/Buscar por cliente/).fill('Editado'));
+        await expect(rows()).toHaveCount(1);
+        await sql('client','updated');
+        await erase('client','clients',false);
+        await erase('client','clients',true);
       } else {
         await page.goto('/dashboard/tareas');await page.getByRole('button',{name:'Nueva Tarea'}).click();const form=modal('Crear Tarea');await fill(form,{title:'BrowserTarea',description:'Prueba real',dueDate:'2099-01-01'});
         await form.locator('[formcontrolname="assignedUserId"]').selectOption(setup.accounts.admin.id);const option=form.locator('[formcontrolname="clientId"] option').filter({hasText:'Browser Cliente'});await expect(option).toHaveCount(1);await form.locator('[formcontrolname="clientId"]').selectOption(await option.getAttribute('value'));
         await response('/tasks','POST',201,()=>form.getByRole('button',{name:'Crear tarea'}).click());await expect(form).not.toBeVisible();await sql('task','created');
-        await rows().first().getByRole('button').nth(1).click();const edit=modal('Editar Tarea');await fill(edit,{title:'BrowserEditada'});await edit.locator('[formcontrolname="status"]').selectOption('DONE');await edit.getByRole('button',{name:'Actualizar tarea'}).click();await expect(edit).not.toBeVisible();
-        await page.reload();await expect(rows().first()).toContainText('BrowserEditada');await response('/tasks/search','GET',200,()=>page.getByPlaceholder(/Buscar por título/).fill('BrowserEditada'));await expect(rows()).toHaveCount(1);await sql('task','updated');await erase('task','tasks',false);await erase('task','tasks',true);
+        await editRecord('Tarea', 'tasks', 'title', 'BrowserTarea', 'BrowserEditada', 'Actualizar tarea');
+        await page.reload();
+        await expect(rows().first()).toContainText('BrowserEditada');
+        await response('/tasks/search','GET',200,()=>page.getByPlaceholder(/Buscar por título/).fill('BrowserEditada'));
+        await expect(rows()).toHaveCount(1);
+        await sql('task','updated');
+        await erase('task','tasks',false);
+        await erase('task','tasks',true);
       }
     }
   } else {

@@ -5,8 +5,8 @@ import { root, owned, sourceSnapshot, validateEvidence, wrapper, mavenArgs } fro
 import { requireRunnerPhase, BROWSER_FIXTURES_PAUSED } from './qa-process-ownership.mjs';
 import { readReceiptOutcome } from './secret-audit-core.mjs';
 import { capture, childEnvironment, tapProgress } from './ci-process.mjs';
-import { prepare } from './ci-prepare.mjs';
-import { legacyManifest, testCounters, frontendOutcome, browserOutcome, nativeOutcome, coverage as coverageSchema } from './ci-receipts.mjs';
+import { prepare, prepareScanner } from './ci-prepare.mjs';
+import { legacyManifest, testCounters, frontendOutcome, browserFixtureCleanup, browserOutcome, nativeOutcome, coverage as coverageSchema } from './ci-receipts.mjs';
 import { layers, linuxOnly, platform, digest, keys, requireThat, integer, sha,
   readPrivate, readBytes, binding, validateSummary, assertExportDirectory } from './ci-contract.mjs';
 
@@ -49,7 +49,7 @@ async function legacyReport(layer, result, window, previous, source) {
   requireThat(manifest.schema === 1 && manifest.runId === run && manifest.command === qaCommands[layer]
     && manifest.os === process.platform && manifest.arch === 'x64' && manifest.source?.sha256 === source
     && manifest.exitCode === result.code);
-  const cleanup = manifest.cleanup?.verified === true && (!linuxOnly.has(layer) || manifest.dockerCleanup?.verified === true);
+  const cleanup = manifest.cleanup?.verified === true && !manifest.error?.cleanupFailure && (!linuxOnly.has(layer) || manifest.dockerCleanup?.verified === true);
   requireThat(typeof manifest.result === 'string');
   const reportLayer = manifest.layers?.[layer === 'frontend-unit' ? 'frontend' : layer];
   requireThat(reportLayer && typeof reportLayer.result === 'string');
@@ -87,11 +87,12 @@ async function legacyReport(layer, result, window, previous, source) {
       Object.assign(observation, frontendOutcome(manifest, report, coverage, run, lock));
     }
   } else if (layer === 'e2e-mock' || layer === 'e2e-h2') {
+    const fixture = await readPrivate(`${base}/${layer}/cleanup.json`, window); validateEvidence(fixture);
+    const runtime = await readPrivate(`${base}/${layer}/runtime.json`, window); validateEvidence(runtime);
+    requireThat(!await present(path.join(root, base, 'transient-browser')));
+    if (!passed) browserFixtureCleanup(fixture, layer, runtime, run);
     if (passed) {
       const report = await readPrivate(`${base}/${layer}/tests.json`, window); validateEvidence(report);
-      const fixture = await readPrivate(`${base}/${layer}/cleanup.json`, window); validateEvidence(fixture);
-      const runtime = await readPrivate(`${base}/${layer}/runtime.json`, window); validateEvidence(runtime);
-      requireThat(!await present(path.join(root, base, 'transient-browser')));
       const sourcePath = layer === 'e2e-h2' ? 'frontend/e2e-rate-limit/rate-limit.spec.ts' : 'frontend/e2e/application.spec.ts';
       const testSource = new TextDecoder('utf-8', { fatal: true }).decode(await readBytes(sourcePath));
       const lock = digest(await readBytes('frontend/package-lock.json'));
@@ -197,9 +198,6 @@ async function executeLayer(layer, env, javaHome, source) {
   if (command && !command.startsWith('business-')) {
     try { requireRunnerPhase(command); } catch { out.reason = 'SOURCE_HOLD'; return { row: out, exportable: true, cleanup: true }; }
   }
-  if (layer === 'secret-scan' && process.platform !== 'win32') {
-    out.reason = 'ASSETS_REQUIRED'; return { row: out, exportable: true, cleanup: true };
-  }
   if (layer === 'business-browser' && BROWSER_FIXTURES_PAUSED) {
     out.reason = 'SOURCE_HOLD'; return { row: out, exportable: true, cleanup: true };
   }
@@ -259,6 +257,40 @@ async function executeLayer(layer, env, javaHome, source) {
   }
 }
 
+// Local, prepared workspace only. Never produce an export for the full matrix.
+const browserChecks = Object.freeze(['e2e-mock', 'e2e-h2', 'secret-scan']);
+export function browserAuditPassed(checks) {
+  return checks.length === browserChecks.length && browserChecks.every((layer, index) => {
+    const { row: result, cleanup, exportable } = checks[index];
+    const expected = layer === 'e2e-mock' ? 9 : layer === 'e2e-h2' ? 2 : 0;
+    return cleanup === true && exportable === true && result.layer === layer && result.required === true
+      && result.status === 'PASSED' && result.reason === 'NONE' && result.exitCode === 0
+      && result.tests === expected && result.failed === 0 && result.skipped === 0
+      && result.identitySha256.length === expected && new Set(result.identitySha256).size === expected
+      && result.identitySha256.every(sha);
+  });
+}
+export async function scanner() {
+  const javaHome = process.env.JAVA_HOME;
+  requireThat(binding() === null && typeof javaHome === 'string' && path.isAbsolute(javaHome));
+  platform();
+  await prepareScanner(await childEnvironment(javaHome, randomUUID()));
+  return 0;
+}
+export async function browserAudit() {
+  const javaHome = process.env.JAVA_HOME;
+  requireThat(binding() === null && typeof javaHome === 'string' && path.isAbsolute(javaHome));
+  const os = platform(), before = await currentSource(), checks = [];
+  const env = await childEnvironment(javaHome, randomUUID());
+  for (const layer of browserChecks) {
+    const check = await executeLayer(layer, env, javaHome, before.snapshot.sha256);
+    checks.push(check);
+    console.log(`CI055 scope=browser-audit platform=${os} layer=${layer} status=${check.row.status} reason=${check.row.reason} tests=${check.row.tests} ${layer === 'secret-scan' ? 'unresolved' : 'failed'}=${check.row.failed} cleanup=${check.cleanup}`);
+    requireThat((await currentSource()).sha256 === before.sha256);
+    if (!check.cleanup) break;
+  }
+  return browserAuditPassed(checks) ? 0 : 1;
+}
 export async function run() {
   platform(); const javaHome = process.env.JAVA_HOME; requireThat(typeof javaHome === 'string' && path.isAbsolute(javaHome));
   const base = await owned(directory()); requireThat(!await present(base));
@@ -274,8 +306,11 @@ export async function run() {
   let exportable = setup.captureVerified, lifecycle = true;
   for (const layer of layers) {
     const required = row(layer).required;
-    const prerequisite = layer.startsWith('frontend-') ? setup.frontend : layer === 'secret-scan'
-      ? process.platform !== 'win32' || setup.scanner : setup.maven && (!linuxOnly.has(layer) || !required || setup.mysql);
+    const prerequisite = layer === 'node-controls' ? setup.scanner && setup.frontend
+      : layer === 'secret-scan' ? setup.scanner
+      : layer.startsWith('frontend-') || layer === 'e2e-mock' ? setup.frontend
+      : setup.maven && (!['e2e-h2', 'business-browser'].includes(layer) || setup.frontend)
+        && (!linuxOnly.has(layer) || !required || setup.mysql);
     if (!prerequisite || !lifecycle && testLayers.has(layer)) { report.layers.push(row(layer)); continue; }
     const value = await executeLayer(layer, env, javaHome, before.snapshot.sha256);
     report.layers.push(value.row); exportable &&= value.exportable;

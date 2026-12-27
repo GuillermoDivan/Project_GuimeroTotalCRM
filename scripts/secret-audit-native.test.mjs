@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { OperationOwner, limits, serialize } from './secret-audit-operation.mjs';
-import { anchors, owned, sourceBytes, verifyAssets, reserveReport, persist, session, scanText, audit, batchObjects, contentReason, readReceiptOutcome } from './secret-audit-core.mjs';
+import { anchors, owned, sourceBytes, verifyAssets, reserveReport, persist, session, scanText, audit, batchObjects, contentReason, readReceiptOutcome, scannerProfile } from './secret-audit-core.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const check = ok => { if (!ok) throw Error('NATIVE_CHECK_FAILED_SAFE'); };
@@ -19,11 +19,11 @@ export async function preflight() {
   try {
     const p = await sourceBytes('config/secret-audit/pin.json', owner); check(sha(p) === '714f94ad49b430c1ecf312b2fd43e76d41f765d47e6fad2a89aa1644db4afdd9');
     const pin = JSON.parse(p); owner.release(p);
-    const base = 'reports/tool-cache/gitleaks/8.30.1/windows-x64/';
+    const profile = scannerProfile(pin), base = `reports/tool-cache/${profile.directory}/`;
     const spec = [['config/secret-audit/pin.json', '714f94ad49b430c1ecf312b2fd43e76d41f765d47e6fad2a89aa1644db4afdd9'],
       ['config/secret-audit/strict.toml', pin.strictSha256], ['config/secret-audit/stdin.toml', pin.stdinSha256],
       ['config/secret-audit/LICENSE', pin.licenseSha256], [base + 'LICENSE', pin.licenseSha256], [base + 'official.toml', pin.officialSha256],
-      [base + 'gitleaks_8.30.1_windows_x64.zip', pin.zipSha256], [base + 'gitleaks.exe', pin.exeSha256]];
+      [base + profile.archive, profile.archiveSha256], [base + profile.exe, profile.exeSha256]];
     const assets = [];
     for (const [file, expected] of spec) { const r = await owner.read(await owned(file), { digestOnly: true }); check(r.sha256 === expected); assets.push({ file, bytes: r.size, sha256: r.sha256 }); }
     const sum = assets.reduce((n, a) => n + a.bytes, 0);
@@ -80,7 +80,10 @@ async function fullFlow(mode, cache, input, calls) {
     onConsume: r => observed.push({ source: r.source, tuples: tuples(r.template), bytes: r.bytes, count: r.findings.length })
   };
   // Count actual native ENGINE starts through the same production registry.
-  const factory = owner.factory; owner.factory = (exe, args, opts) => { if (exe.endsWith('gitleaks.exe') && args[0] === 'stdin') { check(++calls.n <= calls.max); } return factory(exe, args, opts); };
+  const factory = owner.factory; owner.factory = (exe, args, opts) => {
+    if (['gitleaks.exe', 'gitleaks'].includes(path.basename(exe)) && args[0] === 'stdin') check(++calls.n <= calls.max);
+    return factory(exe, args, opts);
+  };
   const exit = await audit(mode, () => {}, services);
   if (exit !== 1) console.error(JSON.stringify({ kind: 'NATIVE_FLOW_INCOMPLETE', run: path.basename(dest.relative), mode, cache, exit, code: owner.error }));
   check(exit === 1); const receipt = await readReceiptOutcome(path.basename(dest.relative), mode, 'fixture'); check(receipt.exit === exit);

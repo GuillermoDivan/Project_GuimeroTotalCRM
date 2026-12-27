@@ -174,10 +174,14 @@ export function browserFixtureCleanup(value, layer, runtime, runId) {
   const pids = value.resources.map(item => item.pid);
   need(pids.every(pid => Number.isSafeInteger(pid) && pid > 0) && new Set(pids).size === pids.length
     && new Set(value.resources.map(item => item.resourceId)).size === value.resources.length
-    && pids.every(pid => runtime.processes.some(process => process.pid === pid))
+    && pids.length === (layer === 'e2e-h2' ? 2 : 1) && runtime.processes.length === pids.length
+    && value.resources.every(resource => resource.phase === 'CLOSED' && resource.bindings === 1 && resource.closures === 1
+      && resource.signal === null && runtime.processes.some(process => process.pid === resource.pid
+        && process.code === resource.exitCode && process.signal === null))
     && events.some(event => event.type === 'CRM_QA_FRONTEND' && event.fields.port === '4200'));
   const frontendEvents = events.filter(event => event.type === 'CRM_QA_FRONTEND_SOURCE' && event.fields.run === runId);
-  need(frontendEvents.length > 0 && frontendEvents.every(event => pids.includes(Number(event.fields.pid))));
+  need(frontendEvents.length > 0 && frontendEvents.every(event => event.fields.pid === frontendEvents[0].fields.pid)
+    && value.resources.some(resource => resource.pid === Number(frontendEvents[0].fields.pid) && resource.exitCode === 0));
   if (layer === 'e2e-mock') {
     need(value.orderedPoolClose === 'NOT_APPLICABLE' && value.poolClose === 'NOT_APPLICABLE'
       && value.poolContexts.length === 0);
@@ -188,7 +192,7 @@ export function browserFixtureCleanup(value, layer, runtime, runId) {
   need(ready.length === 1 && pids.length >= 2 && value.orderedPoolClose === true && value.poolClose === true);
   const pid = Number(ready[0].fields.pid);
   need(frontendEvents.every(event => Number(event.fields.pid) !== pid)
-    && value.resources.some(item => item.pid === pid) && runtime.processes.some(item => item.pid === pid)
+    && value.resources.some(item => item.pid === pid && [0, 130].includes(item.exitCode))
     && value.poolContexts.length > 0 && value.poolContexts.every(context => context.pid === pid && context.closed));
   for (const context of value.poolContexts) {
     const matching = (event, type) => event.type === type && event.fields.run === runId

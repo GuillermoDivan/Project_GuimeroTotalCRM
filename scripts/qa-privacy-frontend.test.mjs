@@ -25,11 +25,11 @@ test('native-only source is an explicit include, not a legacy implicit spec or a
   assert.equal(worker.includes("include: ['src/app/diagnostic-privacy.native.ts']"), true);
   assert.equal(worker.includes("tsConfig: 'tsconfig.privacy.json'"), true);
 });
-test('frontend entry has no free selectors/tools/skip/unhold flags; legacy phase stays held', async () => {
+test('frontend entry has no free selectors/tools/skip/unhold flags; privacy retains its dedicated entry', async () => {
   assert.equal(options(['privacy-frontend']).command, 'privacy-frontend');
   for (const flag of ['--selector', '--downloads', '--java-home', '--docker-api', '--skip', '--unhold']) assert.throws(() => options(['privacy-frontend', flag, 'value']));
-  assert.equal(FIXTURE_PHASE, 'backend-default'); assert.equal(BROWSER_FIXTURES_PAUSED, true);
-  for (const layer of ['frontend', 'e2e-mock', 'e2e-h2', 'all', 'privacy-frontend']) assert.throws(() => requireRunnerPhase(layer), /held/);
+  assert.equal(FIXTURE_PHASE, 'browser-validation'); assert.equal(BROWSER_FIXTURES_PAUSED, false);
+  for (const layer of ['all', 'privacy-frontend']) assert.throws(() => requireRunnerPhase(layer), /held/);
   let effects = 0; const effect = async () => { effects++; };
   await assert.rejects(browserProbe({ paused: true, adapters: { initialize: effect, launch: effect, close: effect, write: effect } }), /held/);
   assert.equal(effects, 0);

@@ -3,8 +3,11 @@ import { json, owned, shaFile, cache, hash } from './qa-runtime.mjs';
 import path from 'node:path';
 
 export default class SafePlaywrightReporter {
-  async onBegin(config, suite) {
+  onBegin(config, suite) {
     this.tests = suite.allTests(); this.errors = 0;
+    this.binding = this.verifyBrowser(config).then(() => true, () => false);
+  }
+  async verifyBrowser(config) {
     const executable = await owned(process.env.CRM_QA_BROWSER_EXECUTABLE || '');
     if (!executable.startsWith(path.join(cache, 'browsers') + path.sep) || config.projects.some(project => project.use.launchOptions?.executablePath !== executable)) throw new Error('Browser launch binding missing');
     const sha256 = await shaFile(executable);
@@ -22,6 +25,10 @@ export default class SafePlaywrightReporter {
   }
   onError() { this.errors++; console.error('[INCIDENCIA] Playwright error; raw error/HTTP payload withheld. Layer will fail.'); }
   async onEnd(result) {
+    if (!(await this.binding)) {
+      this.errors++;
+      return { status: 'failed' };
+    }
     const cases = this.tests.map(test => ({
       identity: createHash('sha256').update(test.title).digest('hex'),
       project: test.parent.project()?.name ?? 'chromium',

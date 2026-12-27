@@ -11,7 +11,7 @@ const require = (ok, code) => { if (!ok) throw new AuditFault(code); };
 const integer = n => Number.isSafeInteger(n) && n >= 0;
 export function environment() {
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(SystemRoot|WINDIR|PATH|PATHEXT|OS)$/i.test(k)));
-  return Object.assign(env, { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  return Object.assign(env, { GOMAXPROCS: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
     GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' });
 }
 const active = new Set();

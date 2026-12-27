@@ -4,6 +4,8 @@ import { readFile, readdir, mkdir, writeFile, rm, symlink, unlink } from 'node:f
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as scanner from './secret-audit-core.mjs';
+import * as preparation from './ci-prepare.mjs';
 import { AuditFault, safeCode, session, capture, environment, owned, verifyAssets, contentReason, engineArgs,
   projectReport, scanText, parseBatch, parseTree, resultExit, classifySynthetic, reserveReport, persist, limits,
   inventory, objectCountIssue, snapshotIssue, accountSkippedObject, tally, audit, finalizeReceipts, readReceiptOutcome } from './secret-audit-core.mjs';
@@ -11,7 +13,8 @@ import { AuditFault, safeCode, session, capture, environment, owned, verifyAsset
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const check = (ok, code = 'TEST_CONTRACT_FAILED') => { if (!ok) throw Error(code); };
 // Never let assertion diffs or arbitrary harness errors serialize sensitive buffers/strings.
-const safeTest = (name, fn) => test(name, async () => { try { await fn(); } catch { throw Error('TEST_FAILED_SAFE'); } });
+let completedCases = 0;
+const safeTest = (name, fn) => test(name, async () => { try { await fn(); completedCases++; } catch { throw Error('TEST_FAILED_SAFE'); } });
 const rejects = async (fn, code) => { let caught; try { await fn(); } catch (e) { caught = safeCode(e); } check(caught === code); };
 const secret = 'synthetic-052-private-password-only';
 const email = 'synthetic-052-only@example.test';
@@ -31,6 +34,103 @@ const object = (type, bytes) => {
   const oid = createHash('sha1').update(`${type} ${bytes.length}\0`).update(bytes).digest('hex');
   return { oid, type, bytes, framed: Buffer.concat([Buffer.from(`${oid} ${type} ${bytes.length}\n`), bytes, Buffer.from('\n')]) };
 };
+
+safeTest('fixed scanner profiles bind the archive, executable, Git and permissions to the platform', async () => {
+  const pin = JSON.parse(await readFile(path.join(root, 'config/secret-audit/pin.json')));
+  const win = scanner.scannerProfile(pin, 'win32', 'x64'), linux = scanner.scannerProfile(pin, 'linux', 'x64');
+  check(win.exe === 'gitleaks.exe' && win.archiveSha256 === pin.zipSha256 && win.exeSha256 === pin.exeSha256);
+  check(linux.exe === 'gitleaks' && linux.archive === 'gitleaks_8.30.1_linux_x64.tar.gz');
+  check(linux.archiveSha256 === '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb');
+  check(linux.exeSha256 === '88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509');
+  await rejects(() => scanner.scannerProfile(pin, 'linux', 'arm64'), 'UNSUPPORTED_RUNTIME');
+  await rejects(() => scanner.scannerProfile(pin, 'darwin', 'x64'), 'UNSUPPORTED_RUNTIME');
+  check(scanner.gitSupported('git version 2.56.1.windows.2', 'win32') && scanner.gitSupported('git version 2.56.0.windows.2', 'win32'));
+  check(scanner.gitSupported('git version 2.43.0', 'linux') && !scanner.gitSupported('git version 2.43.0', 'win32'));
+  check(!scanner.gitSupported('git version 2.56.1.windows.2', 'linux') && !scanner.gitSupported('git version 2.43.0-other', 'linux'));
+  const dir = { mode: 0o40700, uid: 12, isDirectory: () => true };
+  check(scanner.privateDirectory(dir, 12) && !scanner.privateDirectory(dir, 13));
+  check(!scanner.privateDirectory({ ...dir, mode: 0o40750 }, 12) && !scanner.privateDirectory({ ...dir, isDirectory: () => false }, 12));
+});
+
+safeTest('CI preparation needs fresh successful QA plus checked Maven and browser bindings', async () => {
+  const good = { verified: true, code: 0 };
+  const checks = { maven: async () => true, frontend: async () => true };
+  const ok = await preparation.preparedTools(good, checks);
+  check(ok.maven && ok.frontend);
+  for (const result of [{ verified: false, code: 0 }, { verified: true, code: 1 }]) {
+    const failed = await preparation.preparedTools(result, checks);
+    check(!failed.maven && !failed.frontend);
+  }
+  for (const field of ['maven', 'frontend']) {
+    const failed = await preparation.preparedTools(good, { ...checks, [field]: async () => { throw Error('INVALID'); } });
+    check(!failed[field]);
+  }
+});
+
+async function contentFixture(bytes) {
+  const marker = Buffer.from('synthetic-only-canary');
+  const calls = [];
+  const result = await scanner.scanContent(bytes, context, { exe: 'synthetic', rules }, ids, {
+    run: async (_, __, { input }) => {
+      check(input.length <= limits.inputBytes && !input.includes(0));
+      new TextDecoder('utf-8', { fatal: true }).decode(input);
+      calls.push(input.length);
+      const found = input.includes(marker);
+      return { closed: true, exit: found ? 10 : 0, stdout: report(found ? [rawFinding()] : []),
+        stderr: Buffer.from(`12:00PM INF scanned ~${input.length} bytes (1 KB) in 1ms\n12:00PM ${found ? 'WRN leaks found: 1' : 'INF no leaks found'}\n`) };
+    },
+  });
+  try {
+    safeBytes(JSON.stringify(result));
+    check(result.engineRuns === calls.length);
+    return { result, calls };
+  } finally { result.dispose?.(); }
+}
+safeTest('bounded UTF-8 windows include a split marker and preserve overlapping detections', async () => {
+  const b = Buffer.from('x'.repeat(95989) + 'synthetic-only-canary' + ('á🙂'.repeat(22000)) + 'synthetic-only-canary');
+  const { result, calls } = await contentFixture(b);
+  check(result.completed && calls.length >= 3 && calls.reduce((s, n) => s + n, 0) > b.length);
+  check(result.findings.length >= 2 && new Set(result.findings.map(f => f.detectionId)).size === result.findings.length);
+});
+safeTest('unreviewed media remains incomplete while both plain and wide text reach the engine', async () => {
+  for (const encoding of ['utf8', 'utf16le']) {
+    const b = Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), Buffer.alloc(100000), Buffer.from('synthetic-only-canary', encoding)]);
+    const { result } = await contentFixture(b);
+    check(!result.completed && result.issues.includes('BINARY_CONTENT') && result.findings.length > 0);
+  }
+});
+safeTest('visual review binds exact image bytes and does not bypass the content scanner', async () => {
+  const image = await readFile(path.join(root, 'docs/portfolio/contacto.png'));
+  const original = await contentFixture(image);
+  check(original.result.completed && original.calls.length > 0);
+  const changed = await contentFixture(Buffer.concat([image, Buffer.from('synthetic-only-canary')]));
+  check(!changed.result.completed && changed.result.findings.length > 0 && changed.result.issues.includes('BINARY_CONTENT'));
+});
+safeTest('encoded layers, package integrity and equality syntax preserve original and supplementary scans', async () => {
+  for (const bytes of [
+    Buffer.from(Buffer.from('synthetic-only-canary'.padEnd(64, 'x')).toString('base64')),
+    Buffer.from(JSON.stringify({ integrity: 'sha512-' + Buffer.from('synthetic-only-canary'.padEnd(64, 'x')).toString('base64') })),
+    Buffer.from([...Buffer.from('synthetic-only-canary')].map(n => '%' + n.toString(16)).join('')),
+  ]) {
+    const { result, calls } = await contentFixture(bytes);
+    check(result.completed && result.findings.length > 0 && calls[0] === bytes.length && calls.length > 1);
+  }
+  const equality = Buffer.from('typeof ' + 'x'.repeat(48) + "==='function'");
+  check((await contentFixture(equality)).result.completed);
+  const malformed = await contentFixture(Buffer.from('x'.repeat(48) + '=='));
+  check(!malformed.result.completed && malformed.result.issues.includes('ENCODED_LAYER_UNASSESSED'));
+  const nested = Buffer.from(Buffer.from('QUJD'.repeat(20) + '==').toString('base64'));
+  check(!(await contentFixture(nested)).result.completed);
+  const archive = Buffer.alloc(64, 255);
+  archive.set([80, 75, 3, 4]);
+  const disguised = await contentFixture(Buffer.from(JSON.stringify({ integrity: 'sha512-' + archive.toString('base64') })));
+  check(!disguised.result.completed && disguised.result.issues.includes('ARCHIVE_CONTENT'));
+});
+safeTest('a large archive hidden across a window boundary is rejected before scanning', async () => {
+  const b = Buffer.concat([Buffer.alloc(95999, 65), Buffer.from([80, 75, 3, 4])]);
+  const { result, calls } = await contentFixture(b);
+  check(!result.completed && result.issues.includes('ARCHIVE_CONTENT') && !calls.length);
+});
 
 safeTest('secondary projection drops every raw matcher and metadata field', async () => {
   const bytes = report([rawFinding()]);
@@ -163,7 +263,7 @@ safeTest('mocked inventory blocks shallow/promisor/replacements/alternates witho
   const oid = 'a'.repeat(40);
   const mock = flag => async args => {
     const key = args.join(' ');
-    if (key === '--version') return { text: 'git version 2.56.0.windows.2', exit: 0 };
+    if (key === '--version') return { text: process.platform === 'linux' ? 'git version 2.43.0' : 'git version 2.56.0.windows.2', exit: 0 };
     if (key === 'rev-parse --show-toplevel') return { text: root, exit: 0 };
     if (key === 'rev-parse --show-object-format') return { text: 'sha1', exit: 0 };
     if (key === 'rev-parse --is-shallow-repository') return { text: flag === 'shallow' ? 'true' : 'false', exit: 0 };
@@ -208,7 +308,7 @@ safeTest('static config hashes, complete upstream IDs and reviewed derivation ma
   const pin = JSON.parse(await readFile(path.join(root, 'config/secret-audit/pin.json'), 'utf8'));
   const strict = await readFile(path.join(root, 'config/secret-audit/strict.toml'));
   const stdin = await readFile(path.join(root, 'config/secret-audit/stdin.toml'));
-  const original = await readFile(path.join(root, 'reports/tool-cache/gitleaks/8.30.1/windows-x64/official.toml'), 'utf8');
+  const original = await readFile(path.join(root, 'reports/tool-cache', scanner.scannerProfile(pin).directory, 'official.toml'), 'utf8');
   const hash = bytes => createHash('sha256').update(bytes).digest('hex');
   check(hash(strict) === pin.strictSha256 && hash(stdin) === pin.stdinSha256 && pin.upstreamRuleCount === 222 && pin.ruleIds.length === 225);
   check(!/^\[{1,2}(?:allowlist|rules\.allowlist)/m.test(strict.toString()) && !/^\[{1,2}(?:allowlist|rules\.allowlist)/m.test(stdin.toString()));
@@ -597,7 +697,7 @@ safeTest('throwing final observer cannot turn activated authority into an incomp
 });
 
 safeTest('finish synthetic test run with only safe numeric evidence', async () => {
-  await persist(destination.relative, 'summary.json', { schema: 1, result: 'SYNTHETIC_CONTRACT_TESTS', cases: 45,
+  await persist(destination.relative, 'summary.json', { schema: 1, result: 'SYNTHETIC_CONTRACT_TESTS', cases: completedCases + 1,
     realHistoryScan: false, realPrivateInputs: false, independentAcceptance: false });
   ids.destroy();
 });

@@ -1,16 +1,19 @@
 import { test, expect } from '@playwright/test';
 
 test('real single-instance CORS header, visible wait and manual resend without automatic HTTP', async ({ page }) => {
+  test.setTimeout(45000);
   await page.goto('/iniciar-sesion');
+  await expect(page.locator('#btn-login-submit')).toBeVisible();
   const url = 'http://localhost:8080/api/auth/login';
   // Real browser fetch, not routing/mocking: proves CORS exposes Retry-After to JavaScript.
   const headers = await page.evaluate(async (url) => {
     const request = () => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: 'missing@example.test', password: 'secret123' }) });
-    await request();
+    const initial = await request();
     const limited = await request();
-    return { status: limited.status, retry: limited.headers.get('Retry-After'), body: await limited.json() };
+    return { initial: initial.status, status: limited.status, retry: limited.headers.get('Retry-After'), body: await limited.json() };
   }, url);
+  expect(headers.initial).toBe(401);
   expect(headers.status).toBe(429);
   expect(Number(headers.retry)).toBeGreaterThan(0);
   expect(headers.body.code).toBe('RATE_LIMIT_EXCEEDED');
@@ -23,7 +26,7 @@ test('real single-instance CORS header, visible wait and manual resend without a
   await expect(page.getByText(/Demasiadas solicitudes\. Esperá/)).toBeVisible();
   await expect(submit).toBeDisabled();
   expect(requests).toBe(1);
-  await expect(submit).toBeEnabled({ timeout: 6000 });
+  await expect(submit).toBeEnabled({ timeout: 22000 });
   expect(requests).toBe(1); // Expiry only enables the manual action.
   const manualResponse = page.waitForResponse(response => response.url() === url && response.request().method() === 'POST');
   await submit.click();
@@ -35,7 +38,9 @@ test('real single-instance CORS header, visible wait and manual resend without a
 });
 
 test('confirmation remount keeps a visible manual retry during cooldown without automatic HTTP', async ({ page }) => {
+  test.setTimeout(45000);
   await page.goto('/iniciar-sesion');
+  await expect(page.locator('#btn-login-submit')).toBeVisible();
   const url = 'http://localhost:8080/api/auth/verify-email';
   const status = await page.evaluate(async url => {
     const request = () => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: 'synthetic-missing-token' }) });
@@ -49,12 +54,14 @@ test('confirmation remount keeps a visible manual retry during cooldown without 
   await expect(page.getByRole('button', { name: 'Volver a intentar confirmación' })).toBeDisabled();
   expect(requests).toBe(1);
   await page.getByRole('link', { name: 'Volver al inicio de sesión' }).click();
+  await expect(page).toHaveURL(/\/iniciar-sesion$/);
+  await expect(page.locator('#btn-login-submit')).toBeVisible();
   await page.goBack(); // SPA remount: root RateLimitService remains, component instance is new.
   const retry = page.getByRole('button', { name: 'Volver a intentar confirmación' });
   await expect(retry).toBeDisabled();
   await expect(page.locator('.spinner-border')).toHaveCount(0);
   expect(requests).toBe(1);
-  await expect(retry).toBeEnabled({ timeout: 15000 });
+  await expect(retry).toBeEnabled({ timeout: 22000 });
   expect(requests).toBe(1);
   const response = page.waitForResponse(response => response.url() === url && response.request().method() === 'POST');
   await retry.click();

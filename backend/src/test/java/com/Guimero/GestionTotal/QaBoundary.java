@@ -32,6 +32,7 @@ import org.springframework.beans.factory.config.BeanPostProcessor;
 import org.springframework.boot.test.autoconfigure.web.servlet.MockMvcBuilderCustomizer;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.Ordered;
+import org.springframework.core.env.Environment;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
@@ -47,8 +48,8 @@ import org.testcontainers.shaded.com.github.dockerjava.core.DefaultDockerClientC
 
 /** Test-only boundary: runs before bean instantiation (and therefore before DataSource/JPA). */
 public final class QaBoundary implements ContextCustomizerFactory {
-    public static final String FIXTURE_PHASE = "backend-default"; // Coordinated Parte2 state; no env/CLI bypass.
-    public static final boolean PROCESS_SAFETY_REVIEW_REQUIRED = false; // Only own default H2/process contexts enabled, not acceptance.
+    public static final String FIXTURE_PHASE = "browser-validation";
+    public static final boolean PROCESS_SAFETY_REVIEW_REQUIRED = false;
     private static final Set<String> OWNED_MYSQL = ConcurrentHashMap.newKeySet();
     private static final Map<ConfigurableApplicationContext, String> OWNED_CONTEXTS = new ConcurrentHashMap<>();
     private static final Set<String> OWNED_CONTAINERS = ConcurrentHashMap.newKeySet();
@@ -88,7 +89,25 @@ public final class QaBoundary implements ContextCustomizerFactory {
     public static void requireFixtureLayer(String layer) {
         requireFixtureEffectsActive();
         if (BUSINESS_OUTPUT != null) throw new IllegalStateException("BUSINESS_RUNTIME_NOT_READY");
-        if (!Set.of("default", "negative", "process").contains(layer)) throw new IllegalStateException("Fixture layer held in backend-default phase");
+        if ("browser-h2".equals(layer)) {
+            // The dedicated launcher calls this gate before binding and again in its Spring initializer.
+            boolean launcher = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).walk(frames ->
+                    frames.anyMatch(frame -> frame.getDeclaringClass() == RateLimitE2EServer.class && frame.getMethodName().equals("main")));
+            if (!launcher || System.getenv("CRM_QA_STOP_FILE") == null || "direct-local".equals(runId()))
+                throw new IllegalStateException("Browser H2 requires the controlled launcher");
+            return;
+        }
+        if (!Set.of("default", "negative", "process").contains(layer)) throw new IllegalStateException("Fixture layer held");
+    }
+    static void validateBrowserH2(Environment env) {
+        if (!Set.of(env.getActiveProfiles()).equals(Set.of("ddos-e2e"))
+                || !"jdbc:h2:mem:gestiontotal-ddos-e2e;MODE=MySQL;DB_CLOSE_DELAY=-1".equals(env.getProperty("spring.datasource.url"))
+                || !"127.0.0.1".equals(env.getProperty("server.address"))
+                || !"8080".equals(env.getProperty("server.port"))
+                || env.containsProperty("management.server.port")
+                || !"http://127.0.0.1:4200".equals(env.getProperty("security.cors.allowed-origin"))) {
+            throw new IllegalStateException("Unexpected browser H2 launch settings");
+        }
     }
     public static synchronized boolean bindControl() throws Exception {
         require21();
@@ -221,6 +240,12 @@ public final class QaBoundary implements ContextCustomizerFactory {
     public static void install(ConfigurableApplicationContext context, String layer) {
         requireFixtureLayer(layer); // Before context registration/refresh or any datasource.
         require21();
+        if ("browser-h2".equals(layer)) {
+            synchronized (QaBoundary.class) {
+                if (CONTROL == null || PRIVACY != null) throw new IllegalStateException("Missing dedicated browser control");
+            }
+            validateBrowserH2(context.getEnvironment());
+        }
         if (STOP_REQUESTED.get()) throw new IllegalStateException("QA cancelled before new context startup");
         watchStop(context); // Register BEFORE refresh/bean creation, not at ContextRefreshedEvent.
         if (!context.getBeanFactory().containsSingleton("qaMockMvcParserBinding"))
@@ -231,6 +256,7 @@ public final class QaBoundary implements ContextCustomizerFactory {
         context.addBeanFactoryPostProcessor(factory -> {
             if (STOP_REQUESTED.get()) throw new IllegalStateException("QA cancelled before bean creation");
             var env = context.getEnvironment();
+            if ("browser-h2".equals(layer)) validateBrowserH2(env);
             String url = env.getProperty("spring.datasource.url", "");
             boolean h2 = url.matches("jdbc:h2:mem:gestiontotal-(test|ddos-qa|http-acceptance|process-qa|ddos-e2e);MODE=MySQL;DB_CLOSE_DELAY=-1");
             if (!(h2 || OWNED_MYSQL.contains(url))) throw new IllegalStateException("QA rejected unowned datasource BEFORE DataSource/JPA");

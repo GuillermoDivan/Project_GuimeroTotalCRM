@@ -25,10 +25,10 @@ function ledger() {
   value.registerRoot({ pid: root.pid, parent: 10, parentBorn: '10', before: '190', after: '205', handle: { unitOnly: true } });
   return value;
 }
-test('fixed backend-default phase enables direct capabilities but keeps other real layers held', () => {
-  assert.equal(FIXTURE_PHASE, 'backend-default'); assert.equal(PROCESS_RUNNERS_PAUSED, false); assert.equal(BROWSER_FIXTURES_PAUSED, true);
-  for (const command of ['backend', 'preflight', 'prepare', 'snapshot']) assert.doesNotThrow(() => requireRunnerPhase(command));
-  for (const command of ['all', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'docker-probe', 'tooling-tests', 'unknown'])
+test('the browser phase admits only explicit validation layers', () => {
+  assert.equal(FIXTURE_PHASE, 'browser-validation'); assert.equal(PROCESS_RUNNERS_PAUSED, false); assert.equal(BROWSER_FIXTURES_PAUSED, false);
+  for (const command of ['backend', 'preflight', 'prepare', 'snapshot', 'privacy-backend', 'frontend', 'e2e-mock', 'e2e-h2']) assert.doesNotThrow(() => requireRunnerPhase(command));
+  for (const command of ['all', 'mysql-it', 'docker-probe', 'tooling-tests', 'unknown'])
     assert.throws(() => requireRunnerPhase(command), error => error.code === 'FIXTURE_PHASE_HELD');
 });
 test('P0 preexisting simulated PID5352 is not adopted by its recycled PPID', () => {

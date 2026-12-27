@@ -135,9 +135,9 @@ async function toolsConfig() {
   for (const name of ['npmrc', 'global-npmrc']) await writeFile(await owned(path.join(cache, name)), 'registry=https://registry.npmjs.org/\n');
   await writeFile(await owned(path.join(cache, 'settings.xml')), '<settings xmlns="http://maven.apache.org/SETTINGS/1.2.0"><interactiveMode>false</interactiveMode></settings>\n');
 }
-async function browser(processes, preparing = false) {
+async function browser(processes, preparing = false, binding = null) {
   // Load Playwright IN the cleaned child: registry selection happens at module load, not at launch(env).
-  const binding = preparing ? null : await browserReceipt();
+  if (!preparing && !binding) throw new Error('Browser receipt required');
   const result = await processes.run(process.execPath, [path.join(root, 'scripts', 'qa-browser-probe.mjs'), ...(preparing ? ['--prepare'] : [])], frontend);
   const metadata = result.text.match(/CRM_QA_BROWSER playwright=([0-9.]+) chromium=([0-9.]+) sha256=([a-f0-9]{64}) executableId=([a-f0-9]{64})/);
   if (!metadata) throw new Error('Owned Chromium identity missing; prepare explicitly, never reuse a global browser as evidence');
@@ -220,7 +220,7 @@ async function prepare(processes, config) {
   const home = wrapperHome();
   if (await exists(home) && !await exists(path.join(cache, 'maven-receipt.json'))) throw new Error('Unreceipted own Maven cache exists; preserve it for diagnosis and prepare a fresh checkout/cache. No false checksum certification.');
   if (await exists(path.join(cache, 'maven-receipt.json'))) await mavenPreflight(processes);
-  console.log('Preparación explícita de fase backend-default: Maven propio (frontend/browser retenidos; sin JDK/OS/global installs)');
+  console.log('Preparación local de Maven, dependencias del frontend y Chromium');
   await processes.run(wrapper().executable, mavenArgs(['--version']), backend);
   const actualHash = (await readFile(path.join(home, 'mvnw.sha256'), 'utf8')).trim();
   const actualUrl = (await readFile(path.join(home, 'mvnw.url'), 'utf8')).trim();
@@ -278,7 +278,7 @@ async function nodeControl() {
 }
 // Internal no-business sentinel for the existing runtime/cancellation tests; native execution stays held.
 export async function ownedNode() {
-  requireProcessEffectsActive(BROWSER_FIXTURES_PAUSED); // Legacy sentinel entry remains held; fixed native dummy is separate.
+  requireProcessEffectsActive(true); // The legacy sentinel is independent of browser validation.
   const { receiver, ack } = await nodeControl();
   try {
     if (!await receiver.bootstrapAllowed() && !await receiver.stopped()) throw new Error('Partial control frame before sentinel startup');
@@ -428,7 +428,7 @@ export async function nativeSafety(javaHome) {
   console.log(`Native safety result=${report.result} cases=${report.cases.length}/${cases.length} source=${source.sha256} report=${path.relative(root, path.join(directory, 'report.json'))}`);
   return report.result === 'PASS' ? 0 : 1;
 }
-// Internal frontend fixture, in this existing module. Never executed during the P0 hold.
+// The controller owns the Angular builder and verifies its listener on shutdown.
 export async function stopBuilderOnce(run, state, timeoutMs = 15000) {
   if (!run) return;
   if (!state.promise) {
@@ -441,7 +441,12 @@ export async function stopBuilderOnce(run, state, timeoutMs = 15000) {
 }
 export async function ownedAngular({ adapters } = {}) {
   if (adapters) requireProcessEffectsActive(adapters.paused); // Pure NO-OS adapter tests only; CLI never supplies adapters.
-  else requireProcessEffectsActive(BROWSER_FIXTURES_PAUSED);
+  else {
+    requireProcessEffectsActive(BROWSER_FIXTURES_PAUSED);
+    const env = process.env;
+    if (!env.CRM_QA_STOP_FILE || !env.CRM_QA_RUN_ID || !env.CRM_QA_CONTROL_RESOURCE || !env.CRM_QA_CONTROL_HASH)
+      throw Object.assign(new Error('Unbound Angular fixture'), { code: 'UNBOUND_ANGULAR_FIXTURE' });
+  }
   const { receiver, ack } = adapters ? adapters.control : await nodeControl(); // Before loading builders or any application effect.
   let run, subscription, primary, outputFailure;
   const stopState = {};
@@ -635,14 +640,21 @@ async function privacyBackendRun(processes, config, directory, manifest) {
   } finally { clearTimeout(timer); clearTimeout(startupTimer); await argumentFile.close(); }
 }
 async function frontendRun(processes, directory) {
+  const coverage = await owned(path.join(directory, 'frontend', 'coverage'));
+  if (await exists(coverage)) throw new Error('Coverage output already exists in this run');
+  try {
+    return await frontendChecks(processes, directory, coverage);
+  } finally {
+    if (await exists(coverage)) await rm(await owned(coverage), { recursive: true });
+  }
+}
+async function frontendChecks(processes, directory, coverage) {
   const output = path.join(directory, 'frontend', 'tests.json');
   processes.env.CRM_QA_REPORT_FILE = output;
-  const coverage = path.join(frontend, 'coverage');
-  if (await exists(coverage)) await rm(await owned(coverage), { recursive: true });
   await processes.run(process.execPath, [path.join(frontend, 'node_modules', '@angular', 'cli', 'bin', 'ng.js'), 'test', '--coverage', '--watch=false', '--coverage-reporters=json-summary'], frontend);
   const report = JSON.parse(await readFile(output, 'utf8'));
   if (report.runId !== processes.env.CRM_QA_RUN_ID || report.errors || !report.cases.length || report.cases.some(test => test.result !== 'passed')) throw new Error('Frontend gate rejects missing/zero/skipped/failed tests');
-  const summary = JSON.parse(await readFile(path.join(coverage, 'gestion-crm', 'coverage-summary.json'), 'utf8')).total;
+  const summary = JSON.parse(await readFile(path.join(coverage, 'coverage-summary.json'), 'utf8')).total;
   for (const type of ['statements', 'branches', 'lines']) if (!summary[type] || summary[type].pct < 81) throw new Error(`Vitest ${type} must be >=81`);
   await json(path.join(directory, 'frontend', 'coverage.json'), { scope: 'frontend-only', minimum: 81, counters: summary });
   await processes.run(process.execPath, [path.join(frontend, 'node_modules', '@angular', 'cli', 'bin', 'ng.js'), 'build'], frontend);
@@ -713,7 +725,7 @@ async function e2eRun(processes, config, directory, real) {
     } catch (error) {
       console.error('INCIDENCIA cleanup browser: original exit retained, run incomplete; raw diagnostics withheld');
       if (primary) primary.cleanupFailure = 'BROWSER_CLEANUP_INCOMPLETE';
-      else throw error;
+      else throw Object.assign(error, { cleanupFailure: 'BROWSER_CLEANUP_INCOMPLETE' });
     } finally {
       processes.fixture = undefined;
       if (argumentFile) {
@@ -803,11 +815,12 @@ export async function main(args = process.argv.slice(2)) {
           manifest.maven = await mavenPreflight(processes);
         }
         if (!BROWSER_FIXTURES_PAUSED && ['preflight', 'frontend', 'e2e-mock', 'e2e-h2', 'all'].includes(config.command)) {
-          const preparation = await frontendReceipt();
+          const useBrowser = config.command !== 'frontend';
+          const preparation = useBrowser ? await browserReceipt() : await frontendReceipt();
           manifest.lockSha256 = preparation.actual.lockSha256;
           manifest.installationSha256 = preparation.actual.installationSha256;
+          if (useBrowser) manifest.browser = await browser(processes, false, preparation);
         }
-        if (!BROWSER_FIXTURES_PAUSED && ['preflight', 'e2e-mock', 'e2e-h2', 'all'].includes(config.command)) manifest.browser = await browser(processes);
         if (['mysql-it', 'all', 'docker-probe'].includes(config.command)) {
           manifest.docker = await docker(processes, config);
           processes.expectMysql = config.command !== 'docker-probe';

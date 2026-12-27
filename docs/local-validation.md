@@ -14,7 +14,7 @@ node scripts/qa.mjs business-api --java-home "<existing JDK21>"
 
 The backend privacy and business checks use their own Docker resources. Use `--docker-api 1.44` with `privacy-backend` only when that version matches the local daemon. The frontend privacy command accepts no additional arguments.
 
-The general runner uses the `backend-default` phase defined in `scripts/qa-process-ownership.mjs`. The command reference below distinguishes active commands from selectors for other phases. Each invocation checks its phase before reserving resources. The phase is set in source and cannot be overridden by a flag or environment variable. A process ID or a list of descendants alone never grants control of a process.
+The general runner uses the `browser-validation` phase defined in `scripts/qa-process-ownership.mjs`. The command reference below distinguishes active commands from selectors for other phases. Each invocation checks its phase before reserving resources. The phase is set in source and cannot be overridden by a flag or environment variable. A process ID or a list of descendants alone never grants control of a process.
 
 The launcher uses the same locale for native character checks and process creation. Arguments, paths and executable names must round-trip through the detected UTF-8 or Windows-1252 encoding. A test with at least 65,497 classpath characters exercises this transport separately from the Unicode input check.
 
@@ -61,19 +61,24 @@ node scripts/qa.mjs backend --java-home "<existing JDK21>"
 node scripts/qa.mjs snapshot
 ```
 
-The following selectors describe additional phases of the general runner. Check the source phase before using them. The active `backend-default` phase accepts only the general commands above and `privacy-backend`.
+Use these commands for individual frontend checks. The [CI guide](validation-ci.md) also describes the combined browser and file audit for Windows and Linux.
 
 ```text
-node scripts/qa.mjs mysql-it --java-home "<existing JDK21>"
 node scripts/qa.mjs frontend
 node scripts/qa.mjs e2e-mock
 node scripts/qa.mjs e2e-h2 --java-home "<existing JDK21>"
+```
+
+Other source phases define these selectors.
+
+```text
+node scripts/qa.mjs mysql-it --java-home "<existing JDK21>"
 node scripts/qa.mjs all --java-home "<existing JDK21>"
 node scripts/qa.mjs docker-probe --java-home "<existing JDK21>"
 node scripts/qa.mjs tooling-tests --java-home "<existing JDK21>"
 ```
 
-`prepare --downloads` is **explicit Maven-only preparation** in this phase, not acceptance: acquire/verify independent Maven ZIP and tar.gz bytes against pinned official SHA512/SHA256 and acquire the wrapper distribution into an own cache. Frontend dependencies and Chromium belong to the frontend and browser phases. Maven builds can acquire project dependencies. All tool caches are local under `reports/tool-cache/`. `preflight` probes Java/Maven/Node/npm without downloads: missing preparation fails with instructions, never installs silently. It does not probe browser or Docker in this phase.
+`prepare --downloads` verifies the Maven ZIP and tar.gz against pinned hashes, prepares the wrapper, reinstalls the locked frontend dependencies with `npm ci` and prepares Chromium. Maven builds can acquire project dependencies. All tool caches are local under `reports/tool-cache/`. `preflight` probes Java/Maven/Node/npm without downloads: missing preparation fails with instructions, never installs silently. It also verifies the prepared browser.
 
 Unix bounded preparation/helper commands run `sh <checkout>/backend/mvnw` (mode100644 works without hidden chmod); Windows uses the guarded wrapper command adapter. Long Maven validation launches JDK21 directly with a complete classworlds @argfile from the receipted/tree-verified Maven distribution, retaining settings/profiles/options; wrapper bootstrap and archive SHA checks are unchanged. The Angular server is a direct Node root in qa.mjs retaining the installed Architect BuilderRun; STOP awaits run.stop(), subscription disposal and listener closure, with timeout reported UNCONFIRMED, not a PID fallback. Spaces remain supported; Windows cmd expansion characters `%`, `!`, `^`, quotes/newlines are rejected. No free Maven/Spring/skip/shell flags. The checkout is exclusively reserved; do not validate concurrently in one source tree.
 
@@ -81,7 +86,7 @@ Unix bounded preparation/helper commands run `sh <checkout>/backend/mvnw` (mode1
 
 `tooling-tests` runs only the fixed Java boundary/report/owned-process-close tests. It does **not** replace default `verify`, MySQL acceptance or the 81% coverage gate. Full-layer commands and their thresholds are unchanged.
 
-The separate frontend preparation creates a schema2 frontend receipt: unchanged lock, required installed package versions, an installed-file digest, locked Chromium revision and the exact executable path/hash. Preflight rejects stale dependencies or binary bytes without auto-installing. The probe and both Playwright projects use that explicit executable, not a different default headless variant. Reprepare explicitly if the receipt is obsolete. Only npm-generated `.bin` shims and known generated `.cache`/`.vite` content are omitted from the installation digest; tools use guarded installed JS CLIs directly.
+Frontend preparation creates a schema2 frontend receipt: unchanged lock, required installed package versions, an installed-file digest, locked Chromium revision and the exact executable path/hash. Preflight rejects stale dependencies or binary bytes without auto-installing. The probe and both Playwright projects use that explicit executable, not a different default headless variant. Reprepare explicitly if the receipt is obsolete. Only npm-generated `.bin` shims and known generated `.cache`/`.vite` content are omitted from the installation digest; tools use guarded installed JS CLIs directly.
 
 ### Layers and gates
 
@@ -130,7 +135,7 @@ node scripts/qa.mjs business-api --java-home "<JDK21 existente>"
 
 Las comprobaciones de privacidad del backend y de operaciones de negocio usan recursos propios de Docker. Si la versión de la API del servidor local lo requiere, se puede añadir `--docker-api 1.44` a `privacy-backend`. El comando `privacy-frontend` se ejecuta sin parámetros adicionales.
 
-La fase general `backend-default`, definida en `scripts/qa-process-ownership.mjs`, admite `prepare`, `preflight`, `backend`, `snapshot` y `privacy-backend`. El catálogo también describe las demás fases. El ejecutor comprueba la fase antes de reservar recursos y no permite cambiarla mediante argumentos o variables de entorno. Un PID o una lista de descendientes por sí solos no autorizan el control de procesos.
+La fase general `browser-validation`, definida en `scripts/qa-process-ownership.mjs`, admite `prepare`, `preflight`, `backend`, `snapshot`, `privacy-backend`, `frontend`, `e2e-mock` y `e2e-h2`. La [guía de CI](validation-ci.md) describe la comprobación conjunta del navegador y los archivos. El catálogo también describe las demás fases. El ejecutor comprueba la fase antes de reservar recursos y no permite cambiarla mediante argumentos o variables de entorno. Un PID o una lista de descendientes por sí solos no autorizan el control de procesos.
 
 La comprobación de caracteres y el inicio de procesos comparten configuración regional. Argumentos, rutas y nombres de ejecutables deben conservarse al codificar y decodificar con UTF-8 o Windows-1252. La prueba de longitud de classpath utiliza al menos 65.497 caracteres y se ejecuta por separado de la comprobación Unicode.
 
@@ -156,7 +161,7 @@ El receptor Java contrasta la ruta física del proyecto con el origen de la clas
 
 Matriz objetivo: **Windows 11 x64/PowerShell 5.1 y Linux x64**, Node **24.14.1**, npm **11.11.0**, JDK completo con **major exactamente 21**, wrapper **Maven 3.9.16**. Los comandos anteriores son iguales en ambos SO y desde la raíz. `--java-home "ruta con espacios"` o JAVA_HOME de proceso seleccionan un JDK existente; no se instala ni cambia configuración global del host. MySQL IT necesita Docker Linux **local**, Testcontainers/Ryuk e imagen 8.0.36: puertos efímeros independientes del servicio ajeno en 3306. Chromium requiere librerías de SO previamente provistas en una imagen runner propia; no hay instalación automática de paquetes SO, JDK ni npm global.
 
-**prepare --downloads** declara descargas sólo Maven en esta fase: ZIP/tar.gz con hashes oficiales independientes y wrapper/caché propios. Las dependencias de frontend y Chromium corresponden a sus fases específicas. Las cachés viven bajo `reports/tool-cache/`, sin configuración host; Maven puede adquirir dependencias del proyecto. Red/cachés son prerrequisitos, no una promesa offline. `preflight` consulta Java/Maven/Node/npm sin descargar y falla con instrucciones si falta preparación; no consulta browser ni Docker en esta fase.
+`prepare --downloads` verifica Maven con las sumas oficiales, reinstala las dependencias de la interfaz con `npm ci` y prepara Chromium. Las cachés viven bajo `reports/tool-cache/`, sin configuración host; Maven puede adquirir dependencias del proyecto. Red/cachés son prerrequisitos, no una promesa offline. `preflight` consulta Java/Maven/Node/npm y comprueba el navegador preparado sin descargar archivos.
 
 Preparación/helpers acotados conservan **sh mvnw** en Unix y adaptador cmd guardado en Windows. Maven largo usa JDK21 directo/classworlds @argfile completo de la distribución receipted/tree-verificada, conservando settings/perfiles/opciones/bootstrap/SHA del wrapper. Angular servidor usa Node directo/qa.mjs con Architect BuilderRun retenido: STOP espera run.stop(), dispone subscriptions y verifica listener; timeout queda UNCONFIRMED, sin señal PID. CLI JS instaladas, sin npx descargador ni cambios de node_modules. Espacios admitidos y metacaracteres cmd rechazados; sin flags libres/skip, un run por checkout. `docker-probe` sigue siendo sonda sin DB; overrides API sólo proceso medidos, no default/H2 fallback ni cambio host.
 
