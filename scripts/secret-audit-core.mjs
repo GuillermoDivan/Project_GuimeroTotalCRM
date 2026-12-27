@@ -3,12 +3,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { TextDecoder } from 'node:util';
+import { isUtf8 } from 'node:buffer';
+import { reviewedMedia } from './secret-audit-media.mjs';
 import { OperationOwner, AuditFault, safeCode, limits, codes as CODES, environment, cancelOwned, serialize, parseBytes } from './secret-audit-operation.mjs';
 export { OperationOwner, AuditFault, safeCode, limits, environment, cancelOwned } from './secret-audit-operation.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CONFIG = path.join(ROOT, 'config/secret-audit');
-const CACHE = path.join(ROOT, 'reports/tool-cache/gitleaks/8.30.1/windows-x64');
 const PIN_HASH = '714f94ad49b430c1ecf312b2fd43e76d41f765d47e6fad2a89aa1644db4afdd9';
 const SOURCES = new Set(['PUBLIC', 'PRIVATE', 'INDEX', 'HISTORY', 'SYNTHETIC']);
 const fault = code => { throw new AuditFault(code); };
@@ -33,12 +34,14 @@ export async function capture(executable, args, { owner, cwd = ROOT, ...options 
 
 function relativeOK(relative) {
   if (typeof relative !== 'string' || path.isAbsolute(relative) || !relative ||
+      (process.platform !== 'win32' && relative.includes('\\')) ||
       relative.split(/[\\/]/).some(part => !part || part === '.' || part === '..' || /[:\x00-\x1f]/.test(part))) fault('PATH_REJECTED');
 }
+const samePath = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
 export async function owned(relative, root = ROOT) {
   relativeOK(relative);
   const physicalRoot = await realpath(root);
-  if (physicalRoot.toLowerCase() !== path.resolve(root).toLowerCase()) fault('LINK_REJECTED');
+  if (!samePath(physicalRoot, path.resolve(root))) fault('LINK_REJECTED');
   let current = path.parse(physicalRoot).root;
   for (const part of path.relative(current, physicalRoot).split(path.sep).filter(Boolean)) {
     current = path.join(current, part);
@@ -48,7 +51,7 @@ export async function owned(relative, root = ROOT) {
   for (const part of relative.split(/[\\/]/)) {
     current = path.join(current, part);
     if ((await lstat(current)).isSymbolicLink()) fault('LINK_REJECTED');
-    if ((await realpath(current)).toLowerCase() !== current.toLowerCase()) fault('LINK_REJECTED');
+    if (!samePath(await realpath(current), current)) fault('LINK_REJECTED');
   }
   return current;
 }
@@ -68,19 +71,33 @@ export function parsePin(owner, bytes, parse = JSON.parse) {
   return parse(utf8(bytes));
 }
 
+// Common rules and license stay bound to pin.json; only the release binaries vary.
+export function scannerProfile(pin, platform = process.platform, arch = process.arch) {
+  if (arch !== 'x64' || !['win32', 'linux'].includes(platform)) fault('UNSUPPORTED_RUNTIME');
+  if (platform === 'win32') return {
+    directory: 'gitleaks/8.30.1/windows-x64', archive: 'gitleaks_8.30.1_windows_x64.zip', archiveSha256: pin.zipSha256,
+    exe: 'gitleaks.exe', exeSha256: pin.exeSha256,
+  };
+  // v8.30.1 release checksums and SHA-256 of the gitleaks member of that archive.
+  return {
+    directory: 'gitleaks/8.30.1/linux-x64', archive: 'gitleaks_8.30.1_linux_x64.tar.gz',
+    archiveSha256: '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb',
+    exe: 'gitleaks', exeSha256: '88f91962aa2f93ac6ab281d553b9e125f5197bbbce38f9f2437f7299c32e5509',
+  };
+}
 export async function verifyAssets(onRecord = () => {}) {
   const owner = onRecord.owner ?? new OperationOwner(), standalone = !onRecord.owner;
   try {
-  if (process.platform !== 'win32' || process.arch !== 'x64' || process.version !== 'v24.14.1') fault('UNSUPPORTED_RUNTIME');
+  if (process.version !== 'v24.14.1') fault('UNSUPPORTED_RUNTIME');
   const pinBytes = await sourceBytes('config/secret-audit/pin.json', owner);
   let pin;
   try { pin = parsePin(owner, pinBytes); } finally { owner.release(pinBytes); }
+  const profile = scannerProfile(pin), base = `reports/tool-cache/${profile.directory}/`;
   const spec = [['config/secret-audit/pin.json', PIN_HASH],
     ['config/secret-audit/strict.toml', pin.strictSha256], ['config/secret-audit/stdin.toml', pin.stdinSha256],
-    ['config/secret-audit/LICENSE', pin.licenseSha256], ['reports/tool-cache/gitleaks/8.30.1/windows-x64/LICENSE', pin.licenseSha256],
-    ['reports/tool-cache/gitleaks/8.30.1/windows-x64/official.toml', pin.officialSha256],
-    ['reports/tool-cache/gitleaks/8.30.1/windows-x64/gitleaks_8.30.1_windows_x64.zip', pin.zipSha256],
-    ['reports/tool-cache/gitleaks/8.30.1/windows-x64/gitleaks.exe', pin.exeSha256]];
+    ['config/secret-audit/LICENSE', pin.licenseSha256], [base + 'LICENSE', pin.licenseSha256],
+    [base + 'official.toml', pin.officialSha256], [base + profile.archive, profile.archiveSha256],
+    [base + profile.exe, profile.exeSha256]];
   const readSet = async () => {
     const proofs = [];
     for (const [relative, expected] of spec) {
@@ -90,22 +107,28 @@ export async function verifyAssets(onRecord = () => {}) {
     return proofs;
   };
   const before = await readSet();
-  const exe = await owned('reports/tool-cache/gitleaks/8.30.1/windows-x64/gitleaks.exe');
+  const exe = await owned(base + profile.exe);
   const version = await capture(exe, ['--version'], { owner, onRecord, label: 'VERSION' });
   const good = version.exit === 0 && utf8(version.stdout).trim() === 'gitleaks version 8.30.1' && !version.stderr.length;
   version.dispose();
   if (!good) fault('PIN_MISMATCH');
   const after = await readSet();
   if (JSON.stringify(before) !== JSON.stringify(after)) fault('FILE_CHANGED');
-  return { pin, exe, rules: new Set(pin.ruleIds), proofs: before };
+  return { pin, profile, exe, rules: new Set(pin.ruleIds), proofs: before };
   } finally { if (standalone) owner.dispose(); }
 }
 
 // Content recognition is a transport guard, NOT a replacement secret detector.
 export function contentReason(bytes) {
   if (bytes.length > limits.inputBytes) return 'FILE_TOO_LARGE';
+  return layerReason(bytes);
+}
+const encodedRun = /(?:%[a-fA-F0-9]{2}){8,}|(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{48,}={1,2}(?![A-Za-z0-9+/])/;
+function layerReason(bytes, digest = false) {
   // Search throughout the buffer, not only a filename/leading magic/NUL check.
-  const signatures = [Buffer.from([0x50, 0x4b, 3, 4]), Buffer.from([0x50, 0x4b, 5, 6]), Buffer.from([0x1f, 0x8b]),
+  const signatures = [Buffer.from([0x50, 0x4b, 3, 4]), Buffer.from([0x50, 0x4b, 5, 6]),
+    // Random 64-byte SRI digests can contain the two magic bytes without the gzip method.
+    Buffer.from(digest ? [0x1f, 0x8b, 8] : [0x1f, 0x8b]),
     Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c]), Buffer.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07]),
     Buffer.from([0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00])];
   if (signatures.some(sig => bytes.indexOf(sig) >= 0)) return 'ARCHIVE_CONTENT';
@@ -114,9 +137,7 @@ export function contentReason(bytes) {
   let text;
   try { text = utf8(bytes); } catch { return 'UTF8_INVALID'; }
   if (/^(?:%PDF-|MZ|SQLite format|GIF8[79]a|RIFF|\x7fELF)/.test(text)) return 'BINARY_CONTENT';
-  // Encoded layers are deliberately not decoded by Gitleaks in this cut.
-  // Potential encoded runs remain visible as incomplete rather than silently omitted.
-  if (/(?:%[a-fA-F0-9]{2}){8,}|\b[A-Za-z0-9+/]{48,}={1,2}(?![A-Za-z0-9+/])/.test(text)) return 'ENCODED_LAYER_UNASSESSED';
+  if (encodedRun.test(text)) return 'ENCODED_LAYER_UNASSESSED';
   return null;
 }
 export function engineArgs(config) {
@@ -175,14 +196,17 @@ export function replayTemplate(template, context, ids) {
     classification: 'UNKNOWN', reason: context.source === 'PRIVATE' ? 'PRIVATE_CONFIGURATION_PRESENCE_NOT_EXPOSURE' : 'REVIEW_REQUIRED',
     secretFingerprint: null, materialFingerprint: null, correlationReason: 'REDACTED_MATERIAL_NOT_AVAILABLE' }));
 }
-export async function scanText(bytes, context, assets, ids, { cwd, onRecord = () => {}, run = capture, variant = 'stdin', owner = onRecord.owner, chunkBytes } = {}) {
+export async function scanText(bytes, context, assets, ids, options = {}) {
+  return scanWindow(bytes, context, assets, ids, options, false);
+}
+async function scanWindow(bytes, context, assets, ids, { cwd, onRecord = () => {}, run = capture, variant = 'stdin', owner = onRecord.owner, chunkBytes }, assessed) {
   if (!['stdin', 'strict'].includes(variant)) fault('CONFIG_MISMATCH');
   const standalone = !owner; owner ??= new OperationOwner();
   let result, parseRelease, parsing = false;
   try {
     if (bytes.length > limits.inputBytes) return { findings: [], issues: ['FILE_TOO_LARGE'], completed: false, engineStarted: false };
     const contentLease = owner.lease(4 * bytes.length + 8192); let reason;
-    try { reason = contentReason(bytes); } finally { contentLease(); }
+    try { reason = assessed ? null : contentReason(bytes); } finally { contentLease(); }
     if (reason) return { findings: [], issues: [reason], completed: false, engineStarted: false };
     result = await run(assets.exe, engineArgs(path.join(CONFIG, `${variant}.toml`)),
       { cwd, input: bytes, timeout: limits.engineMs, label: 'ENGINE', onRecord, owner, chunkBytes });
@@ -199,6 +223,119 @@ export async function scanText(bytes, context, assets, ids, { cwd, onRecord = ()
     return { findings: projected.findings, template: projected.template, issues: projected.issues, completed: projected.issues.length === 0, engineStarted: true, dispose: rowsRelease };
   } catch (e) { owner?.stop(safeCode(e)); throw e; }
   finally { if (parsing) owner.parseHeld--; parseRelease?.(); if (result) { result.stdout.fill(0); result.stderr.fill(0); result.dispose?.(); } if (standalone) owner.dispose(); }
+}
+
+// Scan printable bytes, UTF-8 and ASCII text embedded in either UTF-16 byte order.
+// Binary separators become line boundaries so anchored assignment rules still apply.
+function projectBinary(bytes, dest, at) {
+  const printable = b => b >= 32 && b <= 126 || b === 9 || b === 10 || b === 13;
+  dest[at++] = 10;
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i];
+    if (printable(b)) { dest[at++] = b; continue; }
+    const width = b >= 240 ? 4 : b >= 224 ? 3 : b >= 194 ? 2 : 0;
+    if (width && i + width <= bytes.length && isUtf8(bytes.subarray(i, i + width))) {
+      at += bytes.copy(dest, at, i, i + width); i += width - 1;
+    } else if (dest[at - 1] !== 10) dest[at++] = 10;
+  }
+  dest[at++] = 10;
+  for (let i = 0; i + 2 < bytes.length; i++) {
+    if (!printable(bytes[i]) || bytes[i + 1] || !printable(bytes[i + 2])) continue;
+    while (i + 2 < bytes.length && !bytes[i + 1] && printable(bytes[i + 2])) {
+      dest[at++] = bytes[i]; i += 2;
+    }
+    dest[at++] = bytes[i]; dest[at++] = 10;
+  }
+  return at;
+}
+
+function decodedText(bytes, dest, issues) {
+  const text = utf8(bytes);
+  let at = 0;
+  for (const match of text.matchAll(new RegExp(encodedRun.source, 'g'))) {
+    const value = match[0];
+    const prefix = text.slice(Math.max(0, match.index - 40), match.index);
+    // JS equality after a long identifier is not Base64 padding.
+    if (/\btypeof\s+$/.test(prefix) && /^[a-zA-Z][a-zA-Z0-9]*==$/.test(value) &&
+        /^=['"](?:undefined|function|object|string|number|boolean|bigint|symbol)['"]/.test(text.slice(match.index + value.length, match.index + value.length + 20))) continue;
+    const integrity = /"integrity"\s*:\s*"sha512-$/.test(prefix) && text[match.index + value.length] === '"';
+    const percent = value.startsWith('%');
+    const raw = percent ? Buffer.from(value.replaceAll('%', ''), 'hex') : Buffer.from(value, 'base64');
+    try {
+      if (!percent && raw.toString('base64') !== value) issues.add('ENCODED_LAYER_UNASSESSED');
+      const digest = integrity && raw.length === 64 && !isUtf8(raw);
+      const reason = layerReason(raw, digest);
+      if (reason && !(digest && ['BINARY_CONTENT', 'UTF8_INVALID'].includes(reason))) issues.add(reason);
+      if (reason && reason !== 'ENCODED_LAYER_UNASSESSED') at = projectBinary(raw, dest, at);
+      else { dest[at++] = 10; at += raw.copy(dest, at); dest[at++] = 10; }
+      if (at > dest.length) fault('TOTAL_BYTES_LIMIT');
+    } finally { raw.fill(0); }
+  }
+  return at;
+}
+
+// Content admission happens on the entire source before any window is sent.
+// The smaller stdin cap, EOF, count, diagnostic and redaction checks apply to every call.
+export async function scanContent(bytes, context, assets, ids, options = {}) {
+  const supplied = options.owner ?? options.onRecord?.owner, owner = supplied ?? new OperationOwner();
+  const issues = new Set(), findings = [], template = [], credits = [];
+  const dispose = () => { for (const release of credits) release(); credits.length = 0; };
+  let engineRuns = 0, additional, release;
+  async function windows(input, supplemental = false) {
+    let offset = 0, line = 0;
+    do {
+      owner.guard();
+      let end = Math.min(input.length, offset + limits.inputBytes);
+      while (end < input.length && (input[end] & 192) === 128) end--;
+      const window = input.subarray(offset, end);
+      const result = await scanWindow(window, context, assets, ids, { ...options, owner }, true);
+      if (result.engineStarted) engineRuns++;
+      if (result.dispose) credits.push(result.dispose);
+      for (const reason of result.issues) issues.add(reason);
+      for (const [i, finding] of result.findings.entries()) {
+        const item = result.template[i];
+        for (const k of [0, 1]) {
+          if (supplemental || item.coords[k] === null) item.coords[k] = null;
+          else if ((item.coords[k] += line) > 1000000) { issues.add('ENGINE_COORDINATES_INVALID'); item.coords[k] = null; }
+        }
+        finding.line = item.coords[0];
+        finding.detectionId = ids.id('detection', `${context.source}\0${context.inputId}\0${findings.length}\0${finding.ruleId}\0${finding.line}`);
+        findings.push(finding); template.push(item);
+      }
+      if (end === input.length || result.issues.some(code => !coverageCodes.has(code))) break;
+      let next = end - 8192;
+      while ((input[next] & 192) === 128) next--;
+      for (; offset < next; offset++) if (input[offset] === 10) line++;
+    } while (offset < input.length);
+  }
+  try {
+    if (bytes.length > limits.objectBytes) issues.add('FILE_TOO_LARGE');
+    else if (bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')) ||
+             bytes.subarray(0, 4).equals(Buffer.from('1a45dfa3', 'hex'))) {
+      // Visual evidence is bound to the exact original bytes, never to an extension or directory.
+      if (!reviewedMedia(sha(bytes))) issues.add('BINARY_CONTENT');
+      additional = owner.buffer(bytes.length * 2 + 4);
+      const projected = additional.subarray(0, projectBinary(bytes, additional, 0));
+      release = owner.lease(projected.length * 4 + 8192);
+      const reason = layerReason(projected);
+      release(); release = null;
+      if (reason) issues.add(reason);
+      await windows(projected, true);
+    } else {
+      release = owner.lease(bytes.length * 8 + 8192);
+      const reason = layerReason(bytes);
+      if (reason === 'ENCODED_LAYER_UNASSESSED') {
+        additional = owner.buffer(bytes.length * 2 + 4);
+        const n = decodedText(bytes, additional, issues);
+        release(); release = null;
+        await windows(bytes);
+        if (n && [...issues].every(code => coverageCodes.has(code))) await windows(additional.subarray(0, n), true);
+      } else if (reason) issues.add(reason);
+      else { release(); release = null; await windows(bytes); }
+    }
+    return { findings, template, issues: [...issues], completed: engineRuns > 0 && !issues.size, engineStarted: !!engineRuns, engineRuns, dispose };
+  } catch (error) { dispose(); throw error; }
+  finally { release?.(); owner.release(additional); if (!supplied) owner.dispose(); }
 }
 
 // Only synthetic fixtures with exact input AND provenance may be classified here.
@@ -314,11 +451,15 @@ async function queryText(args, onRecord, allowed) {
   try { onRecord?.owner?.retain(128 * result.bytes.length + 1024); return { text: utf8(result.bytes), exit: result.exit }; }
   finally { result.dispose(); }
 }
+export function gitSupported(version, platform = process.platform) {
+  if (platform === 'win32') return ['git version 2.56.0.windows.2', 'git version 2.56.1.windows.2'].includes(version);
+  return platform === 'linux' && version === 'git version 2.43.0';
+}
 export async function inventory(onRecord, ids, query = queryText) {
   const gitVersion = (await query(['--version'], onRecord)).text.trim();
-  if (gitVersion !== 'git version 2.56.0.windows.2') fault('UNSUPPORTED_RUNTIME');
+  if (!gitSupported(gitVersion)) fault('UNSUPPORTED_RUNTIME');
   const top = (await query(['rev-parse', '--show-toplevel'], onRecord)).text.trim();
-  if (path.resolve(top).toLowerCase() !== (await realpath(ROOT)).toLowerCase()) fault('GIT_IDENTITY_FAILED');
+  if (!samePath(path.resolve(top), await realpath(ROOT))) fault('GIT_IDENTITY_FAILED');
   if ((await query(['rev-parse', '--show-object-format'], onRecord)).text.trim() !== 'sha1') fault('GIT_FORMAT_UNSUPPORTED');
   if ((await query(['rev-parse', '--is-shallow-repository'], onRecord)).text.trim() !== 'false') fault('GIT_SHALLOW');
   if ((await query(['config', '--get-regexp', '^(extensions\\.partialclone|remote\\..*\\.(promisor|partialclonefilter))$'], onRecord, [0, 1])).exit === 0) fault('GIT_PROMISOR');
@@ -360,14 +501,22 @@ export async function inventory(onRecord, ids, query = queryText) {
       if (!files.includes(file)) privateFiles.push(file);
     }
   }
-  const signature = ids.id('git-snapshot', JSON.stringify({ head, refsRaw, commitRaw, objectRaw, indexed, others, privateFiles, privateExcluded }));
+  const signature = ids.id('git-snapshot', JSON.stringify({ gitVersion, head, refsRaw, commitRaw, objectRaw, indexed, others, privateFiles, privateExcluded }));
   return { head, refs, commits, objects, indexed, files, others, privateFiles, privateExcluded, signature,
-    gitVersion: '2.56.0.windows.2' };
+    gitVersion: gitVersion.slice('git version '.length) };
 }
 
 const ACL_CREATE = "$acl=New-Object System.Security.AccessControl.DirectorySecurity; $acl.SetOwner($sid); $acl.SetAccessRuleProtection($true,$false); foreach($s in @($sid.Value,'S-1-5-18','S-1-5-32-544')) { $identity=New-Object System.Security.Principal.SecurityIdentifier($s); $rule=New-Object System.Security.AccessControl.FileSystemAccessRule($identity,'FullControl','ContainerInherit,ObjectInherit','None','Allow'); $acl.AddAccessRule($rule) }; Set-Acl -LiteralPath '.' -AclObject $acl;";
 const ACL_CHECK = "$actual=Get-Acl -LiteralPath '.'; $allowed=@($sid.Value,'S-1-5-18','S-1-5-32-544'); if(!$actual.AreAccessRulesProtected -or $actual.Owner -ne [System.Security.Principal.WindowsIdentity]::GetCurrent().Name) { exit 2 }; $own=$false; foreach($r in $actual.Access) { $rSid=$r.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value; if($r.AccessControlType -ne 'Allow' -or $allowed -notcontains $rSid) { exit 2 }; if($rSid -eq $sid.Value -and ($r.FileSystemRights -band [System.Security.AccessControl.FileSystemRights]::FullControl) -eq [System.Security.AccessControl.FileSystemRights]::FullControl) {$own=$true} }; if(!$own) {exit 2}; 'PRIVATE_OK'";
+export function privateDirectory(stats, uid) {
+  return Number.isSafeInteger(uid) && uid >= 0 && stats.isDirectory() && stats.uid === uid && (stats.mode & 0o7777) === 0o700;
+}
 async function privateAcl(dir, onRecord, create) {
+  if (process.platform === 'linux') {
+    if (!privateDirectory(await lstat(dir), process.geteuid())) fault('DESTINATION_NOT_PRIVATE');
+    return;
+  }
+  if (process.platform !== 'win32') fault('UNSUPPORTED_RUNTIME');
   const script = "$ErrorActionPreference='Stop'; try { $sid=[System.Security.Principal.WindowsIdentity]::GetCurrent().User; " + (create ? ACL_CREATE : '') + ACL_CHECK + " } catch { exit 2 }";
    const result = await capture('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { cwd: dir, onRecord, label: 'ACL', owner: onRecord?.owner });
   const ok = result.exit === 0 && !result.stderr.length && utf8(result.stdout).trim() === 'PRIVATE_OK';
@@ -380,7 +529,7 @@ export async function reserveReport(run, onRecord) {
   for (const relative of ['reports/secret-audit', `reports/secret-audit/${run}`]) {
     const exists = await present(relative);
     if (exists && relative.endsWith(run)) fault('REPORT_RESERVATION_FAILED');
-    if (!exists) await mkdir(path.join(ROOT, relative));
+    if (!exists) await mkdir(path.join(ROOT, relative), { mode: 0o700 });
     await privateAcl(await owned(relative), onRecord, !exists);
   }
   const relative = `reports/secret-audit/${run}`;
@@ -401,7 +550,7 @@ export async function persist(relative, name, value, owner) {
     temporary = `${relative}/${staging}`;
     if (await present(`${relative}/${name}`)) await owned(`${relative}/${name}`);
     local.account(encoded.bytes.length, true);
-    await writeFile(path.join(dir, staging), encoded.bytes, { flag: 'wx' });
+    await writeFile(path.join(dir, staging), encoded.bytes, { flag: 'wx', mode: 0o600 });
     await rename(await owned(temporary), target);
     temporary = undefined;
     return { sha256: encoded.sha256 };
@@ -626,7 +775,7 @@ async function privacyProbe(assets, ids, dir, onRecord) {
   } finally { positive.fill(0); negative.fill(0); }
 }
 
-export const anchors = Object.freeze(['README.md', 'docs/local-secret-audit.md', 'scripts/secret-audit.mjs', 'scripts/secret-audit-core.mjs',
+export const anchors = Object.freeze(['README.md', 'docs/local-secret-audit.md', 'scripts/secret-audit.mjs', 'scripts/secret-audit-core.mjs', 'scripts/secret-audit-media.mjs',
   'scripts/secret-audit.test.mjs', 'config/secret-audit/pin.json', 'config/secret-audit/strict.toml', 'config/secret-audit/stdin.toml',
   'config/secret-audit/LICENSE', '.gitattributes', 'scripts/secret-audit-operation.mjs', 'scripts/secret-audit-operation.test.mjs', 'scripts/secret-audit-native.test.mjs']);
 const coverageCodes = new Set(['FILE_MISSING', 'FILE_NOT_REGULAR', 'PATH_REJECTED', 'LINK_REJECTED', 'FILE_TOO_LARGE',
@@ -635,7 +784,7 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
   const owner = services.owner ?? new OperationOwner(services.now ? { now: services.now } : {});
   // Internal function seams for bounded synthetic full-flow tests, not CLI flags.
   const io = { now: owner.now, isCancelled: () => owner.error === 'CANCELLED', verifyAssets, reserveReport, privacyProbe,
-    inventory, sourceBytes: r => sourceBytes(r, owner), batchObjects, scanText,
+    inventory, sourceBytes: r => sourceBytes(r, owner), batchObjects, scanText: scanContent,
     persist: (r, n, v) => persist(r, n, v, owner), remove: unlink, ...services };
     const ids = session(), run = `crm052-${randomUUID()}`, began = owner.began;
   const findings = [], issues = new Set(), records = [], beforeFiles = new Map(), trees = new Map(), commitTrees = new Map(), engineCache = new Map();
@@ -688,7 +837,7 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
         const beforeRecords = owner.records.length;
         try { result = await io.scanText(input, context, assets, ids, { cwd: destination.dir, onRecord, owner }); }
         catch (e) { for (let n = beforeRecords; n < owner.records.length; n++) if (owner.records[n].label === 'ENGINE') stats.engineRuns++; throw e; }
-        if (result.engineStarted) stats.engineRuns++;
+        if (result.engineStarted) stats.engineRuns += result.engineRuns ?? 1;
         owner.retain(result.findings.length * 2048 + 1024);
         result.dispose?.(); // transfer retained rows before dropping the response credit
         if (result.completed && services.cache !== false && Array.isArray(result.template) &&
@@ -726,7 +875,7 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
     privacy = await io.privacyProbe(assets, ids, destination.dir, onRecord);
     before = await io.inventory(onRecord, ids);
     evidence.head = before.head;
-    evidence.runtime = { node: '24.14.1', git: '2.56.0.windows.2', platform: 'win32', arch: 'x64' };
+    evidence.runtime = { node: process.versions.node, git: before.gitVersion ?? null, platform: process.platform, arch: process.arch };
     expectedSourceCount = new Set([...anchors, ...(mode !== 'history' ? [...before.files, ...before.privateFiles] : [])]).size;
     for (const file of anchors) {
       const bytes = await io.sourceBytes(file); try { remember(file, bytes); } finally { owner.release(bytes); }
@@ -818,11 +967,14 @@ export async function audit(mode, notify = line => process.stderr.write(line + '
     evidence.closed = owner.children.size === 0 && owner.pending.size === 0 && owner.fileHandles.size === 0 && !owner.uncertain;
     if (!evidence.closed) issue('PROCESS_CLOSURE_UNVERIFIED');
     evidence.pin = assets ? { version: '8.30.1', manifestSha256: PIN_HASH, configSha256: assets.pin.stdinSha256,
-      strictSha256: assets.pin.strictSha256, exeSha256: assets.pin.exeSha256, licenseSha256: assets.pin.licenseSha256,
+      strictSha256: assets.pin.strictSha256, exeSha256: (assets.profile ?? assets.pin).exeSha256, licenseSha256: assets.pin.licenseSha256,
       ruleCount: assets.rules.size } : null;
     evidence.privacyProbe = privacy ?? null; evidence.historyObjects = historyCounts ?? null; evidence.indexObjects = indexCounts ?? null;
     evidence.scope = { publicWorktree: mode !== 'history', index: mode !== 'history', localReachableHistory: mode !== 'worktree',
-      privateTargetedInputs: mode !== 'history', remote: false, reflogOrUnreachable: false, decodedLayers: false, archives: false,
+      privateTargetedInputs: mode !== 'history', remote: false, reflogOrUnreachable: false,
+      recursiveDecoding: false, supplementalText: ['BASE64_ONE_LEVEL', 'PERCENT_ONE_LEVEL', 'MEDIA_TEXT'],
+      visualReview: ['PNG_CONTACT_SHEETS', 'WEBM_FRAME_SAMPLING'],
+      windowBytes: limits.inputBytes, overlapBytes: 8192, archives: false,
       allSecretFormats: false, authenticationOrMailRuntimePrivacy: false };
     evidence.operation = owner.snapshot();
     const outcome = await finalizeReceipts(destination, evidence, findings, issues, issue,

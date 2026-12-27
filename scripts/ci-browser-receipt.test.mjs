@@ -2,6 +2,31 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as receipts from './ci-receipts.mjs';
 import { createHash } from 'node:crypto';
+import { browserAuditPassed } from './ci-validation.mjs';
+
+test('local browser validation requires both inventories, an audit and confirmed cleanup', () => {
+  const check = (layer, tests) => ({
+    cleanup: true, exportable: true,
+    row: { layer, required: true, status: 'PASSED', reason: 'NONE', exitCode: 0, tests, failed: 0, skipped: 0,
+      identitySha256: Array.from({ length: tests }, (_, i) => createHash('sha256').update(layer + i).digest('hex')) },
+  });
+  const checks = [check('e2e-mock', 9), check('e2e-h2', 2), check('secret-scan', 0)];
+  assert.equal(browserAuditPassed(checks), true);
+  assert.equal(browserAuditPassed(checks.slice(0, 2)), false);
+  assert.equal(browserAuditPassed([checks[0], checks[0], checks[2]]), false);
+  for (const mutate of [
+    value => { value[0].cleanup = false; },
+    value => { value[0].row.skipped = 1; },
+    value => { value[1].row.identitySha256.fill('a'.repeat(64)); },
+    value => { value[2].exportable = false; },
+    value => { value[2].row.status = 'INCOMPLETE'; },
+    value => { value[2].row.failed = 1; },
+  ]) {
+    const value = structuredClone(checks);
+    mutate(value);
+    assert.equal(browserAuditPassed(value), false);
+  }
+});
 
 const run = '20261202000000000-aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ids = ['a'.repeat(64), 'b'.repeat(64)];
@@ -66,6 +91,16 @@ test('requires a closed owned H2 pool for the H2 browser fixture', () => {
     processes: [{ executable: 'java', pid: 123, code: 0, signal: null, finishedAt: '2026-12-02T00:00:00.000Z' },
       { executable: 'node', pid: 124, code: 0, signal: null, finishedAt: '2026-12-02T00:00:00.000Z' }] };
   assert.doesNotThrow(() => receipts.browserFixtureCleanup(cleanup, 'e2e-h2', runtime, run));
+  const abnormal = structuredClone(runtime), early = structuredClone(cleanup);
+  abnormal.processes[1].code = 1; early.resources[1].exitCode = 1;
+  assert.throws(() => receipts.browserFixtureCleanup(early, 'e2e-h2', abnormal, run));
+  assert.throws(() => receipts.browserFixtureCleanup(cleanup, 'e2e-h2', abnormal, run));
+  early.resources[1].exitCode = 0; early.resources[1].closures = 0;
+  assert.throws(() => receipts.browserFixtureCleanup(early, 'e2e-h2', runtime, run));
+  const refresh = structuredClone(runtime); refresh.identities.push(refresh.identities[4]);
+  assert.doesNotThrow(() => receipts.browserFixtureCleanup(cleanup, 'e2e-h2', refresh, run));
+  refresh.identities[5] = `CRM_QA_FRONTEND_SOURCE run=${run} pid=999 port=4200`;
+  assert.throws(() => receipts.browserFixtureCleanup(cleanup, 'e2e-h2', refresh, run));
   const unclosed = structuredClone(runtime); unclosed.identities.splice(2, 1);
   assert.throws(() => receipts.browserFixtureCleanup(cleanup, 'e2e-h2', unclosed, run));
   const missing = structuredClone(cleanup); missing.resources.pop();

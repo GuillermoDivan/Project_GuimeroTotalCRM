@@ -77,10 +77,10 @@ test('warning traversal fixes two bounded component methods and retains previous
   assert.equal(privacyRuntimeCases.length, 10);
   await assert.rejects(detector('unused-fixture-jdk', 'warning-traversal-extra'), /CLOSED_SELECTOR_ONLY/);
 });
-test('privacy selection is explicit and does not unhold mysql/browser/all', () => {
+test('privacy selection is explicit and does not authorize combined or arbitrary layers', () => {
   assert.equal(options(['privacy-backend']).command, 'privacy-backend'); requireRunnerPhase('privacy-backend');
-  assert.equal(FIXTURE_PHASE, 'backend-default'); assert.equal(BROWSER_FIXTURES_PAUSED, true);
-  for (const layer of ['mysql-it', 'e2e-h2', 'frontend', 'all']) assert.throws(() => requireRunnerPhase(layer));
+  assert.equal(FIXTURE_PHASE, 'browser-validation'); assert.equal(BROWSER_FIXTURES_PAUSED, false);
+  for (const layer of ['privacy-frontend', 'mysql-it', 'all', 'arbitrary']) assert.throws(() => requireRunnerPhase(layer));
   for (const flag of ['-DskipTests', '--spring-profile', '--downloads', '--selector']) assert.throws(() => options(['privacy-backend', flag]));
 });
 test('privacy selects IPv4 before binding without mutating config or the local daemon endpoint', async () => {

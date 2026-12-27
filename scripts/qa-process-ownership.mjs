@@ -1,11 +1,12 @@
 // Pure diagnostic classifications ONLY, never action capabilities. No spawn, OS inspection, signals or cleanup.
-// Fixed source state coordinated after QA§16 + architect632–661. No env/CLI override.
-export const FIXTURE_PHASE = 'backend-default';
-export const PROCESS_RUNNERS_PAUSED = false; // Direct capabilities enabled for the first real backend layer; not acceptance.
-export const BROWSER_FIXTURES_PAUSED = true; // Angular/browser native validation remains in Parte2.
+// Fixed validation inventory. No environment or CLI overrides.
+export const FIXTURE_PHASE = 'browser-validation';
+export const PROCESS_RUNNERS_PAUSED = false;
+export const BROWSER_FIXTURES_PAUSED = false;
 export function requireRunnerPhase(command) {
-  if (!['backend', 'preflight', 'prepare', 'snapshot', 'privacy-backend'].includes(command))
-    throw Object.assign(new Error('Layer held in backend-default fixture phase'), { code: 'FIXTURE_PHASE_HELD' });
+  if (!['backend', 'preflight', 'prepare', 'snapshot', 'privacy-backend',
+    'frontend', 'e2e-mock', 'e2e-h2'].includes(command))
+    throw Object.assign(new Error('Layer held outside the explicit validation inventory'), { code: 'FIXTURE_PHASE_HELD' });
 }
 export function parseCimObservation(output, capturedClock, status = 0) {
   const rows = [], gaps = [];

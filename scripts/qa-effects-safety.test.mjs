@@ -229,11 +229,11 @@ test('standalone browser held before initialize/launch/close/write adapters', as
   let count = 0; const effect = async () => { count++; };
   await assert.rejects(browserProbe({ paused: true, adapters: { initialize: effect, launch: effect, close: effect, write: effect } }), /held/); assert.equal(count, 0);
 });
-test('runner rejects layers outside the fixed backend phase before binding/builders/apps', async () => {
-  for (const command of ['all', 'mysql-it', 'frontend', 'e2e-mock', 'e2e-h2', 'docker-probe'])
+test('runner rejects layers outside the explicit runner list before binding/builders/apps', async () => {
+  for (const command of ['all', 'mysql-it', 'docker-probe', 'tooling-tests'])
     await assert.rejects(main([command]), error => error.code === 'FIXTURE_PHASE_HELD');
   await assert.rejects(main(['backend', '--unhold']), /Unsupported argument/);
-  await assert.rejects(ownedAngular(), error => error.code === 'PROCESS_SAFETY_REVIEW_REQUIRED');
+  await assert.rejects(ownedAngular(), error => error.code === 'UNBOUND_ANGULAR_FIXTURE');
   await assert.rejects(ownedNode(), error => error.code === 'PROCESS_SAFETY_REVIEW_REQUIRED');
 });
 test('version helpers remain held before spawn adapters', async () => {

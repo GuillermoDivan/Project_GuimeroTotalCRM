@@ -1,10 +1,13 @@
 package com.Guimero.GestionTotal;
 
+import java.io.IOException;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.core.env.MapPropertySource;
+import org.springframework.core.io.support.ResourcePropertySource;
+import org.springframework.mock.env.MockEnvironment;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -57,12 +60,39 @@ class QaBoundaryTest {
         assertDoesNotThrow(QaBoundary::finishControl);
     }
     @Test void fixtureHoldCannotBeBypassed() {
-        assertEquals("backend-default", QaBoundary.FIXTURE_PHASE);
+        assertEquals("browser-validation", QaBoundary.FIXTURE_PHASE);
         assertFalse(QaBoundary.PROCESS_SAFETY_REVIEW_REQUIRED);
         assertDoesNotThrow(QaBoundary::requireFixtureEffectsActive);
         for (String layer : new String[]{"default", "negative", "process"}) assertDoesNotThrow(() -> QaBoundary.requireFixtureLayer(layer));
         for (String layer : new String[]{"browser-h2", "mysql-it", "all", "unknown"}) assertThrows(IllegalStateException.class, () -> QaBoundary.requireFixtureLayer(layer));
         assertThrows(IllegalStateException.class, () -> QaBoundary.mysql("unused"));
+    }
+    private MockEnvironment browserEnvironment() throws IOException {
+        var environment = new MockEnvironment();
+        environment.setActiveProfiles("ddos-e2e");
+        environment.getPropertySources().addLast(new ResourcePropertySource("classpath:/application-ddos-e2e.properties"));
+        return environment;
+    }
+    @Test void browserH2AcceptsOnlyLocalLaunchSettings() throws IOException {
+        var environment = browserEnvironment();
+        assertDoesNotThrow(() -> QaBoundary.validateBrowserH2(environment));
+        environment.setActiveProfiles("ddos-e2e", "other");
+        assertThrows(IllegalStateException.class, () -> QaBoundary.validateBrowserH2(environment));
+        for (var override : Map.of(
+                "spring.datasource.url", "jdbc:h2:mem:gestiontotal-test;MODE=MySQL;DB_CLOSE_DELAY=-1",
+                "server.address", "0.0.0.0",
+                "server.port", "9090",
+                "management.server.port", "9999",
+                "security.cors.allowed-origin", "http://127.0.0.1:4201").entrySet()) {
+            var changed = browserEnvironment().withProperty(override.getKey(), override.getValue());
+            assertThrows(IllegalStateException.class, () -> QaBoundary.validateBrowserH2(changed));
+        }
+    }
+    @Test void browserH2CannotRegisterAnUnboundContext() {
+        try (var context = new GenericApplicationContext()) {
+            assertThrows(IllegalStateException.class, () -> QaBoundary.install(context, "browser-h2"));
+            assertFalse(QaBoundary.registeredContext(context));
+        }
     }
     @Test void remoteDockerInputsRejectedBeforeContainerAndJdbc() {
         for (String endpoint : new String[]{"npipe:////remote/pipe/docker_engine", "tcp://sentinel.example:2375", "unix:///var/run/docker.sock?extra"}) {

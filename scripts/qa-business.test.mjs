@@ -151,10 +151,10 @@ test('unbound business command cannot reserve, spawn or silently pass as an unkn
   assert.deepEqual(await inventory(), before);
   assert.equal(await reservation(), lock);
 });
-test('old holds and active backend phase stay unchanged', () => {
-  for (const command of ['mysql-it', 'all', 'frontend', 'e2e-mock', 'e2e-h2', 'business-api', 'business-browser'])
+test('business checks stay separate from browser and unit runners', () => {
+  for (const command of ['all', 'business-api', 'business-browser'])
     assert.throws(() => requireRunnerPhase(command), { code: 'FIXTURE_PHASE_HELD' });
-  for (const command of ['backend', 'preflight', 'prepare', 'snapshot', 'privacy-backend']) assert.doesNotThrow(() => requireRunnerPhase(command));
+  for (const command of ['backend', 'preflight', 'prepare', 'snapshot', 'privacy-backend', 'frontend', 'e2e-mock', 'e2e-h2']) assert.doesNotThrow(() => requireRunnerPhase(command));
 });
 test('Java literal bindings equal Node and JSON; technical selector is separate from business', async () => {
   const java = await readFile(path.join(root, 'backend/src/test/java/com/Guimero/GestionTotal/BusinessApiContract.java'), 'utf8');

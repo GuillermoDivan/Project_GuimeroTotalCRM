@@ -15,13 +15,25 @@ node scripts/ci.mjs verify
 
 Select **Temurin 21.0.12+8**, **Node 24.14.1** and **npm 11.11.0** in the current process using `JAVA_HOME` and `PATH`. GitHub uses Adoptium’s build identifier `21.0.12+8.0.LTS`. The adapter checks these versions without changing global installations.
 
-`run` prepares dependencies and executes the configured checks. It verifies the Maven 3.9.16 wrapper archives and installs the locked npm dependencies with `npm ci`. Linux uses the pinned MySQL 8.0.36 image. Windows verifies the Gitleaks 8.30.1 ZIP, configuration and license. The scan targets the working tree. For a separate review of Git history, see the [audit guide](local-secret-audit.md).
+`run` prepares dependencies and executes the configured checks. It verifies the Maven 3.9.16 wrapper archives and installs the locked npm dependencies with `npm ci`. Linux uses the pinned MySQL 8.0.36 image. Both platforms verify Gitleaks 8.30.1, its configuration and license against pinned hashes. Windows uses the ZIP package and Linux uses the tar.gz package. The scan targets the working tree. For a separate review of Git history, see the [audit guide](local-secret-audit.md).
 
 Use a fresh run directory. Each execution reserves `reports/ci055/<platform>` exclusively and records the source, platform and run identifiers in a private receipt. `verify` checks the export against those identifiers. After an interruption, check the owner and resources before reusing a workspace. Keep active reservations intact.
 
+### Local browser and file checks
+
+On each platform, set `JAVA_HOME` and use a dedicated test checkout. Preparation installs the locked frontend dependencies and replaces that checkout’s `frontend/node_modules`. Run the first two commands once per tool setup.
+
+```text
+node scripts/qa.mjs prepare --downloads
+node scripts/ci.mjs scanner
+node scripts/ci.mjs browser-audit
+```
+
+The last command runs nine Chromium scenarios with simulated API responses, two with the Java API and an in-memory H2 database, then scans the working tree and index. It checks the same sources throughout and verifies that the test servers closed. Exit code zero means all three checks passed on the current platform. The full matrix uses `run` and `verify` separately.
+
 ### Gates and platform differences
 
-The matrix below lists the requirements for each platform. The adapter delegates application checks to `scripts/qa.mjs`. Its `backend-default` phase admits the default backend and backend privacy checks. Business API tests use their own supervisor. The adapter checks each command against the current phase before starting it. All `scripts/*.test.mjs` files run serially to limit memory use.
+The matrix below lists the requirements for each platform. The adapter delegates application checks to `scripts/qa.mjs`. Its `browser-validation` phase includes the backend, privacy, frontend and Chromium checks. Business API tests use their own supervisor. The adapter checks each command against the current phase before starting it. All `scripts/*.test.mjs` files run serially to limit memory use.
 
 | Layer | Linux | Windows | Required gate |
 |---|---|---|---|
@@ -30,7 +42,7 @@ The matrix below lists the requirements for each platform. The adapter delegates
 | Node controls / backend default | required | required | actual nonzero inventory, zero failure/skip; default JaCoCo instruction/line/branch≥81% |
 | Frontend unit, mock and H2 browser tests | required | required | Source phase, test inventory, coverage, browser identity and cleanup |
 | MySQL integration, backend privacy, business API and browser | required | not applicable | Linux Docker, resource identity, lifecycle and reports |
-| Secret scan | required | required | Pinned Gitleaks distribution for Windows x64 and a matching verification policy |
+| Secret scan | required | required | Pinned Gitleaks package for each x64 platform and verified rules |
 
 The optional Maven profile `ci-lint` uses plugin 3.6.0 and Checkstyle 10.26.1 with `config/checkstyle/ci.xml`. It checks the final newline and rejects wildcard, redundant and unused imports in Java application and test sources, without suppressions or automatic edits. Run the static checks separately with JDK 21.
 
@@ -98,13 +110,17 @@ node scripts/ci.mjs run
 node scripts/ci.mjs verify
 ```
 
-`run` verifica los archivos del wrapper de Maven 3.9.16, instala las dependencias con `npm ci` y ejecuta los controles. Linux usa la imagen fijada de MySQL 8.0.36. Windows verifica el ZIP, la configuración y la licencia de Gitleaks 8.30.1 para revisar el árbol de trabajo. La [auditoría del historial](local-secret-audit.md) se realiza por separado. Las herramientas se seleccionan para el proceso y mantienen la configuración global del equipo.
+`run` verifica los archivos del wrapper de Maven 3.9.16, instala las dependencias con `npm ci` y ejecuta los controles. Linux usa la imagen fijada de MySQL 8.0.36. Windows y Linux verifican el paquete, la configuración y la licencia de Gitleaks 8.30.1 antes de revisar el árbol de trabajo. La [auditoría del historial](local-secret-audit.md) se realiza por separado. Las herramientas se seleccionan para el proceso y mantienen la configuración global del equipo.
 
 Cada ejecución reserva en exclusiva un directorio nuevo en `reports/ci055/<platform>`. El comando `verify` contrasta el resumen con los identificadores de la ejecución, la plataforma y el código fuente. Tras una interrupción, comprobá los recursos y su responsable antes de reutilizar el entorno. Conservá las reservas activas.
 
 ### Criterios de validación
 
-La tabla de requisitos distingue qué controles corresponden a cada plataforma. La fase `backend-default` de `scripts/qa.mjs` admite las pruebas principales del backend y las de privacidad del servidor. Las pruebas de negocio de la API usan su propio supervisor. Los archivos `scripts/*.test.mjs` se ejecutan de a uno para limitar el consumo de memoria.
+Para validar el navegador y los archivos en cada plataforma, configurá `JAVA_HOME` y usá un entorno de pruebas exclusivo. La preparación reinstala las dependencias de `frontend/node_modules`. Ejecutá una vez `node scripts/qa.mjs prepare --downloads` y `node scripts/ci.mjs scanner`.
+
+Luego ejecutá `node scripts/ci.mjs browser-audit`. El comando comprueba nueve recorridos de Chromium con respuestas simuladas y dos con la API Java y H2 en memoria. También verifica el cierre de los servidores y revisa los archivos de trabajo y el índice de Git. Devuelve cero cuando los tres controles pasan sobre las mismas fuentes en esa plataforma. La matriz completa tiene su propia verificación.
+
+La tabla de requisitos distingue qué controles corresponden a cada plataforma. La fase `browser-validation` de `scripts/qa.mjs` incluye las pruebas del servidor, privacidad, interfaz y navegador. Las pruebas de negocio de la API usan su propio supervisor. Los archivos `scripts/*.test.mjs` se ejecutan de a uno para limitar el consumo de memoria.
 
 El adaptador comprueba las condiciones de cada capa antes de iniciarla. Cuando la fase activa no admite un comando o la plataforma no dispone del escáner requerido, el estado es `BLOCKED`. Para aprobar la matriz deben completarse todos los controles obligatorios. Cada selección de pruebas debe ejecutar casos, sin omisiones ni cancelaciones. JaCoCo exige al menos un 81 % en instrucciones, líneas y ramas del backend principal. La matriz conserva ambos resultados con `fail-fast: false` y no usa `continue-on-error`.
 
