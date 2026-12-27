@@ -6,7 +6,7 @@ Gestion Total helps a team keep its clients, companies, users, tasks and contact
 
 The application uses Angular, a Spring Boot REST API and MySQL.
 
-See the [demonstration and screenshots](docs/portfolio/README.md), recorded locally with fictional data.
+[Watch the demo](docs/portfolio/demo.webm) or [browse the screenshots](docs/portfolio/README.md). The walkthrough uses fictional records and a local test mailbox.
 
 ### Structure and architecture
 - `frontend/`: Angular 21, TypeScript 5.9, RxJS, Bootstrap and Bootstrap Icons; standalone components, signals, typed services, authentication guard and JWT interceptor.
@@ -28,10 +28,7 @@ Safe correlation headers and opt-in private operational files with seven-day eve
 
 From `backend/`: `mvnw.cmd spring-boot:run` and `mvnw.cmd test` (or `sh ./mvnw` on Linux).
 From `frontend/`: `npm ci`, `npm start`, `npm run build` and `npm test -- --watch=false`.
-For isolated validation (backend default/H2/process, MySQL IT, frontend coverage/build, nine browser mocks and two real H2 browser cases), see the bilingual [local validation runbook](docs/local-validation.md). Preparation is explicit; the runner never installs global tools or reuses unrelated servers.
-For read-only worktree/index and locally reachable history auditing, see the bilingual [local secret audit](docs/local-secret-audit.md): pinned portable Gitleaks, projected reports and explicit incomplete coverage, without automatic remediation.
-The audit coordinator uses a serial engine with shared operation budgets, bounded reads, exact-result reuse and schema-2 receipts; synthetic integration tests are documented in that guide.
-The bilingual [manual validation CI guide](docs/validation-ci.md) describes the shared commands, static lint profile, platform gates and metadata-only artifacts.
+The [local validation guide](docs/local-validation.md) explains the backend, privacy and business API checks. The [manual CI guide](docs/validation-ci.md) describes the checks required on each platform and how to interpret the results. The [local audit guide](docs/local-secret-audit.md) explains how to review files, the Git index and reachable history with Gitleaks without changing them.
 Frontend: `http://localhost:4200`; API: `http://localhost:8080/api`; Swagger: `/swagger-ui/index.html`; OpenAPI: `/v3/api-docs`.
 
 ---
@@ -42,7 +39,7 @@ Gestión Total ayuda a un equipo a reunir clientes, empresas, usuarios, tareas y
 
 La aplicación utiliza Angular, una API REST con Spring Boot y MySQL.
 
-Consultá la [demostración y las capturas](docs/portfolio/README.md), grabadas localmente con datos ficticios.
+[Ver la demo](docs/portfolio/demo.webm) o [explorar las capturas](docs/portfolio/README.md). El recorrido utiliza registros ficticios y un buzón de prueba local.
 
 ## Estructura
 
@@ -95,14 +92,11 @@ URLs locales:
 | --- | --- | --- |
 | Build | `npm run build` | `sh ./mvnw package` (Windows: `mvnw.cmd package`) |
 | Tests | `npm test -- --watch=false` | `sh ./mvnw test` (Windows: `mvnw.cmd test`) |
-| Formato | `npx prettier --write .` | No hay comando configurado |
+| Formato | `npx prettier --write .` | — |
+
+La [guía de validación local](docs/local-validation.md) explica cómo comprobar el backend, la privacidad y las operaciones de negocio. La [guía de CI manual](docs/validation-ci.md) detalla los controles de cada plataforma y cómo interpretar los resultados. La [guía de auditoría local](docs/local-secret-audit.md) explica cómo revisar los archivos, el índice de Git y el historial accesible con Gitleaks en modo de solo lectura.
 
 ## Funcionalidad actual
-
-La [guía bilingüe de validación local](docs/local-validation.md) documenta preparación explícita y comandos por capa: default/H2/proceso, MySQL IT, cobertura/build frontend, 9 mocks y 2 browser reales H2. El runner conserva gates81%, informes privados y cleanup de recursos propios, sin instalar herramientas globales ni reutilizar servidores ajenos.
-La [auditoría local de secretos](docs/local-secret-audit.md) documenta lectura de worktree/índice e historia local alcanzable con Gitleaks portable fijado, reports proyectados y cobertura incompleta explícita, sin remediación automática.
-Su coordinador usa engine serial con presupuestos de operación compartidos, lecturas acotadas, reutilización exacta de resultados y recibos schema2; la guía incluye tests de integración sintéticos.
-La [guía bilingüe de CI manual de validación](docs/validation-ci.md) describe comandos compartidos, perfil de lint estático, gates por plataforma y artefactos sólo de metadatos.
 
 El frontend expone login, registro y un dashboard protegido con vistas de clientes, usuarios, empresas y tareas. El backend ofrece autenticación JWT y CRUD para esos cuatro recursos, además de búsquedas.
 

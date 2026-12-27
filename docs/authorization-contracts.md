@@ -1,11 +1,6 @@
 # Contratos de autorización del backend
 
-El contrato global actual está **explícitamente confirmado**: clientes, empresas y
-tareas habilitados son recursos compartidos, sin ownership ni asignación obligatoria
-al actor. Se conservan cuenta propia, restricciones ADMIN y estados vigentes en las
-operaciones existentes. Responsable, asignado y filtro por responsable no son dueños
-ni authorities. Este inventario no introduce aislamiento owned. Las pruebas H2 no
-certifican comportamiento de MySQL.
+Los clientes, las empresas y las tareas habilitadas se comparten entre las cuentas del equipo. La asignación indica quién es responsable del trabajo. Los permisos se determinan por el rol, el estado del registro y, cuando se trata de la cuenta personal, la identidad de quien realiza la operación.
 
 ## Convenciones y fuentes
 
@@ -33,91 +28,45 @@ Fuentes bajo `backend/src/main/java/com/Guimero/GestionTotal/`:
   `EmailVerificationService`, `Security/DatabaseUserDetailsService`.
 - **E**: `Exceptions/GlobalExceptionHandler` y `ApiErrorResponse`.
 
-En las tablas, «—» significa **sin guarda adicional en esa capa**, no evidencia
-de permiso universal. «Existente» identifica assertions en fuente; no afirma una
-ejecución reciente. «Nuevo» identifica regresiones añadidas; resultados, tiempos y
-hashes se concilian en evidencia de ejecución separada, no se deducen del inventario.
-Cada resultado citado queda ligado a su fuente y selector. Las notas históricas no
-recertifican otras fuentes; la validación actual del complemento se detalla abajo.
+En las tablas, «—» indica que esa capa aplica los controles anteriores sin añadir otra restricción. Cada clave enlaza una regla con los métodos que la comprueban. Los casos con H2 describen ese entorno de prueba. Las pruebas con MySQL se ejecutan por separado.
 
 Tests bajo `backend/src/test/java/com/Guimero/GestionTotal/`:
 
 | Clave | Fuente y métodos concretos | Alcance / límite |
 |---|---|---|
-| N-account | `AuthorizationContractIntegrationTest#ownAccountAllowedButForeignGetAndPutDeniedWithoutDatabaseChanges` | Nuevo: A→B y B→A GET/PUT 403, GET propio 200, envelope y relectura de todos los campos/versiones DB |
-| N-fields | `AuthorizationContractIntegrationTest#userAdministrativePayloadIgnoredByRealMapperAndPersistence` | Nuevo: ambos USER, PUT propio con role ADMIN/enabled false; mapper real preserva role/enabled/confirmación/password en DB |
-| N-options | `AuthorizationContractIntegrationTest#userOptionsQueryIncludesOtherConfirmedUsersButExcludesPendingAndDisabled` | Nuevo: query real A/B, conjunto/total; search USER 403 |
-| N-admin | `AuthorizationContractIntegrationTest#adminUserSearchIncludesPendingAndDisabledWithRealPagination` | Nuevo: list ADMIN incluye dos cuentas no coincidentes; search MATRIX las excluye, incluye pending/disabled; conjuntos/totales, páginas size 1, query parcial, no-match, blank y página fuera de rango. PASS en la ronda focal final indicada abajo, sin trasladar resultados previos |
-| N-read | `AuthorizationContractIntegrationTest#clientsReadListSearchAndPaginationAreGlobalWithEnabledVisibility`, `#companiesReadListSearchAndPaginationAreGlobalWithEnabledVisibility`, `#tasksReadListSearchAndPaginationAreGlobalWithEnabledVisibility` | Nuevo: ANON list 401, A/B/ADMIN id ajeno, disabled; fixtures no coincidentes con relaciones que evitan MATRIX, expectativas list/search distintas, query parcial/no-match/blank/página vacía. **Tras el FAIL 429 y el aislamiento de username/email por método, la ronda QA del 2026-10-12 verificó sólo estos tres métodos: 3 PASS, exit 0, 68,491 s de proceso Maven, fuente histórica de 341 archivos / SHA256 `2e314124f62399e079a114f5a2881402e0059fc4391e828a8449faa609bd9bef`. No recertifica las lecturas en la fuente actual ni el resto de métodos** |
-| N-filter | `AuthorizationContractIntegrationTest#responsibleUserFilterIsNotAnOwnershipGuard` | Nuevo: A/B/ADMIN solicitan responsable B, conjunto/total y disabled |
-| N-task-hard | `AuthorizationContractIntegrationTest#taskHardDeleteThroughRealServiceProxyDeniesUsersAndPhysicallyDeletesForAdmin` | Nuevo: DELETE hard de tarea enabled asignada a B, bearer JWT real A/B/ADMIN; controller enlazado al proxy real de TaskService. USER 403 con envelope exacto y excepción de seguridad de método; tras cada rechazo, flush/clear y relectura de campos/versiones/FK de tareas, clientes, empresas y cuentas fixture. ADMIN 204 sin body y fila físicamente ausente; tarea testigo y padres intactos. **Ronda QA independiente del 2026-10-13: sólo este método, 1 PASS, exit 0, 49,493 s de proceso Maven, 2,204 s de testcase; fuente de 341 archivos / SHA256 `2dba0f0fc7571755cfc3f5961825970841679308f4e455348376a3428ec7b145` estable antes/después y en la copia. Revisión de arquitectura apta por inspección, sin blocker del delta; pendiente de evidencia focal satisfecha por QA y su check final**. No prueba de MySQL ni de todas las variantes de delete |
-| N-auth | `AuthorizationContractIntegrationTest#unconfirmedAndDisabledPrincipalsCannotUseAccessOrLogin`, `#databaseRoleOverridesContradictorySignedRoleClaim`, `#genuinelyExpiredSignedAccessAndRefreshRejectedWithoutDatabaseChanges` | Nuevo: JWT firmado real, estados/claim contradictorio/expiración más allá del skew; el mismo refresh expirado lanza `ExpiredJwtException` en `JwtService.extractRefreshClaims` y devuelve HTTP 401, sin activar JTI por reflection; DB sin cambios en rechazos de estado/expiración. No prueba expiración de una entrada previamente activa |
-| N-version | `AuthorizationContractIntegrationTest#persistedPasswordChangeVersionsAndRejectsOldAccessAndRefresh`, `#persistedRoleChangeVersionsAndRejectsOldAccessAndRefresh`, `#persistedEnabledChangeVersionsAndRejectsOldAccessAndRefresh` | Nuevo: PUT con bearer obtenido de login ADMIN real, flush/clear/relectura/versionado, rechazo de access/refresh antiguos; DB conserva mutación. Enabled puede rechazar por estado además de versión; no causa exclusiva atribuida |
-| N-session | `AuthorizationContractIntegrationTest#realRefreshRotationReplayAndLogoutDoNotRevokeCurrentAccess` | Nuevo: login/rotación/replay/logout idempotente reales, refresh revocado y ambos access vigentes; DB sin cambios |
-| N-legacy | `AuthorizationCompatibilityTest#legacyNullConfirmationAcceptedAndDatabaseRoleOverridesClaim`, `#explicitFalseConfirmationRejectedByConverter`, `#legacyNullOptionMappedWithoutChangingItsState` | Nuevo: converter/servicio con repository mock y mapper real; **no query DB ni inserción null** (columna NOT NULL) |
-| M | `Controllers/ControllerMockMvcTest` | Existente: MockMvc con services mock; mappings/rol/envelope, no ownership/query DB real |
-| B | `RateLimitIntegrationTest#bothCreationPathsRemainUserWithEmailConfirmationAndNoEscalation` | Existente: ambas altas, USER pending, email asignado, login previo prohibido y confirmación; no duplicado |
-| V | `Services/EmailVerificationServiceTest#createAndSendPersistsHashedTokenAndSendsEmail`, `#verifyMarksAccountAndSecondConfirmationIsIdempotent`, `#verifyRejectsMissingAndExpiredTokens`, `#resendHonorsCooldownAndDoesNotRevealUnknownEmail`, `#resendReplacesExpiredCooldownToken` | Existente: servicios/mocks, destinatario/hash/replay/expiración/cooldown |
-| L | `Services/AuthServiceTest#loginAuthenticatesAndIssuesTokensForEnabledUser`, `#loginRejectsDisabledOrUnknownUser`, `#refreshRotatesTokenAndRejectsReplay`, `#refreshRejectsMalformedAndStaleTokens`, `#refreshRejectsExpiredActiveEntryAndCurrentHelpersRequireAuthentication`, `#logoutRevokesKnownTokenAndIsIdempotentForInvalidToken` | Existente: claims/JWT mockeados; complementados, no presentados como JWT real |
+| N-account | `AuthorizationContractIntegrationTest#ownAccountAllowedButForeignGetAndPutDeniedWithoutDatabaseChanges` | A→B y B→A GET/PUT 403, GET propio 200, envelope y relectura de todos los campos/versiones DB |
+| N-fields | `AuthorizationContractIntegrationTest#userAdministrativePayloadIgnoredByRealMapperAndPersistence` | ambos USER, PUT propio con role ADMIN/enabled false; mapper real preserva role/enabled/confirmación/password en DB |
+| N-options | `AuthorizationContractIntegrationTest#userOptionsQueryIncludesOtherConfirmedUsersButExcludesPendingAndDisabled` | query real A/B, conjunto/total; search USER 403 |
+| N-admin | `AuthorizationContractIntegrationTest#adminUserSearchIncludesPendingAndDisabledWithRealPagination` | list ADMIN incluye dos cuentas no coincidentes; search MATRIX las excluye, incluye pending/disabled; conjuntos/totales, páginas size 1, query parcial, no-match, blank y página fuera de rango. |
+| N-read | `AuthorizationContractIntegrationTest#clientsReadListSearchAndPaginationAreGlobalWithEnabledVisibility`, `#companiesReadListSearchAndPaginationAreGlobalWithEnabledVisibility`, `#tasksReadListSearchAndPaginationAreGlobalWithEnabledVisibility` | ANON list 401, A/B/ADMIN id ajeno, disabled; fixtures no coincidentes con relaciones que evitan MATRIX, expectativas list/search distintas, query parcial/no-match/blank/página vacía. |
+| N-filter | `AuthorizationContractIntegrationTest#responsibleUserFilterIsNotAnOwnershipGuard` | A/B/ADMIN solicitan responsable B, conjunto/total y disabled |
+| N-task-hard | `AuthorizationContractIntegrationTest#taskHardDeleteThroughRealServiceProxyDeniesUsersAndPhysicallyDeletesForAdmin` | DELETE hard de tarea enabled asignada a B, bearer JWT real A/B/ADMIN; controller enlazado al proxy real de TaskService. USER 403 con envelope exacto y excepción de seguridad de método; tras cada rechazo, flush/clear y relectura de campos/versiones/FK de tareas, clientes, empresas y cuentas fixture. ADMIN 204 sin body y fila físicamente ausente; tarea testigo y padres intactos. |
+| N-auth | `AuthorizationContractIntegrationTest#unconfirmedAndDisabledPrincipalsCannotUseAccessOrLogin`, `#databaseRoleOverridesContradictorySignedRoleClaim`, `#genuinelyExpiredSignedAccessAndRefreshRejectedWithoutDatabaseChanges` | JWT firmado real, estados/claim contradictorio/expiración más allá del skew; el mismo refresh expirado lanza `ExpiredJwtException` en `JwtService.extractRefreshClaims` y devuelve HTTP 401, sin activar JTI por reflection; DB sin cambios en rechazos de estado/expiración. No prueba expiración de una entrada previamente activa |
+| N-version | `AuthorizationContractIntegrationTest#persistedPasswordChangeVersionsAndRejectsOldAccessAndRefresh`, `#persistedRoleChangeVersionsAndRejectsOldAccessAndRefresh`, `#persistedEnabledChangeVersionsAndRejectsOldAccessAndRefresh` | PUT con bearer obtenido de login ADMIN real, flush/clear/relectura/versionado, rechazo de access/refresh antiguos; DB conserva mutación. Enabled puede rechazar por estado además de versión; no causa exclusiva atribuida |
+| N-session | `AuthorizationContractIntegrationTest#realRefreshRotationReplayAndLogoutDoNotRevokeCurrentAccess` | login/rotación/replay/logout idempotente reales, refresh revocado y ambos access vigentes; DB sin cambios |
+| N-legacy | `AuthorizationCompatibilityTest#legacyNullConfirmationAcceptedAndDatabaseRoleOverridesClaim`, `#explicitFalseConfirmationRejectedByConverter`, `#legacyNullOptionMappedWithoutChangingItsState` | converter/servicio con repository mock y mapper real; **no query DB ni inserción null** (columna NOT NULL) |
+| M | `Controllers/ControllerMockMvcTest` | MockMvc con services mock; mappings/rol/envelope, no ownership/query DB real |
+| B | `RateLimitIntegrationTest#bothCreationPathsRemainUserWithEmailConfirmationAndNoEscalation` | ambas altas, USER pending, email asignado, login previo prohibido y confirmación; no duplicado |
+| V | `Services/EmailVerificationServiceTest#createAndSendPersistsHashedTokenAndSendsEmail`, `#verifyMarksAccountAndSecondConfirmationIsIdempotent`, `#verifyRejectsMissingAndExpiredTokens`, `#resendHonorsCooldownAndDoesNotRevealUnknownEmail`, `#resendReplacesExpiredCooldownToken` | servicios/mocks, destinatario/hash/replay/expiración/cooldown |
+| L | `Services/AuthServiceTest#loginAuthenticatesAndIssuesTokensForEnabledUser`, `#loginRejectsDisabledOrUnknownUser`, `#refreshRotatesTokenAndRejectsReplay`, `#refreshRejectsMalformedAndStaleTokens`, `#refreshRejectsExpiredActiveEntryAndCurrentHelpersRequireAuthentication`, `#logoutRevokesKnownTokenAndIsIdempotentForInvalidToken` | claims/JWT mockeados; complementados, no presentados como JWT real |
 | N-guards | `AuthorizationContractIntegrationTest#anonymousCrudAndUserAdministrativeWritesCannotChangeTheGraph` | ANON GET id/list/search/POST/PUT/DELETE soft/hard en los cuatro recursos: 401; A/B hard: 403, users POST/soft: 403. Relectura del grafo tras cada grupo/negativo ANON |
 | N-missing | `AuthorizationContractIntegrationTest#missingAccountsRemainDistinctFromForbiddenAccountsAndAdminCanReadOthers` | GET/PUT ID ausente A/B/ADMIN: 404 frente al 403 ajeno existente; ADMIN lee A/B/pending/disabled; grafo intacto |
 | N-write | `AuthorizationContractIntegrationTest#clientsGlobalWritesPreserveVisibilityAndAdminHardDelete`, `#companiesGlobalWritesPreserveVisibilityAndAdminHardDelete`, `#tasksGlobalWritesPreserveVisibilityAndAdminHardDelete` | POST A/B/ADMIN real, responsable/asignado B; otro USER actualiza y soft-delete. Campos/estado/FK persistidos; disabled PUT/soft A/B 404 y grafo intacto; ADMIN restaura y hard-delete físico. GET/PUT/soft ausente 404 por actor, hard ausente ADMIN 404 |
 | N-delete | `AuthorizationContractIntegrationTest#deleteConflictsIncludeHiddenRelationsAndPreserveTheGraph`, `#adminUserSoftHardAndMissingDeleteUseRealPersistence` | 409 soft users/company con relaciones activas; 409 hard users/client/company incluso hijos ocultos, grafo intacto. Soft permite hijos ocultos, ADMIN soft/hard users y ausencia física/404 comprobados |
 | N-contact | `AuthorizationContractIntegrationTest#contactIsPublicButAllAdministrativeReadsRequireAdmin` | POST ANON/A/B/ADMIN persiste; GET id/list/search ANON 401/A/B 403 y contactos intactos. ADMIN detalle/list/search/páginas/conjuntos/no-match/blank/ausente |
 | N-refresh-input | `AuthorizationContractIntegrationTest#refreshRejectsWrongTypeMissingAndIneligibleAccountsWithoutChangingPersistence` | Refresh firmado de cuenta eliminada/pending/disabled o ID no registrado, access usado como refresh/malformed: 401; refresh como bearer: 401; body vacío refresh/logout: 400 con errors.refresh, logout malformed: 204. No todos los rechazos aíslan causa única |
-| L-expiry/restart | `Services/AuthServiceTest#registeredRefreshExpiresAfterClockAdvanceEvenWhenParserStillAcceptsIt`, `#newServiceInstanceLosesRefreshRegistryButOriginalInstanceStillRotatesOnce`; `RateLimitProcessAcceptanceTest#restartLosesBucketsAndRefreshIdsAndExternalGroupsChangeWithoutRebuilding` | Existentes: reloj/claims mock y nueva instancia con dependencias compartidas, PASS en ronda focal final; el último crea/reinicia procesos Java/TCP/H2 propios, PASS en ejecución separada de reinicio real indicada abajo |
+| L-expiry/restart | `Services/AuthServiceTest#registeredRefreshExpiresAfterClockAdvanceEvenWhenParserStillAcceptsIt`, `#newServiceInstanceLosesRefreshRegistryButOriginalInstanceStillRotatesOnce`; `RateLimitProcessAcceptanceTest#restartLosesBucketsAndRefreshIdsAndExternalGroupsChangeWithoutRebuilding` | Reloj y claims simulados para la expiración. El caso de reinicio usa procesos Java propios, TCP local y H2. |
 
-El complemento actual conserva las identidades y assertions anteriores, incluido
-el negativo ANON hard. N-options añade páginas USER y N-read comprueba el ID del
-payload en detalle. B ahora exige los dos destinatarios exactos, inyecta role/estado
-en ambos payloads (ignorados), confirma/repite confirmación sin cambio de versión y
-prueba login positivo por el alias `/auth/login/`. La prueba de métricas existente
-añade detalle ANON 401/A/B 403/ADMIN 200 para una métrica realmente registrada y
-404 ADMIN para nombre ausente; usa principales de Spring Test, no bearer DB.
-
-### Validación final independiente — 2026-10-21
-
-Dos ejecuciones distintas sobre la misma fuente congelada de 464 archivos,
-SHA256 `731a08d553a312229e430975a7306bf7b6d59f5a4b3b2ba20a91657f712ebac1`,
-estable en original y copia antes/después. La revisión estructural independiente
-del complemento fue apta por inspección, sin defectos materiales; no es otro PASS.
-
-| Ejecución / selector | Resultado y frontera |
-|---|---|
-| `qa049-final-71b9-focal`: `AuthorizationContractIntegrationTest,AuthorizationCompatibilityTest,ControllerMockMvcTest,UserServiceTest,ClientServiceTest,CompanyServiceTest,TaskServiceTest,AuthServiceTest,EmailVerificationServiceTest,SecurityConfigTest,JwtServiceTest,MapperTest,RateLimitIntegrationTest` | **122/122 PASS**, 13 clases/XML, Maven y adapter exit0, 93895 ms de proceso Maven. Incluye ANON hard, lecturas/páginas/writes/deletes, ambas altas, métricas y lifecycle, con el oráculo errors.refresh corregido. MockMvc/H2 y unitarios con mocks donde se indica, no todo HTTP/JPA |
-| `qa049-final-71b9-restart`: `RateLimitProcessAcceptanceTest#restartLosesBucketsAndRefreshIdsAndExternalGroupsChangeWithoutRebuilding` | **1/1 PASS**, otro Maven exit0, 125660 ms; testcase112,594 s. Reinicio real/TCP loopback/H2 con seis JVM, no nueva instancia mock ni DB durable |
-
-Se auditaron los 14 XML de ambas ejecuciones: identidades/selección exactas,
-frescura, hashes y cero failures/errors/skips/flaky/reruns. No son una única suite
-de 123 casos ni se suman a históricos. No se ejecutó full backend/verify/gate de
-cobertura81, MySQL, browser o Linux para esta validación.
-
-**Incidencia preservada del adapter de reinicio:** retornó exit1/INCOMPLETO al
-contar 24 líneas de control duplicadas. La auditoría posterior de los mismos
-artefactos, sin rerun ni reparación del adapter, corroboró seis tuplas únicas de
-recurso con pares BOUND/CLOSED completos, seis JVM/contextos cerrados y cero PID
-observados aún presentes. Se desconoce el origen de la duplicación de emisión.
-Esto sostiene el cierre del alcance observado, no ausencia global de procesos;
-no transforma el resultado del adapter en PASS. La ronda focal registró asimismo
-tres contextos y sus tres cierres de pools.
-
-**Historia, no estado actual:** la ronda developer anterior del 2026-10-21 tuvo
-121 PASS/1 FAIL por exigir errors vacío ante body inválido; antes hubo un intento
-fallido en compilación, sin tests. La corrección a errors.refresh no vacío sí fue
-ejecutada y pasó en la ronda independiente final. Los resultados históricos de
-las demás filas conservan fuente/selector propios y no se transfieren ni suman.
-Esta actualización posterior cambia sólo metadata documental: el digest anterior
-identifica la fuente ejecutada, no los bytes nuevos del documento. Los tests
-permanecen intactos; no hay otra ejecución por esta actualización.
+N-options comprueba la paginación del listado de usuarios y N-read verifica el identificador de cada detalle. B valida los destinatarios, la confirmación idempotente y el inicio de sesión por `/auth/login/`. La prueba de métricas usa identidades de Spring Test y distingue entre una métrica registrada y otra ausente.
 
 ## Usuarios: cuenta propia frente a opciones globales
 
-| Caso | Método / ruta | ANON | USER A / USER B | ADMIN | Security → controller → service → query/mapper | Evidencia fuente / gap |
+| Caso | Método / ruta | ANON | USER A / USER B | ADMIN | Security → controller → service → query/mapper | Pruebas relacionadas |
 |---|---|---|---|---|---|---|
 | U-create | POST `/users` | 401 | 403 ambos | 201, crea USER enabled/pending | S → `create` ADMIN → U `createAdmitted` → mapper ignora role/estado, fija USER/true/false | B; M `userCreationRequiresAdminAuthentication` |
 | U-read | GET `/users/{id}` | 401 | 200 propia / 403 ajena existente | 200 cualquier existente | S → — → U `getById`, email propio y actor enabled → `findById/findByEmail` | N-account/N-missing/N-guards |
 | U-update | PUT `/users/{id}` | 401 | 200 propia / 403 ajena; role/enabled ignorados | 200 puede cambiar role/enabled/password | S → — → U `update` propio o ADMIN, actor enabled → uniqueness, mapper protegido, save | N-account/N-fields/N-version |
-| U-list | GET `/users` | 401 | 200 opciones globales enabled + verified true/null | 200 todos | S → — → U `getAll` → query `findByEnabledTrue` explícita / `findAll` | N-options/N-admin/N-legacy; null DB gap, no modificar esquema |
+| U-list | GET `/users` | 401 | 200 opciones globales enabled + verified true/null | 200 todos | S → — → U `getAll` → query `findByEnabledTrue` explícita / `findAll` | N-options/N-admin/N-legacy; compatibilidad con null mediante mocks, columna SQL NOT NULL |
 | U-search | GET `/users/search?query=…` | 401 | 403 ambos | 200 global, blank vacío | S → ADMIN → U `search` → `searchAll`; rama interna USER no habilita HTTP | N-options/N-admin; M `userSearchAndDeleteAreForbiddenForRegularUsers` |
 | U-soft | DELETE `/users/{id}?hardDelete=false` | 401 | 403 ambos | 204 o 409 por clientes/tareas activos | S → ADMIN → U `delete` → relations, enabled=false/save | N-guards/N-delete; `Services/UserServiceTest#deleteCoversSoftAndHardConflictBranches` discrimina ramas cliente/tarea con repos mocks |
 | U-hard | DELETE `/users/{id}?hardDelete=true` | 401 | 403 ambos | 204 o 409 por relaciones incluidas ocultas | S → ADMIN → U `delete` → relations, delete | N-guards/N-delete; mismo unitario distingue cliente/tarea |
@@ -133,7 +82,7 @@ Actor y recurso son estados distintos. USER no lee un recurso disabled por ID
 (404 `RESOURCE_NOT_FOUND`), list o search; ADMIN lo incluye. ID ausente: 404 para
 ambos. Enabled ajeno sí es visible. Empresas no tienen dueño/asignado en su modelo.
 
-| Caso | Método / ruta | ANON | USER A / USER B | ADMIN | Security → controller → service → query | Evidencia fuente / gap |
+| Caso | Método / ruta | ANON | USER A / USER B | ADMIN | Security → controller → service → query | Pruebas relacionadas |
 |---|---|---|---|---|---|---|
 | CL-create | POST `/clients` | 401 | 201 ambos | 201 | S → — → CL `create`, uniqueness/relaciones enabled → save; responsable no ligado al actor | N-write/N-guards; `ClientServiceTest#createResolvesEnabledRelations`, `#createRejectsDuplicateFieldsAndMissingRelations` (repos mocks) |
 | CL-read | GET `/clients/{id}` | 401 | 200 global enabled / disabled 404 | 200 incluso disabled | S → — → CL `getClient` → `findById` + estado | N-read |
@@ -164,44 +113,18 @@ Los bearer se emiten con `JwtService.issueTokens` sobre las cuentas persistidas;
 no se prueba login en este caso. El único mock del contexto es correo. La fixture
 tiene cinco cuentas, una empresa, un cliente y dos tareas; los snapshots proyectan
 todos sus campos persistidos y las FK, no tablas ajenas ni ausencia de llamadas save.
-La ejecución histórica de este caso corresponde a una copia congelada y un único
-selector; por sí sola no recertifica otros métodos. La ronda focal final descrita
-arriba volvió a ejecutar el caso y el resto de su selección. La actualización posterior de esta
-metadata cambia el digest documental, sin modificar el test ejecutado ni constituir
-otra ronda. No se suman resultados históricos para afirmar 19/106 PASS actuales.
 `AuthorizationContractIntegrationTest#anonymousTaskHardDeleteDeniedWithoutDatabaseChanges`
 añade el negativo ANON sin bearer para la misma variante hard: exige 401,
 AUTHENTICATION_FAILED, las cuatro claves exactas del envelope, errors vacío y
 mensaje «Autenticación requerida». Compara tras flush/clear y consultas reales
 el grafo fixture (cuentas, empresa, cliente, tarea objetivo y testigo), incluidos
-campos, timestamps y FK. Es fuente de prueba Spring/MockMvc+H2, no ejecución
-inferida por este inventario; también pasó en la ronda focal final independiente.
-No atribuye a ANON el 403 de autorización de método ni prueba login/MySQL/TCP.
-
-Los seis warnings conocidos
-de Mockito/JDK-agent/CDS fueron no fatales; no se alteraron filtros ni budgets.
+campos, timestamps y claves externas. El caso utiliza Spring, MockMvc y H2.
 
 Paginación compartida: índice base cero, tamaño default 10, máximo 1000; query
 requerida en search, trim y blank vacío. `M#pageableUsesZeroBasedIndexAndCapsRequestedSize`
 cubre cap/mapping; N-admin verifica conjuntos discriminantes y totalElements en DB.
-La primera ronda reforzada de N-read recibió 429 antes de completar las assertions.
-Se añadió un sufijo de identidad por método a username/email, sin modificar
-solicitudes, assertions, presupuestos ni consultas. La ronda QA histórica del
-2026-10-12 completó los tres métodos corregidos en la fuente `2e314…` identificada
-arriba; ese resultado histórico no certifica las lecturas en fuentes posteriores.
-La fuente final `731a08…` cuenta con la ejecución independiente propia descrita
-arriba. Esta actualización documental no añade otra ronda ni traslada éxitos.
-Ninguno certifica todos los campos/joins/parámetros/sorts posibles. El presupuesto
-de búsqueda por usuario sigue activo y se comparte por identidad autenticada, no
-por UUID de fixture ni peer; no se modifica para validar estas lecturas.
-`AuthenticatedRateLimitFilter` usa `authentication.getName()`; en estos bearer el
-subject es el email. `RateLimitBucketStore` conserva la clave policy + fingerprint
-de identidad en memoria del contexto, independientemente del rollback de datos.
-El recuento estático del método de lecturas es 11 solicitudes list/search por USER
-A/B y 14 por ADMIN (36 por peer), dentro de los presupuestos 30/60 actuales. Es una
-comprobación de fuente, no medición de buckets ni prueba ejecutada; la policy/actor
-exactos de los 429 anteriores no quedaron capturados. Los prefijos MATRIX, las
-relaciones no coincidentes, los estados y las expectativas de páginas se conservan.
+El límite de búsquedas se comparte por identidad autenticada. `AuthenticatedRateLimitFilter` usa `authentication.getName()`, que en estos tokens corresponde al correo. `RateLimitBucketStore` conserva la política y la huella de esa identidad en memoria, incluso después de revertir una transacción de prueba.
+
 `ClientServiceTest#listingsChooseAdminAndEnabledQueriesAndBlankSearchIsEmpty`,
 `#adminListingsAndSearchIncludeDisabledRecordsAndResponsibleFilterHidesThemForUsers`,
 `CompanyServiceTest#listingsRespectAdminVisibilityAndBlankSearch`,
@@ -211,7 +134,7 @@ relaciones no coincidentes, los estados y las expectativas de páginas se conser
 
 ## Contacto y métricas
 
-| Caso | Método / ruta | ANON | USER A / USER B | ADMIN | Security → controller → service → query | Evidencia fuente / gap |
+| Caso | Método / ruta | ANON | USER A / USER B | ADMIN | Security → controller → service → query | Pruebas relacionadas |
 |---|---|---|---|---|---|---|
 | C-create | POST `/contact-message` | 201 | 201 ambos | 201 | S público → — → C `create`, budgets/transaction/normalización/mail → saveAndFlush | N-contact; M `contactCreationIsPublicAndReturnsCreated`; `ContactServiceTest#createNormalizesFieldsAndNotifies` |
 | C-read | GET `/contact-message/{id}` | 401 | 403 ambos | 200; ausente 404 | S → ADMIN → C `getContact` → findById | N-contact; M `adminCanReadAndSearchContacts`, `regularUsersCannotReadContacts` |
@@ -227,7 +150,7 @@ el resultado, no un rol en Authorization. ANON/A/B/ADMIN tienen las mismas
 posibilidades aquí. Bearer inválido no equivale a bearer ausente en otras rutas
 públicas. Rate limit puede producir 429 antes de negocio; DTO inválido 400.
 
-| Caso | Método / ruta | Resultado para ANON / A / B / ADMIN | Security → controller → service → query | Evidencia fuente / gap |
+| Caso | Método / ruta | Resultado para ANON / A / B / ADMIN | Security → controller → service → query | Pruebas relacionadas |
 |---|---|---|---|---|
 | A-register | POST `/auth/register` | 201 USER enabled/pending, sin escalamiento | S público/ignora bearer → — → U `createAdmitted` → uniqueness/save/email del creado | B; M `authRegisterRefreshAndLogoutEndpointsAreMapped` |
 | A-login | POST `/auth/login` | 200 si credenciales/estado admitidos; disabled/unknown/password incorrecto 401; verified=false 403 `EMAIL_NOT_VERIFIED`; null compatible | S público/ignora bearer → @Valid → A `login`/authenticationManager → enabled/emailVerified/issueTokens | B/L/N-auth; compatibilidad null con mocks, no login SQL null (esquema NOT NULL) |
@@ -242,33 +165,10 @@ access y refresh antiguos. Logout no cambia versión de usuario: access sigue
 válido hasta expiración o cambio de versión/estado. Refresh IDs viven únicamente
 en `AuthService.activeRefreshTokens`, un mapa por instancia, sin tabla/repositorio.
 `RateLimitProcessAcceptanceTest#restartLosesBucketsAndRefreshIdsAndExternalGroupsChangeWithoutRebuilding`
-verificó la pérdida al reiniciar en la ejecución separada final de reinicio real,
-no en la ronda focal de 13 clases. Cookies, lifetime nuevo y revocación inmediata
-access no se añaden.
+comprueba que al reiniciar el servicio se pierde el registro de renovaciones.
 
-## Operaciones N/A y fronteras
+## Rutas y métodos HTTP
 
-Fuentes: seis controllers anteriores y S. No rellenar la matriz creando endpoints.
+Los métodos publicados figuran en las tablas de cada recurso. Las bajas lógicas y físicas usan la misma ruta `DELETE`, con el parámetro `hardDelete`. El parámetro `responsibleUserId` filtra el listado de clientes. Las rutas de contacto permiten enviar y consultar mensajes, las de autenticación usan `POST` y las métricas son de solo lectura.
 
-| Recurso | Operaciones inexistentes (N/A) | Guarda/consulta N/A |
-|---|---|---|
-| users | PATCH, ruta separada soft/hard, búsqueda por owner | no mapping en UserController; soft/hard son variantes de DELETE |
-| clients | PATCH, ruta separada soft/hard, búsqueda por owner | no mapping en ClientController; responsibleUserId es parámetro de GET existente |
-| companies | PATCH, owner/assigned filter, ruta separada soft/hard | no mapping en CompanyController ni ownership en Company |
-| tasks | PATCH, owner/assigned filter, ruta separada soft/hard | no mapping en TaskController; assignedUser es relación, no filtro/guarda |
-| contact-message | PUT/PATCH/DELETE, soft/hard | no mapping en ContactController |
-| auth | GET/list/search/PUT/PATCH/DELETE/soft/hard | AuthController sólo declara POST anteriores |
-| metrics | create/update/delete/soft/hard | endpoints de lectura actuator, no recurso CRUD de dominio |
-
-N/A **no** establece un HTTP 404/405 uniforme: filtros pueden actuar antes del
-mapping. OPTIONS es transversal permitido por S, no operación CRUD. Swagger
-(`/swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs/**`) es documentación pública
-por S; health/otros actuator dependen de exposición y caen en authenticated si
-no están exceptuados. Los wildcard de Security no crean rutas. Esta matriz de
-dominio no atribuye resultados de negocio a recursos estáticos/documentación.
-
-Inventario, assertions existentes, ejecución nueva y gaps son categorías distintas.
-Las operaciones write/delete/relaciones y métricas detalle no quedan certificadas
-por el primer corte de lecturas. N-task-hard acota sólo el hard delete de una tarea
-enabled existente; no certifica otros deletes, conflictos o toda la DB. Ninguna cantidad de tests demuestra aislamiento
-multiusuario inexistente ni sustituye una decisión de producto sobre ownership.
+Los filtros de seguridad pueden responder antes de que Spring resuelva el método y la ruta. `OPTIONS` está permitido de forma transversal. Swagger y OpenAPI son públicos en `/swagger-ui/**`, `/swagger-ui.html` y `/v3/api-docs/**`. Los demás endpoints de Actuator dependen de su configuración de exposición y requieren autenticación salvo que tengan una excepción explícita.
