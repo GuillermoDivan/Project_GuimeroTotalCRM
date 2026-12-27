@@ -4,69 +4,35 @@
 
 ### Entry points and scope
 
-`.github/workflows/validation.yml` defines **manual `workflow_dispatch` only** on
-GitHub-hosted **ubuntu-24.04 x64** and **windows-2025 x64**. There are no push/PR
-triggers, deployment credentials, `pull_request_target`, branch protection changes
-or automatic publication. GitHub's dispatch UI requires the workflow to exist on
-the default branch. A source file is not a remotely executed check or merge rule.
-Only one run of this workflow per reference remains active: a new dispatch cancels
-an earlier run on the same reference. Group names are case-insensitive. The
-configuration retains the two-platform matrix and its checks.
+The [validation workflow](../.github/workflows/validation.yml) runs on demand through `workflow_dispatch` on Ubuntu 24.04 and Windows Server 2025, both x64. It uses read-only repository access and checks out code without persisting credentials. The workflow must be on the default branch to appear in GitHub’s dispatch interface. A new run cancels an earlier run on the same reference. Group names are case-insensitive. Each platform has a 90-minute limit.
 
-Both the workflow and a prepared local checkout use the same closed adapter:
+For an individual check, start with the [local validation guide](local-validation.md). The complete matrix and a prepared local checkout use the same two commands.
 
 ```text
 node scripts/ci.mjs run
 node scripts/ci.mjs verify
 ```
 
-`run` is an **execution command**, not a configuration check: it explicitly prepares
-dependencies, then invokes existing producers, tests and builds. Select an existing
-full **Temurin21.0.12+8**, **Node24.14.1/npm11.11.0** in process JAVA_HOME/PATH first. The GitHub setup action selects this build with Adoptium’s exact metadata version `21.0.12+8.0.LTS`.
-No host-global tool installation or environment reset occurs. Missing/mismatched
-tools fail, not silently upgrade. Preparation downloads the existing Maven3.9.16
-wrapper archives with their current checksum contract, runs locked `npm ci`, and
-on Linux obtains the existing digest-pinned MySQL8.0.36 image for the local daemon.
-On Windows it prepares the existing Gitleaks8.30.1 official ZIP/config/license,
-verifying the current repository pins; the audit rechecks its assets. No repository
-history scan is included; the closed scanner mode is `worktree`.
+Select **Temurin 21.0.12+8**, **Node 24.14.1** and **npm 11.11.0** in the current process using `JAVA_HOME` and `PATH`. GitHub uses Adoptium’s build identifier `21.0.12+8.0.LTS`. The adapter checks these versions without changing global installations.
 
-Preparation/validation are deliberately **not run by YAML parsing or node --check**.
-A fresh checkout/run directory is required: `reports/ci055/<platform>` is created
-exclusively, never overwritten/adopted as current evidence.
-`platform` records linux-x64/windows-x64; it does not mislabel a local Windows host
-as a Windows2025 hosted runner. A private origin receipt binds the exported run,
-source and, in Actions, run/attempt/commit hashes; it is not a signed attestation.
-Do not delete another live run's reservation to restart. Approximate budgeting: allow10–20minutes for a
-cold dependency preparation, then30–60minutes for enabled native layers; the workflow
-has a90minute platform ceiling. These are budgets, not measured CI durations or
-permission to retry a failed producer. Abrupt cancellation/runner loss may interrupt
-private producer cleanup; no ordered shutdown is inferred from a vanished job.
+`run` prepares dependencies and executes the configured checks. It verifies the Maven 3.9.16 wrapper archives and installs the locked npm dependencies with `npm ci`. Linux uses the pinned MySQL 8.0.36 image. Windows verifies the Gitleaks 8.30.1 ZIP, configuration and license. The scan targets the working tree. For a separate review of Git history, see the [audit guide](local-secret-audit.md).
+
+Use a fresh run directory. Each execution reserves `reports/ci055/<platform>` exclusively and records the source, platform and run identifiers in a private receipt. `verify` checks the export against those identifiers. After an interruption, check the owner and resources before reusing a workspace. Keep active reservations intact.
 
 ### Gates and platform differences
 
-The adapter calls `scripts/qa.mjs` for backend/default, MySQL-IT, frontend unit,
-mock/H2 browser, privacy backend and the existing business API/browser commands.
-It does not reproduce their tests, supply arbitrary commands/flags or unhold their
-source phase. Node controls select all current `scripts/*.test.mjs`, with no
-omissions added for CI. Test files run one at a time to limit resource contention;
-the adapter still rejects failures, cancellations and skips. Defaults still include the existing observability/refresh
-tests; this workflow does not repair or accept their failures.
+The matrix below lists the requirements for each platform. The adapter delegates application checks to `scripts/qa.mjs`. Its `backend-default` phase admits the default backend and backend privacy checks. Business API tests use their own supervisor. The adapter checks each command against the current phase before starting it. All `scripts/*.test.mjs` files run serially to limit memory use.
 
 | Layer | Linux | Windows | Required gate |
 |---|---|---|---|
 | Backend lint | required | required | `validate -Pci-lint`, no tests |
 | FE typecheck/format/build | required | required | locked TypeScript `--noEmit`, existing Prettier `--check src`, Angular build |
 | Node controls / backend default | required | required | actual nonzero inventory, zero failure/skip; default JaCoCo instruction/line/branch≥81% |
-| FE unit / mock and H2 browser | required | required | existing producer source holds remain BLOCKED, not skipped success |
-| MySQL-IT / privacy backend / business API/browser | required | not applicable | Linux Docker only, original lifecycle/identity/report gates |
-| Secret scan | required but BLOCKED | required | existing scanner is Windowsx64 only; no substitute Linux engine/policy |
+| Frontend unit, mock and H2 browser tests | required | required | Source phase, test inventory, coverage, browser identity and cleanup |
+| MySQL integration, backend privacy, business API and browser | required | not applicable | Linux Docker, resource identity, lifecycle and reports |
+| Secret scan | required | required | Pinned Gitleaks distribution for Windows x64 and a matching verification policy |
 
-Checkstyle is **opt-in** Maven plugin3.6.0 with Checkstyle10.26.1 (Java21 parsing),
-using `config/checkstyle/ci.xml`: final newline, no wildcard/redundant/unused imports,
-including Java main/test sources. It has no suppressions, baseline exclusions or
-automatic edits. Lint violations fail visibly; do not format application code merely
-to make this job green. Outside `-Pci-lint`, the backend lifecycle is unchanged.
+The optional Maven profile `ci-lint` uses plugin 3.6.0 and Checkstyle 10.26.1 with `config/checkstyle/ci.xml`. It checks the final newline and rejects wildcard, redundant and unused imports in Java application and test sources, without suppressions or automatic edits. Run the static checks separately with JDK 21.
 
 ```text
 # Static checks only; choose JDK21 for this process:
@@ -75,22 +41,9 @@ sh backend/mvnw -f backend/pom.xml validate -Pci-lint -Dmaven.test.skip=true -Ds
 node --check scripts/ci-validation.mjs
 ```
 
-Source-held layers are BLOCKED **before effects**; they remain required. In this
-source version frontend/browser/MySQL-IT legacy holds prevent a complete green
-matrix. The frontend unit receipt consumer checks run identity, unique passing cases,
-coverage, build, privacy and cleanup; it has not yet been validated with an admitted
-native frontend run. The producer checks the dependency installation before the run;
-the adapter does not independently hash it again afterwards. Browser receipt checks
-bind cases, browser identity and fixture cleanup, but have only synthetic tests so far;
-they have not been validated against an admitted native browser run.
-The readiness marker is associated with the child stream that emitted it; it is not,
-by itself, proof that the child owns the listening port.
-A failed/incomplete resource cleanup stops
-subsequent native test layers; independent static results remain visible. Existing
-business commands use their own closed controls; CI adds no control bypass.
-Zero tests, required skips, missing coverage or coverage below81% never become PASS.
-`fail-fast: false` retains both platform outcomes. There is no `continue-on-error`;
-the final aggregate also fails for failed, blocked, incomplete or cancelled jobs.
+A required check counts only when it runs and meets its acceptance criteria. A command outside the active phase or a platform without the required scanner produces `BLOCKED`. The aggregate requires every mandatory layer, at least one test per test selection, zero skipped or cancelled tests, and the configured coverage thresholds. The workflow keeps both platform results with `fail-fast: false` and does not use `continue-on-error`.
+
+Frontend receipts identify the run, unique cases, coverage, build, privacy and cleanup. The producer verifies dependencies before execution. Browser checks also identify the browser and the resources it released. A readiness message identifies its emitting process. Listener ownership requires a separate check. The adapter requires confirmed cleanup before starting the next dependent layer.
 
 ### Evidence and privacy boundary
 
@@ -134,75 +87,37 @@ of test execution, tool integrity or provenance.
 
 ### Uso y herramientas
 
-El workflow define únicamente ejecución **manual `workflow_dispatch`**, runners
-GitHub-hosted **Ubuntu24.04x64/Windows2025x64**, permisos `contents: read` y checkout
-sin credenciales persistidas. No activa push/PR, despliegues, administración remota
-ni protección de ramas. La UI de GitHub requiere el archivo en la rama default;
-tenerlo localmente no acredita corrida remota ni bloqueo de merge.
-Solo permanece activa una ejecución de este workflow por referencia: una solicitud
-nueva cancela la anterior en la misma referencia. Los nombres de los grupos no
-distinguen mayúsculas. La configuración mantiene la matriz de ambas plataformas
-y sus comprobaciones.
+El [flujo de validación](../.github/workflows/validation.yml) se inicia manualmente desde GitHub mediante `workflow_dispatch`. Usa Ubuntu 24.04 y Windows Server 2025 en x64, con acceso de lectura al repositorio y sin conservar credenciales. GitHub muestra el botón de ejecución cuando el archivo existe en la rama predeterminada. Una ejecución nueva cancela la anterior para la misma referencia, sin distinguir mayúsculas. Cada plataforma dispone de 90 minutos.
 
-Los dos comandos anteriores son compartidos local/CI. **`run` ejecuta** preparación,
-tests y builds; no usarlo como supuesto parser. En GitHub la acción selecciona esa compilación con la versión exacta de metadatos `21.0.12+8.0.LTS`. Seleccionar Temurin21.0.12+8,
-Node24.14.1/npm11.11.0 existentes por proceso. Preparación explícita: Mavenwrapper
-3.9.16 verificado, `npm ci` del lock, imagenMySQL8.0.36 con digest existente sólo
-Linux y portableGitleaks8.30.1 verificado sóloWindows. No installs globales, cambios
-del host ni escaneo de historia; se reutiliza modo `worktree`052. Versiones ausentes
-o distintas fallan sin actualizaciones silenciosas. Presupuestar10–20min de caché
-fría más30–60min de capas habilitadas, techo90min por plataforma; no son tiempos
-medidos ni autorización de retries. Cada intento requiere checkout/directorio fresco,
-sin borrar/adoptar reservas activas. Cancelación abrupta no certifica cleanup.
+Para una comprobación individual, consultá la [guía de validación local](local-validation.md). Para la matriz, seleccioná Temurin 21.0.12+8, Node 24.14.1 y npm 11.11.0 en `JAVA_HOME` y `PATH` del proceso. GitHub identifica esta distribución de Adoptium como `21.0.12+8.0.LTS`.
 
-### Criterios
+Desde la raíz del repositorio se pueden ejecutar los mismos comandos que utiliza el flujo.
 
-La tabla anterior distingue requeridas y N/A por plataforma. DockerMySQL sóloLinux;
-no H2fallback ni skips exitosos enWindows. Se consumen los comandos actuales048/054/052
-y los testsNode completos, con archivos ejecutados de a uno y sin flags para levantar holds. Los holdsfrontend/browser/
-MySQL-IT legacy siguen **BLOCKED y requeridos**; scannerLinux también permanece
-BLOCKED por falta de productor052 portable aprobado. El consumidor unitario de frontend
-comprueba ejecución, casos únicos, cobertura, build, privacidad y cierre, pero aún no
-se validó con una ejecución nativa admitida. El productor comprueba la instalación
-de dependencias antes de la ejecución; el adaptador no recalcula su hash al final.
-Las comprobaciones de recibos de browser vinculan casos, navegador y cierre del
-fixture, pero solo cuentan con pruebas sintéticas; falta validarlas con una ejecución
-nativa admitida. El aviso de disponibilidad se asocia al proceso del que se leyó;
-por sí solo no prueba que ese proceso sea dueño del puerto. Un cambio de fase no
-admite manifests genéricos. Las capas
-default conservan todos sus casos y thresholds81%; este archivo no corrige ni acepta
-fallas anteriores. Cierre nativo incompleto detiene capas con recursos dependientes,
-no oculta resultados estáticos independientes. No `continue-on-error`; matrix sin
-fail-fast y agregado fallido ante FAILED/BLOCKED/INCOMPLETE/cancelación/cero/skips o
-cobertura ausente/baja.
+```text
+node scripts/ci.mjs run
+node scripts/ci.mjs verify
+```
 
-CheckstyleMaven3.6.0/engine10.26.1 sólo con perfil **`ci-lint`**: newlinefinal e imports
-wildcard/redundantes/no usados, main y tests Java; sin suppressions ni autoformato.
-Baseline visible y fallido, sin modificar app para verde. Frontend reutiliza
-TypeScript, Prettier y build declarados. Los comandos estáticos mostrados no lanzan
-suites; compilar/parsear no comprueba los casos funcionales del adaptador.
+`run` verifica los archivos del wrapper de Maven 3.9.16, instala las dependencias con `npm ci` y ejecuta los controles. Linux usa la imagen fijada de MySQL 8.0.36. Windows verifica el ZIP, la configuración y la licencia de Gitleaks 8.30.1 para revisar el árbol de trabajo. La [auditoría del historial](local-secret-audit.md) se realiza por separado. Las herramientas se seleccionan para el proceso y mantienen la configuración global del equipo.
 
-### Artefacto y límites
+Cada ejecución reserva en exclusiva un directorio nuevo en `reports/ci055/<platform>`. El comando `verify` contrasta el resumen con los identificadores de la ejecución, la plataforma y el código fuente. Tras una interrupción, comprobá los recursos y su responsable antes de reutilizar el entorno. Conservá las reservas activas.
 
-Sólo el JSON de nombre exacto anterior es candidato a upload: enums/metadatos,
-contadores, estados/exit y hashes; no nombres de tests/usuarios/rutas ni rawXML,
-logs, mensajes, source, headers/payloads/tokens/.env/traces. Captura **original** RAM
-de ambosstreams con16MiB combinados/UTF8estricto/EOF antes de proyectar; nada de
-sanear un prefijo y llamarlo completo. Códigos fijos/contadores en consola. Recibo
-desconocido/no parseado, JSONduplicado, symlink, identidad/origen/run/fuente obsoleta,
-overflow/truncación/EOF ausente bloquean exportación. Validar el schema no concede
-privacidad universal ni PASS funcional. Un resumen seguro de fallo no elimina el
-fallo original aunque upload sea exitoso.
+### Criterios de validación
 
-Schemas privados versionados por objeto, separados del resumen exportable y del
-vocabulario global legacy: conciliar estados/counters/identidades únicas/valid y
-complete, selector/caso/run/inventario exactos. STOP y negativos browser conservan
-su clasificación técnica, no casos de negocioPASS. Al final del run y en verify
-se releen HEAD/dirty reales; errorGit/estado desconocido bloquean exportación,
-no basta que coincidan bytes o hashes de variablesActions.
+La tabla de requisitos distingue qué controles corresponden a cada plataforma. La fase `backend-default` de `scripts/qa.mjs` admite las pruebas principales del backend y las de privacidad del servidor. Las pruebas de negocio de la API usan su propio supervisor. Los archivos `scripts/*.test.mjs` se ejecutan de a uno para limitar el consumo de memoria.
 
-Retención del **artefactoJSON7días**, accesible a lectores del repositorio según
-permisos deGitHub; distinta de archivosoperativoslocales. La retención de logs de
-plataforma es independiente y no administrada aquí. Cachés sólo dependencias por
-OS/arquitectura/versiones/lock/wrapper/POM, nunca target/reportes/resultados niPASS
-reutilizable. No secretos de despliegue/repo ni tokenActions a procesosproducto.
+El adaptador comprueba las condiciones de cada capa antes de iniciarla. Cuando la fase activa no admite un comando o la plataforma no dispone del escáner requerido, el estado es `BLOCKED`. Para aprobar la matriz deben completarse todos los controles obligatorios. Cada selección de pruebas debe ejecutar casos, sin omisiones ni cancelaciones. JaCoCo exige al menos un 81 % en instrucciones, líneas y ramas del backend principal. La matriz conserva ambos resultados con `fail-fast: false` y no usa `continue-on-error`.
+
+El frontend comprueba las dependencias antes de iniciar las pruebas. Los informes identifican la ejecución, los casos únicos, la cobertura, la compilación, la privacidad y el cierre de recursos. Las pruebas de navegador también identifican el navegador y comprueban el cierre de sus recursos. El aviso de disponibilidad identifica al emisor. La titularidad del puerto exige una comprobación aparte. Las capas dependientes requieren un cierre confirmado.
+
+El perfil opcional de Maven `ci-lint` usa el complemento 3.6.0 y Checkstyle 10.26.1. Comprueba el salto de línea final y los imports de la aplicación y las pruebas de Java sin aplicar correcciones automáticas. Los comandos estáticos de la sección en inglés se ejecutan con JDK 21. El frontend usa TypeScript, Prettier y la compilación de Angular.
+
+### Resultados y privacidad
+
+El único archivo que se puede publicar es `reports/ci055/<platform>/export/summary.json`. El resumen contiene estados, contadores, códigos de salida, cobertura e identificadores SHA-256. Los procesos reciben solo las variables de infraestructura autorizadas. Quedan fuera el token de Actions, los secretos del repositorio y las credenciales de despliegue.
+
+La captura de salida y errores usa un máximo conjunto de 16 MiB en memoria, exige UTF-8 válido y comprueba el final de ambos canales. La consola solo muestra códigos definidos y contadores. El resumen excluye nombres de pruebas y cuentas, rutas, XML, logs, mensajes, código, cabeceras, datos enviados, tokens, archivos de entorno y material visual.
+
+La verificación comprueba el esquema de cada informe, las identidades, los totales y la selección de casos. Los controles técnicos de parada o cancelación se contabilizan por separado. Se vuelve a consultar el estado real de Git al terminar y al verificar la exportación. Solo se admite información íntegra y vinculada a la misma ejecución. El resultado de una prueba es independiente de que su resumen pueda publicarse.
+
+GitHub conserva el resumen durante siete días para quienes tienen permiso de lectura. La retención de registros de la plataforma y la de archivos operativos locales se administran por separado. Las cachés contienen solo dependencias y herramientas, identificadas por plataforma, arquitectura, versiones y hashes del proyecto.
