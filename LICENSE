@@ -1,0 +1,112 @@
+Condiciones no comerciales de Guimero Gestión Total para aportaciones propias
+
+Copyright 2026 GuillermoDivan, exclusivamente sobre sus aportaciones propias.
+GuillermoDivan es el alias público del licenciante.
+
+1. Objeto y alcance de estas condiciones
+
+Estas son condiciones propias para nuevas concesiones de derechos de autor,
+no una licencia estándar ni una declaración de propiedad sobre la totalidad
+de Guimero Gestión Total.
+
+Se denomina «aportaciones cubiertas» únicamente a las aportaciones de la evolución
+actual sobre cuyos derechos propios GuillermoDivan (el licenciante) pueda conceder
+estos permisos, sin retirar otros permisos vigentes. No se presume que cada archivo
+completo, imagen o elemento del repositorio sea íntegramente suyo.
+
+Quedan fuera de estas condiciones las dependencias, el código y los activos
+de terceros y los derechos no propios o cuya titularidad no esté acreditada.
+También quedan a salvo las concesiones anteriores válidas, incluidas las del propio
+licenciante. Si otro permiso válido anterior ampara un uso concreto, ese uso puede
+ejercerse conforme a él sin obtener una nueva autorización bajo este texto.
+Estas condiciones no lo revocan, sustituyen ni restringen retroactivamente.
+
+Cada porción exceptuada conserva sus términos y avisos. Para los derechos que éstos
+regulan, prevalecen sobre estas condiciones. NOTICE.md recoge avisos específicos
+y explica este alcance parcial, que puede coexistir con otros derechos dentro de
+un archivo. Ni ese documento ni la presencia de un archivo aquí constituyen un
+inventario jurídico exhaustivo de titularidad.
+
+2. Permisos no comerciales y condiciones de las copias
+
+Sobre las aportaciones cubiertas, el licenciante permite, sin pago de licencia y
+de manera no exclusiva, estudiar, aprender, investigar, experimentar, probar y
+evaluar privadamente el software para fines no comerciales. Se permite ejecutar,
+copiar y modificar las aportaciones cubiertas sólo para esos fines.
+
+También se permiten forks y redistribuir gratuitamente copias, modificadas o no,
+exclusivamente para esos mismos fines no comerciales y con estas condiciones:
+
+- Conservar este texto, NOTICE.md y los créditos, textos de licencia y avisos de
+  derechos de autor aplicables. No presentar derechos ajenos como propios.
+- Mantener para las aportaciones cubiertas este mismo alcance no comercial, sin
+  conceder permisos más amplios sobre ellas ni sublicenciarlas comercialmente.
+- Indicar claramente las modificaciones y distinguirlas de las aportaciones de
+  los autores anteriores, sin atribuirles los cambios realizados por otras personas.
+
+Esta facultad de redistribución no es una concesión comercial independiente ni
+irrestricta. Un precio de cero, un fork público o el acceso gratuito a una copia
+no convierten por sí solos un uso en no comercial. Los derechos ajenos conservan
+sus propias condiciones, sin restricciones nuevas impuestas por este texto.
+
+3. Revisión técnica de portfolio
+
+Se permite a recruiters, empleadores y otros evaluadores revisar código fuente,
+documentación y capturas para valorar el portfolio y las competencias del autor,
+incluso si el evaluador pertenece a una empresa con fines de lucro. Como complemento
+de esa revisión, se permite compilar y realizar pruebas locales privadas únicamente
+para esa evaluación técnica, sin uso productivo del software.
+
+Esta excepción no autoriza desplegarlo para la actividad productiva del evaluador,
+integrarlo en productos o procesos empresariales, ofrecer acceso o servicios a
+terceros, prestar SaaS ni explotar comercialmente el software. Evaluar o contratar
+a una persona no constituye por sí mismo comercialización del software; tampoco
+lo es el beneficio incidental de ese proceso de selección. La excepción no es un
+permiso general de uso empresarial u organizacional.
+
+4. Usos comerciales no concedidos
+
+Fuera de los permisos expresos anteriores, no se concede comercialización de las
+aportaciones cubiertas. En particular, no se conceden venta de copias, sublicencia
+comercial, empaquetado de pago, acceso de pago, prestación del software como servicio
+a terceros (incluido SaaS), monetización mediante publicidad, integración comercial
+ni operación o explotación del software en una actividad productiva para obtener
+ingresos o beneficio comercial directo o indirecto. Esto se refiere a la explotación
+del software, no a la evaluación de portfolio o contratación permitidas en la sección 3.
+
+La gratuidad de la copia o del acceso, la fuente de financiación y el carácter
+educativo, benéfico, público o no lucrativo de una organización no crean una
+excepción general ni autorizan comercializar las aportaciones cubiertas.
+
+Un uso comercial de esos derechos no amparado por otro permiso válido requiere
+autorización previa, expresa y por escrito de su titular. La publicación del
+repositorio, su acceso público o gratuito, el silencio y la falta de respuesta a
+una solicitud no conceden esa autorización.
+
+5. Derechos reservados y límites de disposición
+
+El licenciante conserva, respecto de sus derechos propios, la posibilidad de
+explotarlos comercialmente y de conceder permisos comerciales separados en el
+futuro. Esto no le permite disponer de derechos ajenos ni retirar concesiones
+anteriores válidas, y no implica que un permiso nuevo sea la única autorización
+posible cuando otro permiso vigente ya ampare el uso.
+
+Estas condiciones no transfieren titularidad ni conceden licencias de patentes
+o marcas. No afectan a derechos, usos permitidos o excepciones de la legislación
+aplicable, incluido el fair use donde proceda. No restringen ideas ni desarrollos
+independientes que no utilicen derechos cubiertos, y no garantizan exclusividad
+retroactiva ni protección absoluta de todo el producto o de una versión anterior.
+
+6. Garantías y responsabilidad
+
+Las aportaciones cubiertas se facilitan en su estado actual. En la medida admitida
+por la legislación aplicable, el licenciante no ofrece garantías de funcionamiento,
+adecuación a un fin, ausencia de errores o ausencia de derechos de terceros, y no
+asume responsabilidad por daños derivados de su uso, modificación o distribución.
+Este descargo no excluye garantías, responsabilidades ni derechos irrenunciables
+que la ley no permita excluir.
+
+Por tratarse de condiciones propias, se recomienda revisión jurídica profesional
+para valorar su adecuación y el alcance concreto de los derechos de cada material.
+Este documento no acredita que esa revisión se haya realizado ni garantiza un
+resultado jurídico o la posibilidad de impedir toda comercialización por terceros.

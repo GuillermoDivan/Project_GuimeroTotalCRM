@@ -51,7 +51,7 @@ Administrators assign team members’ roles from the user panel.
 
 ### Authorship and terms
 
-Copyright 2026 GuillermoDivan applies **only to the author's own contributions**.
+[Copyright 2026 GuillermoDivan](LICENSE) applies **only to the author's own contributions**.
 
 ---
 
@@ -104,4 +104,4 @@ Desde el panel de usuarios, los administradores asignan los roles del equipo.
 
 ### Autoría y términos
 
-Copyright 2026 GuillermoDivan se aplica **sólo a sus aportaciones propias**.
+[Copyright 2026 GuillermoDivan](LICENSE) se aplica **sólo a sus aportaciones propias**.
