@@ -6,7 +6,7 @@
 
 **Track client follow-ups with assigned tasks, owners and due dates.**
 
-[Watch the demo](https://youtu.be/GMxczj9L1Mg) · [Local setup](local-setup.md#english) · [Architecture](local-setup.md#architecture)
+[Watch the demo](https://youtu.be/GMxczj9L1Mg) · [Local setup](docs/local-verification.md#english) · [Architecture](docs/architecture.md#english)
 
 ### Walkthrough
 
@@ -59,7 +59,7 @@ Administrators assign team members’ roles from the user panel.
 
 **Organiza el seguimiento de cada cliente con tareas, responsables y fechas límite.**
 
-[Ver la demo](https://youtu.be/zOfDmvSDkz4) · [Instalación local](local-setup.md#español) · [Arquitectura](local-setup.md#arquitectura)
+[Ver la demo](https://youtu.be/zOfDmvSDkz4) · [Instalación local](docs/local-verification.md#español) · [Arquitectura](docs/architecture.md#español)
 
 ### Recorrido
 
