@@ -86,7 +86,7 @@ is outside that input. `frontend/vercel.json` only rewrites SPA routes to
 | QA tooling | `CRM_QA_REPORT_FILE` selects the Vitest reporter; `CRM_QA_BROWSER_EXECUTABLE` selects the prepared Playwright executable. `CRM_QA_*` run/control bindings are internal tooling, not product environment names or template entries. Child allowlists discard inherited DB/JWT/mail/SPRING/JVM settings; see `scripts/qa-runtime.mjs` and `QaJavaArguments`. |
 
 For existing commands and layer boundaries see [local validation](local-validation.md)
-and [local development](../README.md#local-development). Source regression:
+and [local development](../local-setup.md#english). Source regression:
 `node --test scripts/environment-contracts.test.mjs` (repository root). It reads
 public declarations only, without starting Angular, Spring, DB or SMTP; it is not
 a measurement of a compiled bundle, effective Spring bootstrapping or universal
@@ -172,7 +172,7 @@ de producto ni entradas de la plantilla. Los hijos descartan configuración
 DB/JWT/mail/SPRING/JVM heredada mediante allowlists.
 
 Comandos y límites existentes: [validación local](local-validation.md) y
-[ejecución del producto](../README.md#ejecución). Regresión de fuentes desde raíz:
+[ejecución del producto](../local-setup.md#español). Regresión de fuentes desde raíz:
 `node --test scripts/environment-contracts.test.mjs`. Sólo lee declaraciones
 públicas; no arranca Angular/Spring/DB/SMTP ni prueba bundle compilado,
 autoconfiguración Spring efectiva o ausencia universal de secretos.
